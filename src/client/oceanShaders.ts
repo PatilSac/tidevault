@@ -196,57 +196,85 @@ export function generateDetailTexture(renderer: THREE.WebGLRenderer): THREE.WebG
       precision highp float;
       varying vec2 vUv;
 
-      float h31(vec3 p) {
-        vec3 q = fract(p * vec3(0.1031, 0.1030, 0.0973));
-        q += dot(q, q.yzx + 33.33);
-        return fract((q.x + q.y) * q.z);
+      // Clean periodic lattice hash (Weyl-sequence irrational multipliers)
+      float periodicHash(vec2 cell, float period) {
+        vec2 c = mod(cell, period);
+        vec2 k = fract(c * vec2(0.3183099, 0.3678794) + vec2(0.11, 0.17));
+        k += dot(k, k.yx + 19.19);
+        return fract((k.x + k.y) * k.x * 13.7 + period * 0.071);
       }
 
-      float tileNoise(vec2 p, float per) {
+      float periodicValue(vec2 uv, float period) {
+        vec2 p = uv * period;
         vec2 i = floor(p);
         vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        vec2 i00 = mod(i, per);
-        vec2 i10 = mod(i + vec2(1.0, 0.0), per);
-        vec2 i01 = mod(i + vec2(0.0, 1.0), per);
-        vec2 i11 = mod(i + vec2(1.0, 1.0), per);
-        float a = h31(vec3(i00, per));
-        float b = h31(vec3(i10, per));
-        float c = h31(vec3(i01, per));
-        float d = h31(vec3(i11, per));
-        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        vec2 w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        float a = periodicHash(i, period);
+        float b = periodicHash(i + vec2(1.0, 0.0), period);
+        float c = periodicHash(i + vec2(0.0, 1.0), period);
+        float d = periodicHash(i + vec2(1.0, 1.0), period);
+        return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
       }
 
-      float tileFbm(vec2 uv, float per, int oct) {
-        float amp = 0.5;
-        float sum = 0.0;
+      float periodicFbm(vec2 uv, float basePeriod) {
+        float val = 0.0;
+        float amp = 0.52;
         float norm = 0.0;
-        float pr = per;
-        for (int i = 0; i < 5; i++) {
-          if (i >= oct) break;
-          sum += amp * tileNoise(uv * pr + float(i) * 7.3, pr);
+        float per = basePeriod;
+        for (int oct = 0; oct < 4; oct++) {
+          val += amp * periodicValue(uv + vec2(float(oct) * 0.19, float(oct) * 0.31), per);
           norm += amp;
-          pr *= 2.0;
-          amp *= 0.5;
+          per *= 2.0;
+          amp *= 0.48;
         }
-        return sum / max(norm, 1e-4);
+        return val / max(norm, 1e-4);
       }
 
-      float sampleH(vec2 uv) {
-        float f = tileFbm(uv, 4.0, 4);
-        float r1 = 1.0 - abs(tileFbm(uv + 1.7, 6.0, 4) * 2.0 - 1.0);
-        float cr = min(abs(tileFbm(uv + 4.1, 5.0, 3) * 2.0 - 1.0) * 6.5, 1.0);
-        return f * 0.54 + r1 * r1 * 0.25 + cr * 0.21;
+      // Periodic cellular micro-pitting for limestone pores & coral grain
+      float periodicCellGrain(vec2 uv, float period) {
+        vec2 p = uv * period;
+        vec2 base = floor(p);
+        vec2 f = fract(p);
+        float best = 2.0;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            vec2 off = vec2(float(dx), float(dy));
+            vec2 cell = base + off;
+            float rx = periodicHash(cell, period);
+            float ry = periodicHash(cell + vec2(7.0, 13.0), period);
+            vec2 diff = off + vec2(rx, ry) - f;
+            best = min(best, dot(diff, diff));
+          }
+        }
+        return sqrt(best);
+      }
+
+      float detailHeight(vec2 uv) {
+        float broad = periodicFbm(uv, 4.0);
+        float ridged = 1.0 - abs(periodicFbm(uv + vec2(0.37, 0.61), 6.0) * 2.0 - 1.0);
+        float grain = periodicCellGrain(uv, 14.0);
+        float crevices = smoothstep(0.18, 0.72, grain);
+        return clamp(broad * 0.50 + ridged * ridged * 0.28 + crevices * 0.22, 0.0, 1.0);
       }
 
       void main() {
-        float eps = 1.0 / 256.0;
-        float h = sampleH(vUv);
-        float gx = sampleH(vUv + vec2(eps, 0.0)) - sampleH(vUv - vec2(eps, 0.0));
-        float gy = sampleH(vUv + vec2(0.0, eps)) - sampleH(vUv - vec2(0.0, eps));
-        vec2 slope = clamp(vec2(gx, gy) * 256.0 * 0.5 * 0.075, vec2(-1.0), vec2(1.0));
-        float macro = tileFbm(vUv + 3.7, 3.0, 3);
-        gl_FragColor = vec4(-slope * 0.5 + 0.5, clamp(h, 0.0, 1.0), clamp(macro, 0.0, 1.0));
+        float texel = 1.0 / 256.0;
+        float hC = detailHeight(vUv);
+        // 3x3 Sobel gradient for clean isotropic tangent-space perturbation
+        float hTL = detailHeight(vUv + vec2(-texel,  texel));
+        float hTC = detailHeight(vUv + vec2( 0.0,    texel));
+        float hTR = detailHeight(vUv + vec2( texel,  texel));
+        float hML = detailHeight(vUv + vec2(-texel,  0.0));
+        float hMR = detailHeight(vUv + vec2( texel,  0.0));
+        float hBL = detailHeight(vUv + vec2(-texel, -texel));
+        float hBC = detailHeight(vUv + vec2( 0.0,   -texel));
+        float hBR = detailHeight(vUv + vec2( texel, -texel));
+
+        float dX = (hTR + 2.0 * hMR + hBR) - (hTL + 2.0 * hML + hBL);
+        float dY = (hTL + 2.0 * hTC + hTR) - (hBL + 2.0 * hBC + hBR);
+        vec2 slope = clamp(vec2(-dX, -dY) * 2.6, vec2(-1.0), vec2(1.0));
+        float macro = periodicFbm(vUv + vec2(0.53, 0.29), 3.0);
+        gl_FragColor = vec4(slope * 0.5 + 0.5, hC, clamp(macro, 0.0, 1.0));
       }
     `,
   });
@@ -286,6 +314,8 @@ export function createCausticsGenerator(renderer: THREE.WebGLRenderer): Caustics
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const timeUniform = { value: 0 };
 
+  // Dual-layer animated tileable Voronoi-edge caustic generator
+  // Produces realistic bright refracted water-lens filaments across two counter-drifting scales
   const mat = new THREE.ShaderMaterial({
     uniforms: { uTime: timeUniform },
     vertexShader: /* glsl */ `
@@ -299,46 +329,58 @@ export function createCausticsGenerator(renderer: THREE.WebGLRenderer): Caustics
       uniform float uTime;
       varying vec2 vUv;
 
-      float causWeb(vec2 uv, float t) {
-        vec2 p = uv * 6.2831853;
-        vec2 i = p;
-        float c = 0.0;
-        for (int n = 1; n <= 4; n++) {
-          float tt = t * (1.0 - 3.5 / float(n));
-          i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
-          float s = sin(i.x + tt);
-          float k = cos(i.y + tt);
-          c += abs(s * k) / (1.25 * sqrt(s * s + k * k) + 1e-4);
+      vec2 tileJitter(vec2 cell, float period) {
+        vec2 c = mod(cell, period);
+        vec2 a = fract(c * vec2(0.3183099, 0.3678794) + vec2(0.21, 0.37));
+        a += dot(a, a.yx + 23.41);
+        return fract(vec2(a.x * a.y * 17.3, (a.x + a.y) * a.y * 11.9));
+      }
+
+      // Returns sharp glowing ridge intensity along Voronoi cell boundaries
+      float voronoiCausticLayer(vec2 uv, float period, float phaseT) {
+        vec2 p = uv * period;
+        vec2 base = floor(p);
+        vec2 f = fract(p);
+
+        float d1 = 8.0;
+        float d2 = 8.0;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            vec2 off = vec2(float(dx), float(dy));
+            vec2 seed = tileJitter(base + off, period);
+            vec2 orbit = 0.5 + 0.36 * sin(phaseT + 6.28318 * seed + vec2(0.0, 1.5708));
+            vec2 delta = off + orbit - f;
+            float distSq = dot(delta, delta);
+            if (distSq < d1) {
+              d2 = d1;
+              d1 = distSq;
+            } else if (distSq < d2) {
+              d2 = distSq;
+            }
+          }
         }
-        c = 1.17 - pow(max(c / 4.0, 1e-4), 1.4);
-        return pow(max(abs(c), 1e-4), 7.2);
+        float edgeDist = sqrt(d2) - sqrt(d1);
+        return exp(-edgeDist * 7.8) * 0.88 + pow(clamp(1.0 - sqrt(d1) * 1.15, 0.0, 1.0), 4.0) * 0.12;
       }
 
       void main() {
         float t = uTime;
-        float c = clamp(causWeb(vUv, t * 0.45 + 23.0), 0.0, 1.0);
-        vec2 wu = vUv + 0.02 * vec2(
-          sin(6.2831853 * (vUv.y * 2.0 + 0.1 * t)),
-          cos(6.2831853 * (vUv.x * 3.0 - 0.07 * t))
+        vec2 driftA = vUv + vec2(t * 0.022, -t * 0.015);
+        vec2 driftB = vUv + vec2(-t * 0.017, t * 0.026);
+
+        float primary = voronoiCausticLayer(driftA, 5.0, t * 1.15);
+        float secondary = voronoiCausticLayer(driftB, 8.0, -t * 0.92 + 2.1);
+        float web = clamp(primary * 0.68 + secondary * 0.56 + primary * secondary * 0.65, 0.0, 1.0);
+        float softBand = clamp(primary * 0.55 + secondary * 0.45, 0.0, 1.0);
+
+        // Smooth organic normal drift stored in BA channels
+        vec2 waveGrad = vec2(
+          cos(6.28318 * (vUv.x * 2.0 + vUv.y + t * 0.14)) * 0.5 +
+            sin(6.28318 * (vUv.x * 3.0 - vUv.y * 2.0 - t * 0.19)) * 0.35,
+          sin(6.28318 * (vUv.y * 2.0 - vUv.x + t * 0.16)) * 0.5 +
+            cos(6.28318 * (vUv.x * 2.0 + vUv.y * 3.0 - t * 0.12)) * 0.35
         );
-
-        vec2 slope = vec2(0.0);
-        vec3 wk[5];
-        wk[0] = vec3(1.0, 2.0, 1.0);
-        wk[1] = vec3(-2.0, 1.0, 0.9);
-        wk[2] = vec3(3.0, 1.0, 0.6);
-        wk[3] = vec3(1.0, -4.0, 0.5);
-        wk[4] = vec3(-3.0, 5.0, 0.35);
-
-        for (int idx = 0; idx < 5; idx++) {
-          vec3 k = wk[idx];
-          float dirSign = mod(float(idx), 2.0) < 0.5 ? 1.0 : -1.0;
-          float phase = dot(k.xy, wu) * 6.2831853 + t * (0.5 + 0.35 * sqrt(length(k.xy))) * dirSign + float(idx) * 1.7;
-          slope += k.xy * k.z * cos(phase);
-        }
-
-        vec2 packedSlope = clamp(slope * 0.065 * 0.5 + 0.5, 0.0, 1.0);
-        gl_FragColor = vec4(c, c, packedSlope.x, packedSlope.y);
+        gl_FragColor = vec4(web, softBand, clamp(waveGrad.x * 0.35 + 0.5, 0.0, 1.0), clamp(waveGrad.y * 0.35 + 0.5, 0.0, 1.0));
       }
     `,
   });
@@ -429,8 +471,8 @@ export function createSharedOceanUniforms(
   heightMapTex: THREE.DataTexture,
   grottoPos: THREE.Vector3
 ): SharedOceanUniforms {
-  // Sun shines forward & downward (-Z) ahead of the diver for radiant god rays & kelp translucency
-  const sunDir = new THREE.Vector3(0.27, 1.0, -0.24).normalize();
+  // Forward-angled overhead sunbeam direction for vivid canyon shadow shafts & flora glow
+  const sunDir = new THREE.Vector3(0.31, 0.92, -0.25).normalize();
   return {
     uTime: { value: 0 },
     uSigma: { value: new THREE.Vector3(...palette.sigma) },
@@ -503,7 +545,9 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
   }
 
   float hash1(float x) {
-    return fract(sin(x * 127.1) * 43758.5453);
+    float p = fract(x * 0.1618034);
+    p *= p + 29.43;
+    return fract(p * (p + 11.7));
   }
 
   vec4 sampleTerrainData(vec2 xz) {
@@ -537,58 +581,82 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     return vis * cloudShadow(wp);
   }
 
-  vec3 waterTint(float z) {
-    return mix(uWaterCol, uDeepCol, z * 0.55);
+  vec3 waterTint(float zoneBlend) {
+    return mix(uWaterCol, uDeepCol, clamp(zoneBlend * 0.62, 0.0, 1.0));
   }
 
-  vec3 kdAt(float z) {
-    return mix(uKd, vec3(0.036, 0.023, 0.018), z * 0.5);
+  vec3 kdAt(float zoneBlend) {
+    vec3 grottoKd = uKd * vec3(0.84, 0.98, 1.06);
+    return mix(uKd, grottoKd, clamp(zoneBlend * 0.55, 0.0, 1.0));
   }
 
-  vec3 sigAt(float z) {
-    return mix(uSigma, vec3(0.036, 0.026, 0.022), z * 0.45);
+  vec3 sigAt(float zoneBlend) {
+    vec3 grottoSig = uSigma * vec3(0.88, 1.04, 1.08);
+    return mix(uSigma, grottoSig, clamp(zoneBlend * 0.50, 0.0, 1.0));
   }
 
-  vec3 sunEnergy(float y, float z) {
-    return uSunCol * exp(kdAt(z) * (min(y, 0.0) / max(uSunDir.y, 0.25))) * (0.48 + 0.52 * sat(-y / 32.0));
+  // Beer-Lambert sunlight attenuation through water column
+  vec3 sunEnergy(float y, float zoneBlend) {
+    float depth = max(-y, 0.0);
+    float pathLen = depth / max(uSunDir.y, 0.28);
+    float columnBoost = mix(0.56, 1.0, smoothstep(0.0, 28.0, depth));
+    return uSunCol * exp(-kdAt(zoneBlend) * pathLen) * columnBoost;
   }
 
+  // Chromatically dispersed Voronoi caustic projection along sun ray
   vec3 sampleCausticsRGB(vec3 wp, float dist) {
-    vec2 q = wp.xz - uSunDir.xz * (wp.y / max(uSunDir.y, 0.25));
-    vec2 o = vec2(0.004, 0.0025);
-    vec3 a = vec3(
-      texture2D(uCausticsTex, q / 3.3 + o).r,
-      texture2D(uCausticsTex, q / 3.3).r,
-      texture2D(uCausticsTex, q / 3.3 - o).r
+    vec2 proj = wp.xz - uSunDir.xz * (wp.y / max(uSunDir.y, 0.28));
+    vec2 uvMain = proj / 5.4;
+    vec2 uvCross = vec2(proj.x * 0.72 - proj.y * 0.69, proj.x * 0.69 + proj.y * 0.72) / 9.2;
+    vec2 disp = vec2(0.0065, -0.0038);
+
+    vec3 rgbWeb = vec3(
+      texture2D(uCausticsTex, uvMain + disp).r,
+      texture2D(uCausticsTex, uvMain).r,
+      texture2D(uCausticsTex, uvMain - disp).r
     );
-    float b = texture2D(uCausticsTex, q.yx / 6.9 + 0.37).r;
-    vec3 c = min(pow(max(a, vec3(1e-4)), vec3(2.2)) * 5.0 * (0.45 + b * 1.3), vec3(4.0));
-    c *= mix(1.0, 0.36, uNightMix);
-    return mix(c, vec3(0.32 * (1.0 - uNightMix * 0.55)), smoothstep(38.0, 105.0, dist));
+    float crossMod = texture2D(uCausticsTex, uvCross).g;
+    vec3 focused = min(pow(max(rgbWeb, vec3(1e-4)), vec3(1.65)) * 2.45 * (0.58 + crossMod * 1.15), vec3(3.6));
+    focused *= mix(1.0, 0.32, uNightMix);
+    return mix(focused, vec3(0.28 * (1.0 - uNightMix * 0.55)), smoothstep(34.0, 96.0, dist));
   }
 
-  vec3 fogInScatter(vec3 ro, vec3 rd, float d, float z) {
-    vec3 k = mix(kdAt(z), vec3(0.043, 0.044, 0.041), z * 0.45);
-    vec3 a = max(sigAt(z) - k * rd.y, vec3(0.004));
-    vec3 integ = (1.0 - exp(-a * d)) / a;
-    float mu = max(dot(rd, uSunDir), 0.0);
-    float m2 = mu * mu;
-    vec3 dayFog = waterTint(z) * sigAt(z) * exp(k * min(ro.y, 0.0)) * integ * (1.14 + 0.30 * m2 * m2);
-    vec3 nightTint = mix(vec3(0.022, 0.056, 0.125), vec3(0.050, 0.115, 0.225), sat(rd.y * 0.5 + 0.5));
-    return mix(dayFog, nightTint * (1.0 - exp(-d * 0.022)) * 0.78, uNightMix * 0.88);
+  // Analytical exponential water-column in-scattering with Henyey-Greenstein sun forward glow
+  vec3 fogInScatter(vec3 ro, vec3 rd, float d, float zoneBlend) {
+    vec3 ext = sigAt(zoneBlend);
+    vec3 kdCol = kdAt(zoneBlend);
+    float roDepth = max(-ro.y, 0.0);
+    vec3 rate = max(ext - kdCol * rd.y, vec3(0.006));
+    vec3 opticalInt = (1.0 - exp(-rate * d)) / rate;
+
+    float cosSun = clamp(dot(rd, uSunDir), -1.0, 1.0);
+    const float HG_G = 0.40;
+    float hgPhase = (1.0 - HG_G * HG_G) / pow(max(1.0 + HG_G * HG_G - 2.0 * HG_G * cosSun, 0.08), 1.5);
+    float phaseGain = 0.92 + 0.24 * hgPhase;
+
+    vec3 dayScatter = waterTint(zoneBlend) * ext * exp(-kdCol * roDepth) * opticalInt * phaseGain;
+    vec3 nightScatter = mix(vec3(0.020, 0.052, 0.118), vec3(0.048, 0.112, 0.218), sat(rd.y * 0.5 + 0.5));
+    return mix(dayScatter, nightScatter * (1.0 - exp(-d * 0.024)) * 0.80, uNightMix * 0.88);
   }
 
-  vec3 ambientWater(vec3 wp, vec3 n, float skyOpen, float z) {
-    float up = n.y * 0.5 + 0.5;
-    vec3 baseAmb = mix(vec3(0.16, 0.46, 0.72), vec3(0.28, 0.44, 0.78), z);
-    vec3 dayAmb = baseAmb * exp(kdAt(z) * min(wp.y, 0.0) * 1.2) * (0.16 + 0.84 * skyOpen) * (0.22 + 0.78 * up * up) * 1.18 * (0.48 + 0.52 * sat(-wp.y / 32.0)) + vec3(0.003, 0.009, 0.015);
-    vec3 nightAmb = mix(vec3(0.036, 0.082, 0.165), vec3(0.082, 0.175, 0.31), skyOpen * up) * (0.58 + 0.42 * sat(wp.y / -40.0 + 1.0));
+  // Hemispheric underwater sky-to-seabed diffuse fill
+  vec3 ambientWater(vec3 wp, vec3 n, float skyOpen, float zoneBlend) {
+    float depth = max(-wp.y, 0.0);
+    float hemi = smoothstep(-0.75, 0.95, n.y);
+    vec3 zenithCol = mix(vec3(0.22, 0.56, 0.82), vec3(0.32, 0.50, 0.86), zoneBlend);
+    vec3 nadirCol = zenithCol * vec3(0.28, 0.36, 0.42);
+    vec3 depthFade = exp(-kdAt(zoneBlend) * depth * 1.12);
+    float openTerm = mix(0.22, 1.0, skyOpen);
+    vec3 dayAmb = mix(nadirCol, zenithCol, hemi) * depthFade * openTerm * (0.58 + 0.42 * sat(depth / 30.0)) + vec3(0.004, 0.011, 0.018);
+    vec3 nightAmb = mix(vec3(0.034, 0.080, 0.160), vec3(0.080, 0.172, 0.305), skyOpen * hemi) * (0.58 + 0.42 * sat(1.0 - depth / 40.0));
     return mix(dayAmb, nightAmb, uNightMix);
   }
 
-  vec3 sideWater(vec3 wp, vec3 n, float open, float z) {
-    vec3 daySide = waterTint(z) * exp(kdAt(z) * min(wp.y, 0.0)) * open * (1.0 - abs(n.y)) * 0.65;
-    return daySide * mix(1.0, 0.34, uNightMix);
+  vec3 sideWater(vec3 wp, vec3 n, float open, float zoneBlend) {
+    float horizMask = sqrt(max(1.0 - n.y * n.y, 0.0));
+    float depth = max(-wp.y, 0.0);
+    vec3 lateral = waterTint(zoneBlend) * exp(-kdAt(zoneBlend) * depth) * open * horizMask * 0.52;
+    return lateral * mix(1.0, 0.34, uNightMix);
   }
 
   vec3 computeTorchOrigin() {
@@ -622,26 +690,26 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     return (alb * ndl + vec3(spec)) * beamCol * cone * atten * 0.88 * nightBoost;
   }
 
-  vec3 applyOceanFogAndSonar(vec3 color, vec3 wp, float z) {
+  vec3 applyOceanFogAndSonar(vec3 color, vec3 wp, float zoneBlend) {
     vec3 v = wp - cameraPosition;
     float d = length(v);
     vec3 rd = v / max(d, 1e-4);
-    float farFade = smoothstep(220.0, 175.0, d);
+    float farFade = smoothstep(225.0, 170.0, d);
     float torchCut = uTorchOn > 0.01
       ? smoothstep(0.84, 0.975, dot(rd, uCamFwd)) * smoothstep(56.0, 5.0, d) * uTorchOn
       : 0.0;
-    vec3 effSig = sigAt(z) * (1.0 - torchCut * 0.24);
+    vec3 effSig = sigAt(zoneBlend) * (1.0 - torchCut * 0.24);
     vec3 trans = exp(-effSig * d) * mix(farFade, 1.0, torchCut * 0.22);
-    vec3 midPt = cameraPosition + rd * min(d, 95.0);
+    vec3 midPt = cameraPosition + rd * min(d, 90.0);
     float skyOpen = sampleTerrainData(midPt.xz).b;
-    color = color * trans + fogInScatter(cameraPosition, rd, d, z) * (0.48 + 0.52 * skyOpen);
+    color = color * trans + fogInScatter(cameraPosition, rd, d, zoneBlend) * (0.50 + 0.50 * skyOpen);
 
     if (uSonarAlpha > 0.01) {
       float sDist = abs(length(wp - uSonarOrigin) - uSonarRadius);
       float ring = smoothstep(5.5, 0.0, sDist) * uSonarAlpha;
       color += vec3(0.2, 0.96, 1.0) * ring * 1.1;
     }
-    return min(max(color, vec3(0.0)), vec3(36.0));
+    return min(max(color, vec3(0.0)), vec3(32.0));
   }
 `;
 
@@ -727,12 +795,12 @@ export function createWorldMaterial(
           vec4 wp = modelMatrix * instanceMatrix * localPos;
           mat3 instRot = mat3(instanceMatrix);
           vec3 wn = normalize(mat3(modelMatrix) * (instRot * localN));
-          vSeed = fract(sin(instOrigin.x * 12.9898 + instOrigin.z * 78.233 + instOrigin.y * 37.7) * 43758.5453);
-          vObjPos = position * length(instRot[0]) + vSeed * 19.0;
+          vSeed = fract(dot(instOrigin, vec3(0.0731, 0.1943, 0.1187)) * 17.3);
+          vObjPos = position * length(instRot[0]) + vSeed * 15.0;
         #else
           vec4 wp = modelMatrix * localPos;
           vec3 wn = normalize(mat3(modelMatrix) * localN);
-          vSeed = 0.37;
+          vSeed = 0.41;
           vObjPos = position;
         #endif
 
@@ -770,26 +838,29 @@ export function createWorldMaterial(
       varying float vAo;
       varying float vSeed;
 
-      struct TriSample {
-        float h;
-        float macro;
-        vec3 n;
+      struct SurfaceGrain {
+        float relief;
+        float patchVar;
+        vec3 tangentN;
       };
 
-      TriSample triplanarDetail(vec3 p, vec3 n, float scale) {
-        vec3 w = pow(max(abs(n), vec3(1e-4)), vec3(4.0));
-        w /= max(w.x + w.y + w.z, 1e-4);
-        vec4 x = texture2D(uDetailTex, p.zy * scale);
-        vec4 y = texture2D(uDetailTex, p.xz * scale);
-        vec4 z = texture2D(uDetailTex, p.xy * scale);
-        TriSample o;
-        o.h = x.b * w.x + y.b * w.y + z.b * w.z;
-        o.macro = x.a * w.x + y.a * w.y + z.a * w.z;
-        vec2 a = x.rg * 2.0 - 1.0;
-        vec2 b = y.rg * 2.0 - 1.0;
-        vec2 c = z.rg * 2.0 - 1.0;
-        o.n = vec3(0.0, a.y, a.x) * w.x + vec3(b.x, 0.0, b.y) * w.y + vec3(c.x, c.y, 0.0) * w.z;
-        return o;
+      SurfaceGrain sampleTriplanarGrain(vec3 pos, vec3 nrm, float freq) {
+        vec3 blend = abs(nrm);
+        blend = blend * blend * blend;
+        blend /= max(blend.x + blend.y + blend.z, 1e-4);
+
+        vec4 sX = texture2D(uDetailTex, pos.zy * freq);
+        vec4 sY = texture2D(uDetailTex, pos.xz * freq);
+        vec4 sZ = texture2D(uDetailTex, pos.xy * freq);
+
+        SurfaceGrain g;
+        g.relief = sX.b * blend.x + sY.b * blend.y + sZ.b * blend.z;
+        g.patchVar = sX.a * blend.x + sY.a * blend.y + sZ.a * blend.z;
+        vec2 nX = sX.rg * 2.0 - 1.0;
+        vec2 nY = sY.rg * 2.0 - 1.0;
+        vec2 nZ = sZ.rg * 2.0 - 1.0;
+        g.tangentN = vec3(0.0, nX.y, nX.x) * blend.x + vec3(nY.x, 0.0, nY.y) * blend.y + vec3(nZ.x, nZ.y, 0.0) * blend.z;
+        return g;
       }
 
       void main() {
@@ -797,100 +868,118 @@ export function createWorldMaterial(
         vec3 on = normalize(vObjNormal);
         float dist = length(vWorldPos - cameraPosition);
 
-        TriSample A = triplanarDetail(vObjPos, on, 0.10);
-        TriSample B = triplanarDetail(vObjPos, on, 0.43);
-        TriSample C;
-        if (dist < 26.0) {
-          C = triplanarDetail(vObjPos, on, 1.9);
+        SurfaceGrain coarse = sampleTriplanarGrain(vObjPos, on, 0.085);
+        SurfaceGrain medium = sampleTriplanarGrain(vObjPos, on, 0.36);
+        SurfaceGrain fine;
+        if (dist < 28.0) {
+          fine = sampleTriplanarGrain(vObjPos, on, 1.55);
         } else {
-          C.h = B.h;
-          C.macro = B.macro;
-          C.n = vec3(0.0);
+          fine.relief = medium.relief;
+          fine.patchVar = medium.patchVar;
+          fine.tangentN = vec3(0.0);
         }
-        float hgt = A.h * 0.5 + B.h * 0.35 + C.h * 0.15;
+        float reliefVal = coarse.relief * 0.46 + medium.relief * 0.36 + fine.relief * 0.18;
 
         vec4 tData = sampleTerrainData(vWorldPos.xz);
         float skyOpen = tData.b;
-        float z = tData.a * 0.42;
+        float zoneBlend = tData.a * 0.45;
 
-        vec3 alb = vec3(0.25);
-        float gloss = 0.12;
-        float bump = 1.55;
-        float flu = 0.0;
-        float vao = vAo;
-        float strataGroove = 0.0;
-        float rip = 0.0;
+        vec3 alb = vec3(0.24);
+        float specStrength = 0.14;
+        float bumpScale = 1.35;
+        float bioFlu = 0.0;
+        float vertAo = vAo;
+        float ledgeNotch = 0.0;
+        float sandRipple = 0.0;
 
         if (uMatType <= 1) {
-          float st = vWorldPos.y * 0.55 + A.h * 1.6 + B.macro * 4.8;
-          float bed = hash1(floor(st));
-          float sf = fract(st);
+          // Layered coastal limestone & volcanic reef bedrock
+          float strataCoord = vWorldPos.y * 0.48 + coarse.relief * 1.35 + medium.patchVar * 3.4;
+          float layerTone = hash1(floor(strataCoord));
+          float seamFrac = fract(strataCoord);
+          float wallMask = 1.0 - abs(n0.y);
 
-          vec3 rockBase = mix(vec3(0.10, 0.11, 0.12), vec3(0.30, 0.27, 0.23), sat(A.macro * 1.45 - 0.25));
-          rockBase = mix(rockBase, uRockHigh * 0.62, 0.28);
-          rockBase = mix(rockBase, mix(vec3(0.24, 0.18, 0.09), vec3(0.18, 0.20, 0.13), bed), smoothstep(0.42, 0.66, B.macro) * 0.68);
-          rockBase *= mix(0.72, 1.15, bed) * (1.0 - 0.45 * smoothstep(0.12, 0.0, sf) * (1.0 - abs(n0.y)));
+          vec3 stone = mix(uRockLow * 0.85, uRockHigh * 0.92, sat(coarse.patchVar * 1.25 - 0.15));
+          vec3 ochreVeins = mix(vec3(0.29, 0.21, 0.11), vec3(0.18, 0.23, 0.17), layerTone);
+          stone = mix(stone, ochreVeins, smoothstep(0.40, 0.68, medium.patchVar) * 0.56);
+          float beddingCut = smoothstep(0.14, 0.0, seamFrac) * wallMask;
+          stone *= mix(0.76, 1.14, layerTone) * (1.0 - 0.38 * beddingCut);
 
-          float enc = smoothstep(0.42, 0.58, B.macro * 0.6 + B.h * 0.4) * smoothstep(0.26, 0.58, hgt);
-          vec3 encTint = mix(vec3(0.46, 0.09, 0.14), vec3(0.56, 0.34, 0.08), smoothstep(0.42, 0.62, A.macro));
-          encTint = mix(encTint, vec3(0.44, 0.14, 0.42), smoothstep(0.66, 0.85, B.macro));
-          rockBase = mix(rockBase, encTint * (0.55 + 0.82 * B.h), enc * 0.82);
-          float alg = smoothstep(-0.1, 0.6, n0.y) * smoothstep(0.30, 0.52, B.macro * 0.55 + A.macro * 0.45);
-          rockBase = mix(rockBase, vec3(0.055, 0.18, 0.075), alg * 0.72);
-          rockBase *= (0.28 + 1.24 * hgt);
-          strataGroove = -smoothstep(0.14, 0.0, sf) * (1.0 - abs(n0.y)) * 1.25;
+          // Calcified coralline algae & mineral crusting along sunlit faces
+          float crustMask = smoothstep(0.44, 0.64, medium.patchVar * 0.55 + coarse.relief * 0.45) * smoothstep(0.28, 0.62, reliefVal);
+          vec3 crustCol = mix(vec3(0.50, 0.13, 0.18), vec3(0.58, 0.36, 0.10), smoothstep(0.35, 0.70, coarse.patchVar));
+          crustCol = mix(crustCol, vec3(0.46, 0.16, 0.44), smoothstep(0.68, 0.88, medium.patchVar));
+          stone = mix(stone, crustCol * (0.62 + 0.72 * medium.relief), crustMask * 0.74);
+
+          // Emerald sea-moss clinging to upward ledges
+          float mossMask = smoothstep(0.05, 0.72, n0.y) * smoothstep(0.34, 0.58, medium.patchVar * 0.6 + coarse.patchVar * 0.4);
+          stone = mix(stone, vec3(0.06, 0.20, 0.09), mossMask * 0.68);
+          stone *= 0.34 + 1.12 * reliefVal;
+          ledgeNotch = -beddingCut * 1.05;
 
           if (uMatType == 0) {
-            float flt = smoothstep(0.60, 0.88, n0.y);
-            float sandBlend = sat(vSandMask * flt);
-            vec3 sandTone = mix(uSandShadow, uSandLight, 0.55 + 0.45 * B.h) * 0.38;
-            alb = mix(rockBase, sandTone * (0.64 + 0.58 * B.h), sandBlend);
-            // Warm rose-coral and amber sand blush along reef edges
-            float reefGlow = flt * sat(tData.g * 0.9 - 0.24 + (B.macro - 0.5) * 1.4) * smoothstep(0.28, 0.58, A.h);
-            vec3 blush = mix(vec3(0.32, 0.05, 0.16), vec3(0.38, 0.22, 0.06), smoothstep(0.45, 0.75, A.macro));
-            alb = mix(alb, blush * (0.5 + 0.85 * B.h), reefGlow * 0.76);
-            flu = reefGlow * 0.34;
-            rip = sandBlend * cos((vWorldPos.x * 0.8 + vWorldPos.z * 0.35) * 5.0 + A.macro * 8.5) * 0.65;
+            float flatFactor = smoothstep(0.56, 0.86, n0.y);
+            float sandCoverage = sat(vSandMask * flatFactor);
+            vec3 sandCol = mix(uSandShadow, uSandLight, 0.52 + 0.48 * medium.relief) * 0.42;
+            alb = mix(stone, sandCol * (0.68 + 0.52 * medium.relief), sandCoverage);
+
+            // Soft coral-pink & warm amber reef detritus lining canyon margins
+            float reefMargin = flatFactor * sat(tData.g * 0.85 - 0.20 + (medium.patchVar - 0.5) * 1.25) * smoothstep(0.25, 0.55, coarse.relief);
+            vec3 marginTint = mix(vec3(0.36, 0.08, 0.18), vec3(0.42, 0.24, 0.08), smoothstep(0.42, 0.76, coarse.patchVar));
+            alb = mix(alb, marginTint * (0.55 + 0.75 * medium.relief), reefMargin * 0.68);
+            bioFlu = reefMargin * 0.30;
+
+            // Current-sculpted curved sand dunes
+            float rippleWave = sin((vWorldPos.x * 2.9 + vWorldPos.z * 1.6) + coarse.patchVar * 6.4);
+            sandRipple = sandCoverage * rippleWave * 0.58;
           } else {
-            alb = rockBase;
+            alb = stone;
           }
         } else if (uMatType == 2) {
-          vec4 sk = texture2D(uDetailTex, vec2((vObjPos.x + vObjPos.z) * 0.33, vObjPos.y * 0.035));
-          vec4 sk2 = texture2D(uDetailTex, vec2((vObjPos.x - vObjPos.z) * 1.1, vObjPos.y * 0.11));
-          alb = mix(vec3(0.42, 0.47, 0.48), vec3(0.10, 0.13, 0.15), smoothstep(0.40, 0.62, sk.a * 0.6 + sk2.b * 0.5)) * (0.75 + 0.3 * B.h);
-          gloss = 0.85;
-          bump = 0.32;
+          // Carved sunken monument basalt & weathered temple limestone
+          vec4 blockTex = texture2D(uDetailTex, vec2((vObjPos.x + vObjPos.z) * 0.24, vObjPos.y * 0.16));
+          vec4 chiselTex = texture2D(uDetailTex, vec2((vObjPos.x - vObjPos.z) * 0.85, vObjPos.y * 0.42));
+          alb = mix(vec3(0.38, 0.44, 0.46), vec3(0.12, 0.16, 0.19), smoothstep(0.38, 0.64, blockTex.a * 0.55 + chiselTex.b * 0.45));
+          alb *= 0.72 + 0.38 * medium.relief;
+          specStrength = 0.72;
+          bumpScale = 0.42;
         } else if (uMatType == 3) {
-          vec4 wd = texture2D(uDetailTex, vec2(vObjPos.x * 0.06, (vObjPos.y + vObjPos.z) * 0.7));
-          alb = mix(vec3(0.13, 0.085, 0.05), vec3(0.36, 0.25, 0.14), wd.b) * (0.62 + 0.48 * B.h);
-          float plank = fract(atan(vObjPos.z, 2.0 - vObjPos.y) * 7.0);
-          alb *= 0.36 + 0.64 * smoothstep(0.0, 0.12, min(plank, 1.0 - plank));
-          alb = mix(alb, vec3(0.07, 0.21, 0.15), smoothstep(0.5, 0.7, A.macro) * 0.58);
-          gloss = 0.2;
-          bump = 0.7;
+          // Waterlogged galleon oak planks & iron-stained ship timbers
+          vec4 grain = texture2D(uDetailTex, vec2(vObjPos.x * 0.09, (vObjPos.y + vObjPos.z) * 0.58));
+          vec3 darkOak = vec3(0.14, 0.09, 0.055);
+          vec3 paleDriftwood = vec3(0.35, 0.24, 0.14);
+          alb = mix(darkOak, paleDriftwood, grain.b) * (0.66 + 0.44 * medium.relief);
+          float plankBand = fract(vObjPos.y * 1.55 + vObjPos.z * 0.35);
+          float caulkSeam = smoothstep(0.0, 0.09, min(plankBand, 1.0 - plankBand));
+          alb *= 0.46 + 0.54 * caulkSeam;
+          // Green marine algae patina on waterlogged deck & rails
+          alb = mix(alb, vec3(0.07, 0.22, 0.15), smoothstep(0.48, 0.74, coarse.patchVar) * 0.54);
+          specStrength = 0.22;
+          bumpScale = 0.68;
         } else if (uMatType == 4) {
-          float hue = fract(vSeed * 7.31);
-          alb = mix(vec3(0.76, 0.22, 0.09), vec3(0.84, 0.54, 0.10), fract(hue * 3.0));
-          if (hue > 0.64) alb = vec3(0.62, 0.18, 0.56);
-          if (hue > 0.84) alb = vec3(0.92, 0.70, 0.14);
-          alb = mix(alb, uCoralB * 0.78, 0.22);
-          alb *= (0.48 + 0.74 * B.h) * (0.7 + 0.3 * C.h);
-          vao = vAo * vAo;
-          gloss = 0.24;
-          bump = 1.4;
-          flu = 0.46;
+          // Reef sponges: warm tangerine, ochre-gold, magenta-plum & crimson chimney palettes
+          float palIdx = fract(vSeed * 4.93);
+          vec3 sCol = mix(vec3(0.80, 0.26, 0.10), vec3(0.88, 0.58, 0.12), fract(palIdx * 2.8));
+          if (palIdx > 0.60) sCol = vec3(0.66, 0.18, 0.58);
+          if (palIdx > 0.82) sCol = vec3(0.94, 0.72, 0.16);
+          alb = mix(sCol, uCoralB * 0.82, 0.24) * (0.52 + 0.68 * medium.relief) * (0.72 + 0.28 * fine.relief);
+          vertAo = vAo * vAo;
+          specStrength = 0.22;
+          bumpScale = 1.25;
+          bioFlu = 0.42;
         } else if (uMatType == 5) {
-          float hue = fract(vSeed * 5.73);
-          alb = mix(vec3(0.92, 0.10, 0.14), vec3(0.95, 0.24, 0.48), fract(hue * 4.0));
-          if (hue > 0.52) alb = vec3(0.96, 0.46, 0.08);
-          if (hue > 0.74) alb = vec3(0.94, 0.74, 0.12);
-          if (hue > 0.88) alb = vec3(0.58, 0.22, 0.88);
-          alb = mix(alb, mix(uCoralA, uCoralB, fract(hue * 2.0)), 0.28);
-          alb *= (0.45 + 0.78 * B.h) * (0.50 + 0.85 * vAo * vAo);
-          alb = mix(alb, vec3(1.0, 0.84, 0.62), smoothstep(0.82, 1.0, vAo) * 0.34);
-          flu = 0.68;
-          gloss = 0.28;
-          bump = 1.48;
+          // Staghorn corals & sea fans: ruby, vermilion, amber-sunburst, fuchsia & lavender
+          float palIdx = fract(vSeed * 6.19);
+          vec3 cCol = mix(vec3(0.92, 0.14, 0.18), vec3(0.96, 0.28, 0.50), fract(palIdx * 3.6));
+          if (palIdx > 0.48) cCol = vec3(0.96, 0.48, 0.10);
+          if (palIdx > 0.72) cCol = vec3(0.95, 0.74, 0.14);
+          if (palIdx > 0.86) cCol = vec3(0.60, 0.24, 0.88);
+          alb = mix(cCol, mix(uCoralA, uCoralB, fract(palIdx * 2.2)), 0.30);
+          alb *= (0.48 + 0.74 * medium.relief) * (0.52 + 0.82 * vAo * vAo);
+          alb = mix(alb, vec3(1.0, 0.88, 0.68), smoothstep(0.80, 1.0, vAo) * 0.36);
+          bioFlu = 0.62;
+          specStrength = 0.26;
+          bumpScale = 1.32;
         } else if (uMatType == 6) {
           // Spiky Sea Urchins: rich violet-purple, ruby-crimson, saffron-amber & dark slate spines
           float hue = fract(vSeed * 7.13);
@@ -908,10 +997,10 @@ export function createWorldMaterial(
           }
           float spineTip = smoothstep(0.38, 0.98, vAo);
           alb = mix(bodyCol, tipCol, spineTip);
-          vao = 0.45 + 0.55 * vAo;
-          flu = 0.28;
-          gloss = 0.42;
-          bump = 0.35;
+          vertAo = 0.45 + 0.55 * vAo;
+          bioFlu = 0.28;
+          specStrength = 0.42;
+          bumpScale = 0.35;
         } else {
           // Seabed Fan Scallop Shells: pearlescent coral-pink, apricot-gold, cream ivory & lavender
           float hue = fract(vSeed * 9.37);
@@ -927,34 +1016,38 @@ export function createWorldMaterial(
             baseCol = vec3(0.68, 0.46, 0.86);
             stripeCol = vec3(0.94, 0.86, 0.98);
           }
-          float band = 0.5 + 0.5 * cos(length(vObjPos.xz) * 28.0 + B.h * 3.0);
+          float band = 0.5 + 0.5 * cos(length(vObjPos.xz) * 28.0 + medium.relief * 3.0);
           alb = mix(baseCol, stripeCol, band * 0.62) * (0.72 + 0.34 * vAo);
-          flu = 0.16;
-          gloss = 0.72;
-          bump = 0.45;
+          bioFlu = 0.16;
+          specStrength = 0.72;
+          bumpScale = 0.45;
         }
 
-        vec3 detailPerturb = (A.n * 0.82 + B.n * 0.62 + C.n * 0.42 * smoothstep(55.0, 12.0, dist)) * bump;
-        vec3 N = normalize(n0 + detailPerturb + vec3(0.78 * rip, strataGroove, 0.35 * rip));
+        vec3 microNormal = (coarse.tangentN * 0.74 + medium.tangentN * 0.58 + fine.tangentN * 0.38 * smoothstep(52.0, 12.0, dist)) * bumpScale;
+        vec3 N = normalize(n0 + microNormal + vec3(0.72 * sandRipple, ledgeNotch, 0.40 * sandRipple));
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = uSunDir;
-        float shad = mix(0.32, 1.0, terrainShadow(vWorldPos + n0 * 0.35));
-        vec3 E = sunEnergy(vWorldPos.y, z) * shad;
-        vec3 ca = sampleCausticsRGB(vWorldPos, dist);
+        float sunVis = mix(0.34, 1.0, terrainShadow(vWorldPos + n0 * 0.38));
+        vec3 irradiance = sunEnergy(vWorldPos.y, zoneBlend) * sunVis;
+        vec3 causticRGB = sampleCausticsRGB(vWorldPos, dist);
         float ndl = sat(dot(N, L));
-        float rockOcc = smoothstep(0.14, 0.62, hgt);
+        float creviceAo = smoothstep(0.16, 0.66, reliefVal);
 
-        vec3 am = (ambientWater(vWorldPos, N, skyOpen, z) + sideWater(vWorldPos, N, skyOpen, z)) * vao * mix(0.45, 1.0, rockOcc);
-        vec3 dl = E * ndl * (0.10 + mix(vec3(0.33), ca, smoothstep(0.1, 0.45, dot(n0, L))) * 2.4);
-        vec3 color = alb * (dl + am) + alb * flu * (dot(dl + am, vec3(0.12, 0.45, 0.45)) + uNightMix * 0.11 * (0.55 + 0.45 * sin(uTime * 1.1 + vSeed * 25.0)));
+        vec3 indirect = (ambientWater(vWorldPos, N, skyOpen, zoneBlend) + sideWater(vWorldPos, N, skyOpen, zoneBlend)) * vertAo * mix(0.48, 1.0, creviceAo);
+        vec3 direct = irradiance * ndl * (0.14 + mix(vec3(0.30), causticRGB, smoothstep(0.08, 0.46, dot(n0, L))) * 2.2);
+        float fluExcite = dot(direct + indirect, vec3(0.15, 0.46, 0.42)) + uNightMix * 0.12 * (0.55 + 0.45 * sin(uTime * 1.15 + vSeed * 21.0));
+        vec3 color = alb * (direct + indirect) + alb * bioFlu * fluExcite;
 
-        vec3 H = normalize(V + L);
-        color += E * (0.28 + ca) * pow(max(sat(dot(N, H)), 1e-4), mix(10.0, 68.0, gloss)) * gloss * ndl * 1.5;
-        color += ambientWater(vWorldPos, reflect(-V, N), skyOpen, z) * vao * (0.08 + gloss) * 0.55 * pow(max(1.0 - sat(dot(N, V)), 1e-4), 2.5);
+        // Wet underwater specular highlight & grazing sky-water Fresnel sheen
+        vec3 halfVec = normalize(V + L);
+        float shininess = mix(12.0, 64.0, specStrength);
+        color += irradiance * (0.24 + causticRGB * 0.85) * pow(max(sat(dot(N, halfVec)), 1e-4), shininess) * specStrength * ndl * 1.35;
+        float fresnel = pow(max(1.0 - sat(dot(N, V)), 1e-4), 3.0);
+        color += ambientWater(vWorldPos, reflect(-V, N), skyOpen, zoneBlend) * vertAo * (0.10 + specStrength * 0.8) * 0.52 * fresnel;
         color += applyDiveTorch(vWorldPos, N, alb, V);
 
-        gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, z), 1.0);
+        gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, zoneBlend), 1.0);
       }
     `,
   });
@@ -1017,41 +1110,43 @@ export function createWaterSurfaceMaterial(shared: SharedOceanUniforms): THREE.S
       }
 
       void main() {
-        vec3 v = vWorldPos - cameraPosition;
-        float d = length(v);
-        vec3 V = v / max(d, 1e-4);
-        float fl = smoothstep(260.0, 48.0, d);
-        float t = uTime;
+        vec3 toSurf = vWorldPos - cameraPosition;
+        float dist = length(toSurf);
+        vec3 rayDir = toSurf / max(dist, 1e-4);
+        float detailFade = smoothstep(250.0, 44.0, dist);
 
-        vec2 s = fluidWaveSlope(vWorldPos.xz, t) * fl;
-        vec3 n = normalize(vec3(-s.x * 0.72, -1.0, -s.y * 0.72));
-        float ci = sat(dot(V, -n));
-        float k = 1.0 - 1.769 * (1.0 - ci * ci);
-        float win = smoothstep(0.0, 0.22, k);
-        vec3 rr = refract(V, n, 1.33);
-        float sd = max(dot(rr, uSunDir), 0.0);
-        float fr = pow(max(1.0 - sqrt(max(k, 0.0)), 1e-4), 5.0);
+        vec2 slope = fluidWaveSlope(vWorldPos.xz, uTime) * detailFade;
+        vec3 surfN = normalize(vec3(-slope.x * 0.72, -1.0, -slope.y * 0.72));
+
+        // Snell's window & total internal reflection across water-to-air boundary (n_water / n_air = 1.333)
+        const float IOR_RATIO = 1.333;
+        float cosThetaI = sat(dot(rayDir, -surfN));
+        float cos2ThetaT = 1.0 - (IOR_RATIO * IOR_RATIO) * (1.0 - cosThetaI * cosThetaI);
+        float snellAperture = smoothstep(0.0, 0.25, cos2ThetaT);
+        vec3 refracted = refract(rayDir, surfN, IOR_RATIO);
+        float sunAlign = max(dot(refracted, uSunDir), 0.0);
+        float schlick = pow(max(1.0 - sqrt(max(cos2ThetaT, 0.0)), 1e-4), 5.0);
 
         float rippleShad = mix(1.0, cloudShadow(vWorldPos), 0.65);
-        float waveSheen = clamp(1.0 + 1.65 * (s.x * 0.62 - s.y * 0.78), 0.42, 2.15);
+        float waveSheen = clamp(1.0 + 1.65 * (slope.x * 0.62 - slope.y * 0.78), 0.42, 2.15);
         vec3 daySky = (
-          vec3(0.30, 0.80, 1.02) * 1.24 * waveSheen * rippleShad +
-          uSunCol * 0.90 * (pow(max(sd, 1e-4), 52.0) * 1.25 + pow(max(sd, 1e-4), 360.0) * 9.5)
+          vec3(0.28, 0.78, 1.02) * 1.22 * waveSheen * rippleShad +
+          uSunCol * 0.88 * (pow(max(sunAlign, 1e-4), 48.0) * 1.2 + pow(max(sunAlign, 1e-4), 320.0) * 9.0)
         );
         vec3 nightSky = (
-          vec3(0.075, 0.16, 0.30) * clamp(1.0 + 1.45 * (s.x * 0.62 - s.y * 0.78), 0.50, 1.85) +
-          vec3(0.55, 0.76, 1.0) * (pow(max(sd, 1e-4), 38.0) * 0.80 + pow(max(sd, 1e-4), 260.0) * 3.8) +
+          vec3(0.075, 0.16, 0.30) * clamp(1.0 + 1.45 * (slope.x * 0.62 - slope.y * 0.78), 0.50, 1.85) +
+          vec3(0.55, 0.76, 1.0) * (pow(max(sunAlign, 1e-4), 38.0) * 0.80 + pow(max(sunAlign, 1e-4), 260.0) * 3.8) +
           vec3(0.06, 0.24, 0.32) * smoothstep(0.28, 0.92, vWaveOffset + 0.5) * 0.20
         );
-        vec3 sky = mix(daySky, nightSky, uNightMix) * (1.0 - fr);
+        vec3 transmittedSky = mix(daySky, nightSky, uNightMix) * (1.0 - schlick);
 
-        float z = sampleTerrainData(vWorldPos.xz).a * 0.4;
-        vec3 R = reflect(V, n);
-        vec3 refl = fogInScatter(vWorldPos, R, 280.0, z) * mix(1.12, 0.82, uNightMix);
-        vec3 c = mix(refl, sky, win);
-        c += applyDiveTorch(vWorldPos, n, vec3(0.18, 0.34, 0.45), V) * 0.45;
+        float zoneBlend = sampleTerrainData(vWorldPos.xz).a * 0.42;
+        vec3 tirRay = reflect(rayDir, surfN);
+        vec3 totalInternalRefl = fogInScatter(vWorldPos, tirRay, 270.0, zoneBlend) * mix(1.10, 0.82, uNightMix);
+        vec3 outColor = mix(totalInternalRefl, transmittedSky, snellAperture);
+        outColor += applyDiveTorch(vWorldPos, surfN, vec3(0.18, 0.34, 0.45), rayDir) * 0.45;
 
-        gl_FragColor = vec4(applyOceanFogAndSonar(c, vWorldPos, z), 1.0);
+        gl_FragColor = vec4(applyOceanFogAndSonar(outColor, vWorldPos, zoneBlend), 1.0);
       }
     `,
   });
@@ -1072,23 +1167,24 @@ export function createKelpAndFloraMaterial(
       uniform float uTime;
       uniform vec3 uCamFwd;
 
-      attribute vec4 aCurve; // x: yaw, y: tilt, z: width, w: baseHeight
-      attribute vec4 aProps; // x: type (0..7), y: seed1, z: seed2, w: archK
+      attribute vec4 aCurve; // x: yaw, y: tilt, z: width, w: elevation
+      attribute vec4 aProps; // x: speciesId (0..7), y: varA, z: varB, w: droopBias
 
       varying vec3 vWorldPos;
       varying vec3 vNormal;
       varying vec2 vUv;
       varying vec3 vColor;
-      varying vec4 vMatProps; // x: sparkle, y: translucency, z: irid, w: glow
+      varying vec4 vBotanical; // x: glimmerFlag, y: translucency, z: sheenMix, w: bioEmit
       varying vec2 vSeeds;
 
-      vec2 swayOffset(vec2 xz, float h, float t) {
-        float ph = dot(xz, vec2(0.031, 0.017));
-        float amp = 0.024 * pow(max(h, 1e-4), 1.25);
-        return amp * (
-          vec2(sin(t * 0.5 + ph + h * 0.09), cos(t * 0.37 + ph * 1.3 + h * 0.07)) +
-          0.35 * vec2(sin(t * 1.3 + ph * 3.0 + h * 0.3), cos(t * 1.1 + ph * 2.0 + h * 0.23))
-        );
+      // Dual non-orthogonal tidal current field for organic kelp & seaweed drift
+      vec2 currentDrift(vec2 xz, float elev, float t) {
+        float phaseA = dot(xz, vec2(0.042, -0.024)) + elev * 0.11;
+        float phaseB = dot(xz, vec2(-0.029, 0.037)) + elev * 0.085;
+        float flex = 0.021 * pow(max(elev, 0.01), 1.22);
+        vec2 swell = vec2(sin(t * 0.58 + phaseA), cos(t * 0.44 + phaseB));
+        vec2 eddy = vec2(cos(t * 1.18 + phaseB * 2.1), sin(t * 0.96 - phaseA * 1.8));
+        return flex * (swell + 0.32 * eddy);
       }
 
       void main() {
@@ -1100,10 +1196,10 @@ export function createKelpAndFloraMaterial(
           float len = 1.0;
         #endif
 
-        float ty = floor(aProps.x + 0.5);
-        float maxRange = (ty > 4.5 && ty < 5.5 || ty > 6.5) ? 105.0 : 155.0;
-        float cd = distance(origin, cameraPosition);
-        if (cd > maxRange || dot(origin - cameraPosition, uCamFwd) < -10.0) {
+        float sp = floor(aProps.x + 0.5);
+        float maxRange = (sp > 4.5 && sp < 5.5 || sp > 6.5) ? 102.0 : 152.0;
+        float camDist = distance(origin, cameraPosition);
+        if (camDist > maxRange || dot(origin - cameraPosition, uCamFwd) < -10.0) {
           gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
           return;
         }
@@ -1111,116 +1207,134 @@ export function createKelpAndFloraMaterial(
         float u = uv.x;
         float v = uv.y;
         float t = uTime;
-        float s1 = aProps.y;
-        float s2 = aProps.z;
-        float baseH = aCurve.w;
+        float sA = aProps.y;
+        float sB = aProps.z;
+        float elev = aCurve.w;
 
-        float cy = cos(aCurve.x);
-        float sy = sin(aCurve.x);
-        float ct = cos(aCurve.y);
-        float st = sin(aCurve.y);
+        // Orthonormal local frond basis oriented along yaw + zenith tilt
+        float cosYaw = cos(aCurve.x);
+        float sinYaw = sin(aCurve.x);
+        float cosTilt = cos(aCurve.y);
+        float sinTilt = sin(aCurve.y);
 
-        vec3 d = vec3(st * cy, ct, st * sy);
-        vec3 pe = vec3(ct * cy, -st, ct * sy);
-        vec3 sd = vec3(-sy, 0.0, cy);
+        vec3 growDir = vec3(sinTilt * cosYaw, cosTilt, sinTilt * sinYaw);
+        vec3 archAxis = vec3(cosTilt * cosYaw, -sinTilt, cosTilt * sinYaw);
+        vec3 latAxis = vec3(-sinYaw, 0.0, cosYaw);
 
-        vec3 col = vec3(0.11, 0.14, 0.025);
-        vec4 pr = vec4(0.24, 0.90, 0.0, 0.0);
-        vec2 shp = vec2(0.55, 0.34);
-        float wav = 1.8;
-        float fls = 1.0;
+        // Distinct botanical palettes & silhouette curves per underwater flora class
+        vec3 baseTint = vec3(0.10, 0.16, 0.035);
+        vec4 bot = vec4(0.24, 0.88, 0.0, 0.0);
+        float tipTaper = 0.52;
+        float bladeFullness = 0.42;
+        float waveAmp = 1.1;
+        float pulseRate = 1.0;
 
-        if (ty < 0.5) {
-          // Sunlit golden-emerald & bronze kelp blades
-          col = mix(vec3(0.11, 0.15, 0.024), vec3(0.05, 0.12, 0.04), s1);
-          col = mix(col, vec3(0.36, 0.24, 0.03), step(0.60, s2));
-          col = mix(col, vec3(0.38, 0.14, 0.06), step(0.86, s1));
-          pr = vec4(0.28, 0.92, 0.0, 0.0);
-          shp = vec2(0.5, 0.32);
-          wav = 1.9;
-        } else if (ty < 1.5) {
-          // Braided kelp stalks
-          col = vec3(0.12, 0.11, 0.03);
-          pr = vec4(0.0, 0.2, 0.0, 0.0);
-          shp = vec2(0.05, 0.1);
-          wav = 0.28;
-          fls = 0.3;
-        } else if (ty < 2.5) {
-          // Colorful coral-rose, teal & sunny-gold ribbon seaweeds
-          col = mix(vec3(0.06, 0.24, 0.18), vec3(0.46, 0.14, 0.22), smoothstep(0.35, 0.72, s1));
-          col = mix(col, vec3(0.54, 0.38, 0.06), step(0.74, s2));
-          pr = vec4(0.10, 1.0, 0.28, 0.0);
-          shp = vec2(0.45, 0.35);
-          wav = 2.2;
-        } else if (ty < 3.5) {
-          // Iridescent violet-gold-ruby kelp leaves
-          col = mix(vec3(0.04, 0.08, 0.11), vec3(0.14, 0.05, 0.20), s1);
-          col = mix(col, vec3(0.32, 0.10, 0.26), step(0.68, s2));
-          pr = vec4(0.26, 0.88, 0.70, 0.04);
-          shp = vec2(0.68, 0.55);
-          wav = 2.4;
-        } else if (ty < 4.5) {
-          // Golden-amber & scarlet sea fan blades
-          col = mix(vec3(0.42, 0.20, 0.02), vec3(0.64, 0.38, 0.05), s1);
-          col = mix(col, vec3(0.66, 0.12, 0.14), step(0.66, s2));
-          pr = vec4(0.22, 1.0, 0.14, 0.0);
-          shp = vec2(0.5, 0.4);
-          wav = 1.8;
-        } else if (ty < 5.5) {
-          // Glowing magenta, violet & ruby reef moss carpet
-          col = mix(vec3(0.88, 0.07, 0.42), vec3(0.62, 0.12, 0.86), step(0.62, s1));
-          col = mix(col, vec3(0.96, 0.24, 0.26), step(0.76, s2));
-          pr = vec4(0.26, 0.85, 0.0, 0.34);
-          shp = vec2(0.6, 0.58);
-          fls = 2.0;
-        } else if (ty < 6.5) {
-          // Hanging crimson & coral-orange cliff kelp
-          col = mix(vec3(0.86, 0.15, 0.14), vec3(0.96, 0.42, 0.24), s1);
-          pr = vec4(0.10, 1.0, 0.0, 0.14);
-          shp = vec2(0.4, 0.3);
-          wav = 2.0;
+        if (sp < 0.5) {
+          // Giant sunlit golden-olive & amber kelp fronds
+          baseTint = mix(vec3(0.11, 0.17, 0.032), vec3(0.06, 0.13, 0.052), sA);
+          baseTint = mix(baseTint, vec3(0.38, 0.26, 0.04), step(0.58, sB));
+          baseTint = mix(baseTint, vec3(0.40, 0.15, 0.07), step(0.85, sA));
+          bot = vec4(0.26, 0.90, 0.0, 0.0);
+          tipTaper = 0.48;
+          bladeFullness = 0.36;
+          waveAmp = 1.25;
+        } else if (sp < 1.5) {
+          // Fibrous braided kelp stipe stalks
+          baseTint = vec3(0.13, 0.12, 0.042);
+          bot = vec4(0.0, 0.22, 0.0, 0.0);
+          tipTaper = 0.08;
+          bladeFullness = 0.14;
+          waveAmp = 0.22;
+          pulseRate = 0.35;
+        } else if (sp < 2.5) {
+          // Coral-rose, sea-jade & sunlit ochre ribbon seaweeds
+          baseTint = mix(vec3(0.06, 0.25, 0.19), vec3(0.48, 0.15, 0.24), smoothstep(0.32, 0.74, sA));
+          baseTint = mix(baseTint, vec3(0.56, 0.40, 0.07), step(0.72, sB));
+          bot = vec4(0.12, 0.96, 0.30, 0.0);
+          tipTaper = 0.44;
+          bladeFullness = 0.38;
+          waveAmp = 1.40;
+        } else if (sp < 3.5) {
+          // Iridescent twilight-plum & oceanic-teal broad fronds
+          baseTint = mix(vec3(0.05, 0.10, 0.14), vec3(0.16, 0.06, 0.22), sA);
+          baseTint = mix(baseTint, vec3(0.34, 0.12, 0.28), step(0.66, sB));
+          bot = vec4(0.28, 0.86, 0.72, 0.05);
+          tipTaper = 0.62;
+          bladeFullness = 0.56;
+          waveAmp = 1.48;
+        } else if (sp < 4.5) {
+          // Flame-amber & scarlet gorgonian frond fans
+          baseTint = mix(vec3(0.44, 0.22, 0.03), vec3(0.66, 0.40, 0.06), sA);
+          baseTint = mix(baseTint, vec3(0.68, 0.14, 0.16), step(0.64, sB));
+          bot = vec4(0.20, 0.95, 0.16, 0.0);
+          tipTaper = 0.50;
+          bladeFullness = 0.44;
+          waveAmp = 1.15;
+        } else if (sp < 5.5) {
+          // Luminous fuchsia & amethyst reef carpet turf
+          baseTint = mix(vec3(0.86, 0.09, 0.44), vec3(0.60, 0.14, 0.84), step(0.60, sA));
+          baseTint = mix(baseTint, vec3(0.95, 0.26, 0.28), step(0.75, sB));
+          bot = vec4(0.24, 0.84, 0.0, 0.32);
+          tipTaper = 0.58;
+          bladeFullness = 0.54;
+          pulseRate = 1.8;
+        } else if (sp < 6.5) {
+          // Trailing crimson & vermilion cliff drapes
+          baseTint = mix(vec3(0.84, 0.17, 0.15), vec3(0.95, 0.44, 0.25), sA);
+          bot = vec4(0.12, 0.98, 0.0, 0.15);
+          tipTaper = 0.42;
+          bladeFullness = 0.34;
+          waveAmp = 1.32;
         } else {
-          // Lush emerald, golden-chartreuse & rose seagrass meadows
-          col = mix(vec3(0.08, 0.42, 0.26), vec3(0.42, 0.48, 0.08), s1);
-          col = mix(col, vec3(0.48, 0.16, 0.26), step(0.82, s2));
-          pr = vec4(0.14, 0.92, 0.24, 0.06);
-          shp = vec2(0.6, 0.5);
+          // Sunlit emerald, lime-gold & rose seagrass blades
+          baseTint = mix(vec3(0.09, 0.44, 0.27), vec3(0.44, 0.50, 0.09), sA);
+          baseTint = mix(baseTint, vec3(0.50, 0.18, 0.28), step(0.80, sB));
+          bot = vec4(0.16, 0.90, 0.22, 0.06);
+          tipTaper = 0.56;
+          bladeFullness = 0.48;
         }
 
-        pr.x = step(fract(sin(s1 * 91.7 + s2 * 37.1 + aCurve.x) * 43758.5), pr.x);
+        float seedMix = fract(sA * 47.31 + sB * 19.83 + aCurve.x * 0.71);
+        bot.x = step(seedMix, bot.x);
 
-        float k = (aProps.w - 0.3) * 2.0 + sin(t * (0.8 + s1) * fls + s2 * 40.0 + baseH * 0.25) * 0.10 * fls;
-        float wph = v * (3.0 + 5.0 * s2) + s1 * 30.0 + t * 1.1;
-        float wv = sin(wph) * 0.12 * wav;
-        float kq = k * 1.7;
-        float ka = abs(kq) < 0.06 ? 0.06 : kq;
-        float sK = sin(ka * v);
-        float cK = cos(ka * v);
-        vec3 c = origin + len * (d * (sK / ka) + pe * ((1.0 - cK) / ka + wv * v));
-        float sl = sK + wv + cos(wph) * 0.10 * wav * v * (3.0 + 5.0 * s2);
-        vec3 N = normalize(pe * cK - d * sl);
-        vec3 T0 = normalize(d * cK + pe * sl);
+        // Smooth quadratic cantilever bend + traveling ribbon undulation along length v
+        float droop = (aProps.w - 0.34) * 1.15 + 0.12 * sin(t * (0.75 + sA * 0.9) * pulseRate + sB * 31.4 + elev * 0.22);
+        float ripplePhase = v * (3.6 + 4.4 * sB) + sA * 24.0 + t * 1.25;
+        float lateralWave = sin(ripplePhase) * 0.10 * waveAmp * v;
+        float lateralSlope = cos(ripplePhase) * 0.10 * waveAmp * v * (3.6 + 4.4 * sB) + sin(ripplePhase) * 0.10 * waveAmp;
 
-        float tw = (s1 - 0.5) * 2.4 * v + sin(t * 0.9 + s2 * 20.0) * 0.25 * v;
-        vec3 S = sd * cos(tw) + N * sin(tw);
-        vec3 N2 = N * cos(tw) - sd * sin(tw);
+        vec3 spinePt = origin + len * (growDir * (v - 0.16 * droop * droop * v * v * v) + archAxis * (0.48 * droop * v * v + lateralWave));
+        vec3 tang = normalize(growDir * (1.0 - 0.48 * droop * droop * v * v) + archAxis * (0.96 * droop * v + lateralSlope));
+        vec3 faceN = normalize(cross(latAxis, tang));
+        vec3 sideVec = normalize(cross(tang, faceN));
 
-        float shape = pow(max(sin(3.14159 * pow(max(v, 1e-4), shp.x)), 1e-4), shp.y);
-        float nearK = 1.0 - smoothstep(26.0, 42.0, cd);
-        float farK = (1.0 - smoothstep(maxRange * 0.8, maxRange, cd)) * smoothstep(0.55, 2.0, distance(c, cameraPosition));
+        // Gentle helical twist along frond stem
+        float twistAng = (sA - 0.5) * 2.1 * v + 0.22 * v * sin(t * 0.85 + sB * 16.0);
+        float ct = cos(twistAng);
+        float st = sin(twistAng);
+        vec3 bladeRight = sideVec * ct + faceN * st;
+        vec3 bladeNormal = faceN * ct - sideVec * st;
 
-        float ruff = sin(v * 10.0 + s2 * 30.0 + t * 0.6) * aCurve.z * 0.36 * u * sin(3.14159 * clamp(v, 0.0, 1.0)) * nearK;
-        vec3 wp = c + S * (u * farK * aCurve.z * 0.5 * shape) + N2 * ruff;
-        vec2 sw = swayOffset(origin.xz, baseH + (wp.y - origin.y), t);
-        wp.x += sw.x;
-        wp.z += sw.y;
+        // Botanical leaf-profile width envelope (broad near mid-base, tapering gracefully to tip)
+        float vSafe = clamp(v, 0.001, 0.999);
+        float leafProfile = pow(max(sin(3.14159 * pow(vSafe, tipTaper)), 1e-4), bladeFullness);
+        float nearDetail = 1.0 - smoothstep(24.0, 44.0, camDist);
+        float lodFade = (1.0 - smoothstep(maxRange * 0.78, maxRange, camDist)) * smoothstep(0.5, 1.9, distance(spinePt, cameraPosition));
+
+        // Scalloped marginal ruffle on close-up kelp edges
+        float edgeRuffle = sin(v * 11.5 + sB * 27.0 + t * 0.72) * aCurve.z * 0.30 * u * sin(3.14159 * vSafe) * nearDetail;
+        vec3 wp = spinePt + bladeRight * (u * lodFade * aCurve.z * 0.52 * leafProfile) + bladeNormal * edgeRuffle;
+
+        vec2 drift = currentDrift(origin.xz, elev + max(wp.y - origin.y, 0.0), t);
+        wp.x += drift.x;
+        wp.z += drift.y;
 
         vWorldPos = wp;
-        vNormal = normalize(N2 + S * u * 0.55 - T0 * cos(v * 10.0 + s2 * 30.0 + t * 0.6) * u * 0.65 * nearK);
+        vNormal = normalize(bladeNormal + bladeRight * u * 0.48 - tang * cos(v * 11.5 + sB * 27.0 + t * 0.72) * u * 0.55 * nearDetail);
         vUv = vec2(u, v);
-        vColor = col;
-        vMatProps = pr;
-        vSeeds = vec2(s1, s2);
+        vColor = baseTint;
+        vBotanical = bot;
+        vSeeds = vec2(sA, sB);
 
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
@@ -1235,14 +1349,14 @@ export function createKelpAndFloraMaterial(
       varying vec3 vNormal;
       varying vec2 vUv;
       varying vec3 vColor;
-      varying vec4 vMatProps;
+      varying vec4 vBotanical;
       varying vec2 vSeeds;
 
-      vec3 bladeSparkPal(float h) {
-        if (h < 0.3) return vec3(1.0, 0.65, 0.10);
-        if (h < 0.6) return vec3(0.16, 1.0, 0.25);
-        if (h < 0.82) return vec3(0.22, 0.86, 1.0);
-        return vec3(1.0, 0.32, 0.82);
+      vec3 biolumeAccent(float t) {
+        if (t < 0.28) return vec3(0.98, 0.68, 0.14);
+        if (t < 0.58) return vec3(0.18, 0.96, 0.34);
+        if (t < 0.82) return vec3(0.24, 0.86, 0.98);
+        return vec3(0.96, 0.36, 0.82);
       }
 
       void main() {
@@ -1252,39 +1366,48 @@ export function createKelpAndFloraMaterial(
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = uSunDir;
-        vec3 ca = sampleCausticsRGB(vWorldPos, dist);
-        vec4 lt = texture2D(uDetailTex, vec2(vUv.x * 0.14 + vSeeds.x * 3.7, vUv.y * 0.8 + vSeeds.y * 5.3));
+        vec3 causticRGB = sampleCausticsRGB(vWorldPos, dist);
+        vec4 veinTex = texture2D(uDetailTex, vec2(vUv.x * 0.16 + vSeeds.x * 2.9, vUv.y * 0.72 + vSeeds.y * 4.3));
 
         vec4 tData = sampleTerrainData(vWorldPos.xz);
         float skyOpen = tData.b;
-        float z = tData.a * 0.42;
+        float zoneBlend = tData.a * 0.45;
 
-        vec3 alb = vColor * (0.72 + 0.28 * smoothstep(0.0, 0.25, abs(vUv.x))) * mix(0.5, 1.12, vUv.y);
-        alb *= (0.58 + 0.42 * smoothstep(0.0, 0.13, abs(vUv.x))) * (0.52 + 0.98 * lt.b) * (0.65 + 0.68 * lt.a);
+        // Midrib spine brightening + subtle transverse kelp corrugation
+        float ribShade = 0.68 + 0.32 * smoothstep(0.0, 0.22, abs(vUv.x));
+        float tipGrad = mix(0.54, 1.14, vUv.y);
+        float corrug = 1.0 - 0.32 * smoothstep(28.0, 7.0, dist) * smoothstep(0.55, 1.0, sin(vUv.y * 34.0 - abs(vUv.x) * 6.0 + vSeeds.x * 31.0));
+        vec3 alb = vColor * ribShade * tipGrad * corrug * (0.58 + 0.84 * veinTex.b) * (0.70 + 0.58 * veinTex.a);
 
+        // Opalescent thin-film sheen on iridescent fronds
         float ndv = sat(dot(n, V));
-        vec3 ir = 0.5 + 0.5 * cos(6.2831853 * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + vSeeds.x * 0.22 + vUv.y * 0.5 + 0.55));
-        alb = mix(alb, alb * 0.5 + ir * vec3(0.18, 0.15, 0.36), vMatProps.z * (1.0 - ndv) * 0.82);
+        vec3 opal = 0.5 + 0.5 * cos(6.28318 * (vec3(0.05, 0.38, 0.72) + ndv * 0.95 + vSeeds.x * 0.28 + vUv.y * 0.45));
+        alb = mix(alb, alb * 0.55 + opal * vec3(0.20, 0.18, 0.38), vBotanical.z * (1.0 - ndv) * 0.78);
 
-        float shad = mix(0.45, 1.0, terrainShadow(vWorldPos + L * 0.3));
-        vec3 E = sunEnergy(vWorldPos.y, z) * shad;
+        float sunVis = mix(0.46, 1.0, terrainShadow(vWorldPos + L * 0.32));
+        vec3 irradiance = sunEnergy(vWorldPos.y, zoneBlend) * sunVis;
         float ndl = dot(n, L);
 
-        float tr = (max(-ndl, 0.0) * 0.85 + 0.15) * vMatProps.y;
-        vec3 trc = alb * mix(vec3(1.0), vec3(1.5, 1.4, 0.76), sat(vMatProps.y) * (1.0 - vMatProps.z));
-        vec3 am = (ambientWater(vWorldPos, n, skyOpen, z) + ambientWater(vWorldPos, -n, skyOpen, z) * vMatProps.y * 0.55 * vec3(1.1, 1.15, 0.7) + sideWater(vWorldPos, n, skyOpen, z) * 0.6) * mix(0.5, 1.0, vUv.y);
+        // Subsurface sunlit leaf transmission when looking toward the sun
+        float backScatter = (max(-ndl, 0.0) * 0.82 + 0.18) * vBotanical.y;
+        vec3 subTint = alb * mix(vec3(1.0), vec3(1.44, 1.36, 0.72), sat(vBotanical.y) * (1.0 - vBotanical.z));
+        vec3 ambFill = (
+          ambientWater(vWorldPos, n, skyOpen, zoneBlend) +
+          ambientWater(vWorldPos, -n, skyOpen, zoneBlend) * vBotanical.y * 0.50 * vec3(1.08, 1.14, 0.74) +
+          sideWater(vWorldPos, n, skyOpen, zoneBlend) * 0.55
+        ) * mix(0.52, 1.0, vUv.y);
 
-        vec3 color = E * (0.06 + ca * 1.5) * (alb * max(ndl, 0.0) + trc * tr) + alb * am;
+        vec3 color = irradiance * (0.08 + causticRGB * 1.45) * (alb * max(ndl, 0.0) + subTint * backScatter) + alb * ambFill;
         vec3 H = normalize(V + L);
-        color += E * pow(max(sat(dot(n, H)), 1e-4), 38.0) * (0.45 + ir * vMatProps.z * 2.0);
-        color += am * ir * vMatProps.z * pow(max(1.0 - ndv, 1e-4), 3.0) * 1.45;
-        color += E * trc * vMatProps.y * pow(max(sat(dot(-V, L)), 1e-4), 3.0) * 1.2;
-        color += alb * vMatProps.w * (0.5 + 2.8 * dot(am + E * 0.3, vec3(0.1, 0.5, 0.5)));
+        color += irradiance * pow(max(sat(dot(n, H)), 1e-4), 34.0) * (0.40 + opal * vBotanical.z * 1.8);
+        color += ambFill * opal * vBotanical.z * pow(max(1.0 - ndv, 1e-4), 2.8) * 1.35;
+        color += irradiance * subTint * vBotanical.y * pow(max(sat(dot(-V, L)), 1e-4), 3.4) * 1.12;
+        color += alb * vBotanical.w * (0.48 + 2.4 * dot(ambFill + irradiance * 0.28, vec3(0.14, 0.46, 0.44)));
 
-        // Soft ambient bioluminescent glow from kelp fronds + sparse gentle pearl nodes (minimal glitter)
-        float tw = pow(max(0.5 + 0.5 * sin(uTime * (0.4 + vSeeds.y * 0.9) + vSeeds.x * 70.0), 1e-4), 3.0);
-        float spMask = smoothstep(0.18, 0.0, abs(vUv.y - (0.35 + 0.45 * vSeeds.y))) * (1.0 - vUv.x * vUv.x);
-        vec3 spCol = bladeSparkPal(hash1(vSeeds.x * 13.7 + vSeeds.y * 71.3));
+        // Soft ambient bioluminescent kelp pearls & nocturnal frond glow
+        float twinkle = pow(max(0.5 + 0.5 * sin(uTime * (0.45 + vSeeds.y * 0.85) + vSeeds.x * 58.0), 1e-4), 3.0);
+        float moteBand = smoothstep(0.20, 0.0, abs(vUv.y - (0.32 + 0.48 * vSeeds.y))) * (1.0 - vUv.x * vUv.x);
+        vec3 accentCol = biolumeAccent(hash1(vSeeds.x * 17.3 + vSeeds.y * 53.1));
 
         float pearlGridY = fract(vUv.y * 3.6 + vSeeds.x * 3.1) - 0.5;
         float pearlEdgeX = abs(abs(vUv.x) - (0.34 + 0.12 * sin(vUv.y * 10.0 + vSeeds.y * 8.0)));
@@ -1299,13 +1422,13 @@ export function createKelpAndFloraMaterial(
         float pearlPulse = 0.76 + 0.24 * sin(uTime * 1.3 + vUv.y * 6.0 + vSeeds.x * 20.0);
         float kelpAmbGlow = 0.04 + 0.15 * uNightMix + (1.0 - skyOpen) * 0.045;
 
-        color += alb * vMatProps.x * kelpAmbGlow * mix(0.45, 1.0, vUv.y);
+        color += alb * vBotanical.x * kelpAmbGlow * mix(0.45, 1.0, vUv.y);
         color += pearlHue * pearlMask * pearlPulse * (0.12 + 0.26 * uNightMix);
-        color += spCol * vMatProps.x * (0.04 + tw * 0.28) * spMask * (0.18 + 0.22 * uNightMix);
-        color += alb * vMatProps.w * (0.12 + uNightMix * 0.14);
+        color += accentCol * vBotanical.x * (0.04 + twinkle * 0.26) * moteBand * (0.18 + 0.22 * uNightMix);
+        color += alb * vBotanical.w * (0.12 + uNightMix * 0.14);
         color += applyDiveTorch(vWorldPos, n, alb + pearlHue * pearlMask * 0.4, V);
 
-        gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, z), 1.0);
+        gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, zoneBlend), 1.0);
       }
     `,
   });
@@ -1328,41 +1451,48 @@ export function createSporeGlintMaterial(shared: SharedOceanUniforms): THREE.Sha
       uniform vec3 uCamUp;
       uniform vec3 uCamFwd;
 
-      attribute vec4 aOrigin; // xyz: pos, w: baseHeight
+      attribute vec4 aOrigin; // xyz: anchor, w: heightAboveBed
       attribute vec4 aMeta;   // x: seed, y: hue, z: size, w: unused
 
       varying vec2 vUv;
       varying vec3 vColor;
 
-      vec3 sporePal(float h) {
-        if (h < 0.3) return vec3(0.82, 0.56, 0.18);
-        if (h < 0.6) return vec3(0.18, 0.85, 0.46);
-        if (h < 0.82) return vec3(0.24, 0.78, 0.92);
-        return vec3(0.84, 0.38, 0.74);
+      vec3 planktonPalette(float h) {
+        vec3 warmAmber = vec3(0.86, 0.62, 0.20);
+        vec3 seaMint = vec3(0.20, 0.88, 0.52);
+        vec3 cyanGlow = vec3(0.24, 0.80, 0.96);
+        vec3 orchid = vec3(0.86, 0.40, 0.78);
+        if (h < 0.33) return mix(warmAmber, seaMint, h * 3.0);
+        if (h < 0.66) return mix(seaMint, cyanGlow, (h - 0.33) * 3.0);
+        return mix(cyanGlow, orchid, (h - 0.66) * 3.0);
       }
 
       void main() {
         float t = uTime;
-        float ph = dot(aOrigin.xz, vec2(0.031, 0.017));
-        float h = max(aOrigin.w, 0.0);
-        vec2 sw = 0.024 * pow(max(h, 1e-4), 1.25) * vec2(sin(t * 0.5 + ph + h * 0.09), cos(t * 0.37 + ph * 1.3 + h * 0.07));
-        vec3 p = aOrigin.xyz + vec3(sw.x, 0.0, sw.y) + 0.12 * vec3(sin(t * 0.7 + aMeta.x * 50.0), sin(t * 0.9 + aMeta.x * 70.0), cos(t * 0.8 + aMeta.x * 90.0));
+        float elev = max(aOrigin.w, 0.01);
+        float swayPhase = dot(aOrigin.xz, vec2(0.042, -0.024)) + elev * 0.11;
+        float swayAmp = 0.021 * pow(elev, 1.22);
+        vec3 pos = aOrigin.xyz + vec3(
+          swayAmp * sin(t * 0.58 + swayPhase) + 0.14 * cos(t * 0.65 + aMeta.x * 37.0),
+          0.11 * sin(t * 0.82 + aMeta.x * 53.0),
+          swayAmp * cos(t * 0.44 + swayPhase) + 0.14 * sin(t * 0.72 + aMeta.x * 61.0)
+        );
 
-        float d = length(p - cameraPosition);
-        if (d > 85.0 || dot(p - cameraPosition, uCamFwd) < -2.0) {
+        float dist = length(pos - cameraPosition);
+        if (dist > 82.0 || dot(pos - cameraPosition, uCamFwd) < -2.0) {
           gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
           return;
         }
 
-        float tw = pow(max(0.5 + 0.5 * sin(t * (0.35 + 0.55 * fract(sin(aMeta.x * 127.1) * 43758.5)) + aMeta.x * 100.0), 1e-4), 3.0);
-        float nightScale = mix(0.85, 1.05, uNightMix);
-        float sz = min(max(aMeta.z * nightScale, d * 0.0020), d * 0.0038);
-        vec3 wp = p + (uCamRight * position.x + uCamUp * position.y) * sz;
+        float shimmer = pow(0.5 + 0.5 * sin(t * (0.42 + 0.52 * fract(aMeta.x * 13.7)) + aMeta.x * 84.0), 2.5);
+        float baseR = aMeta.z * mix(0.86, 1.08, uNightMix);
+        float pxRadius = clamp(baseR, dist * 0.0019, dist * 0.0036);
+        vec3 wp = pos + (uCamRight * position.x + uCamUp * position.y) * pxRadius;
 
-        float e = aMeta.z / max(sz, 1e-4);
+        float areaComp = aMeta.z / max(pxRadius, 1e-4);
         vUv = position.xy;
-        float bioBoost = mix(0.50, 1.05, uNightMix);
-        vColor = sporePal(aMeta.y) * (0.28 + tw * 0.45) * e * e * exp(-0.028 * d) * smoothstep(0.5, 1.8, d) * 3.2 * bioBoost;
+        float nightGain = mix(0.48, 1.08, uNightMix);
+        vColor = planktonPalette(aMeta.y) * (0.26 + shimmer * 0.48) * areaComp * areaComp * exp(-0.029 * dist) * smoothstep(0.6, 2.0, dist) * 3.0 * nightGain;
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
     `,
@@ -1370,9 +1500,10 @@ export function createSporeGlintMaterial(shared: SharedOceanUniforms): THREE.Sha
       varying vec2 vUv;
       varying vec3 vColor;
       void main() {
-        float r = dot(vUv, vUv);
-        if (r > 1.0) discard;
-        gl_FragColor = vec4(min(vColor * exp(-r * 6.5) * (1.0 - smoothstep(0.68, 1.0, r)), vec3(8.0)), 1.0);
+        float r2 = dot(vUv, vUv);
+        if (r2 > 1.0) discard;
+        float glow = exp(-r2 * 5.8) * (1.0 - smoothstep(0.64, 1.0, r2));
+        gl_FragColor = vec4(min(vColor * glow, vec3(7.0)), 1.0);
       }
     `,
   });
@@ -1393,35 +1524,42 @@ export function createBubbleMaterial(shared: SharedOceanUniforms): THREE.ShaderM
       uniform vec3 uCamUp;
       uniform vec3 uCamFwd;
 
-      attribute vec4 aVentPos;  // xyz: anchor, w: radius
-      attribute vec4 aVentMeta; // x: phase, y: riseSpeed, z: riseHeight, w: wobble
+      attribute vec4 aVentPos;  // xyz: vent anchor, w: radius
+      attribute vec4 aVentMeta; // x: phase01, y: riseSpeed, z: columnHeight, w: swayAmp
 
       varying vec2 vUv;
       varying vec3 vWorldPos;
       varying float vPhase;
-      varying float vSize;
+      varying float vRadius;
 
       void main() {
         float t = uTime;
-        float life = fract(t * aVentMeta.y / max(aVentMeta.z, 1.0) + aVentMeta.x);
-        float h = life * aVentMeta.z;
-        vec3 p = aVentPos.xyz + vec3(0.0, h, 0.0);
-        float wob = aVentMeta.w * (0.3 + h * 0.035);
-        p.x += sin(t * 1.7 + aVentMeta.x * 50.0 + h * 0.6) * wob + sin(h * 0.13 + aVentMeta.x * 9.0) * aVentMeta.w * 2.0;
-        p.z += cos(t * 1.3 + aVentMeta.x * 33.0 + h * 0.5) * wob + cos(h * 0.11 + aVentMeta.x * 7.0) * aVentMeta.w * 2.0;
+        float cycle = fract(t * aVentMeta.y / max(aVentMeta.z, 1.0) + aVentMeta.x);
+        float riseY = cycle * aVentMeta.z;
+        float spiralR = aVentMeta.w * (0.35 + riseY * 0.04);
+        float spiralAng = t * 1.55 + aVentMeta.x * 42.0 + riseY * 0.52;
 
-        if (distance(p, cameraPosition) > 135.0 || dot(p - cameraPosition, uCamFwd) < -2.0) {
+        vec3 p = aVentPos.xyz + vec3(
+          cos(spiralAng) * spiralR + sin(riseY * 0.17 + aVentMeta.x * 11.0) * aVentMeta.w * 1.6,
+          riseY,
+          sin(spiralAng * 0.85) * spiralR + cos(riseY * 0.14 + aVentMeta.x * 8.0) * aVentMeta.w * 1.6
+        );
+
+        if (distance(p, cameraPosition) > 132.0 || dot(p - cameraPosition, uCamFwd) < -2.0) {
           gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
           return;
         }
 
-        float sz = aVentPos.w * (0.55 + 0.7 * life) * smoothstep(0.0, 0.03, life) * smoothstep(0.0, -1.2, p.y);
-        vec3 wp = p + (uCamRight * position.x + uCamUp * position.y) * sz;
+        // Boyle's law slight expansion as hydrostatic pressure drops near the surface
+        float expand = 0.62 + 0.58 * cycle;
+        float appearFade = smoothstep(0.0, 0.04, cycle) * smoothstep(0.0, -1.4, p.y);
+        float rad = aVentPos.w * expand * appearFade;
+        vec3 wp = p + (uCamRight * position.x + uCamUp * position.y) * rad;
 
         vUv = position.xy;
         vWorldPos = p;
         vPhase = aVentMeta.x;
-        vSize = sz;
+        vRadius = rad;
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
     `,
@@ -1431,27 +1569,41 @@ export function createBubbleMaterial(shared: SharedOceanUniforms): THREE.ShaderM
       varying vec2 vUv;
       varying vec3 vWorldPos;
       varying float vPhase;
-      varying float vSize;
+      varying float vRadius;
 
       void main() {
-        float an = atan(vUv.y, vUv.x + 1e-4);
-        float big = smoothstep(0.04, 0.22, vSize);
-        float r = length(vUv) / (0.9 + big * 0.05 * sin(an * 3.0 + uTime * 5.0 + vPhase * 40.0) + big * 0.02 * sin(an * 5.0 - uTime * 7.0));
-        if (r > 1.0) discard;
+        // Larger bubbles gently flatten & oscillate as they ascend through water
+        float deformWeight = smoothstep(0.045, 0.20, vRadius);
+        float squash = 1.0 + deformWeight * 0.075 * sin(uTime * 4.4 + vPhase * 36.0);
+        vec2 p = vec2(vUv.x / squash, vUv.y * squash);
+        float radial = length(p);
+        if (radial > 0.96) discard;
 
-        float rim = smoothstep(0.55, 0.98, r);
-        float hl = smoothstep(0.34, 0.0, length(vUv - vec2(-0.36, 0.42))) + 0.5 * smoothstep(0.2, 0.0, length(vUv - vec2(0.4, -0.42)));
-        vec3 hi = fogInScatter(vWorldPos, vec3(0.0, 1.0, 0.0), 80.0, 0.0) * 1.5;
-        vec3 lo = fogInScatter(vWorldPos, vec3(0.0, -1.0, 0.0), 80.0, 0.0);
-        vec3 E = sunEnergy(vWorldPos.y, 0.0);
+        // Reconstruct spherical normal on bubble meniscus for physical Fresnel & specular glints
+        float nz = sqrt(max(0.0, 0.9216 - radial * radial));
+        vec3 bNorm = normalize(vec3(p.x, p.y, nz));
+        float fresnel = pow(max(1.0 - bNorm.z, 0.0), 2.6);
 
-        vec3 c = mix(lo, hi, smoothstep(-0.5, 0.8, vUv.y + rim * 0.4)) * (0.5 + 1.2 * rim) + E * hl * 1.7;
-        float al = sat(0.08 + rim * rim * rim * 0.88 + hl);
-        vec3 v = vWorldPos - cameraPosition;
-        float d = length(v);
-        float T = exp(-uSigma.g * d) * smoothstep(1.0, 2.8, d);
-        c = c * T + fogInScatter(cameraPosition, v / max(d, 1e-4), d, 0.0) * (1.0 - T);
-        gl_FragColor = vec4(min(c, vec3(8.0)), al * mix(0.35, 1.0, T));
+        vec3 skyRefl = fogInScatter(vWorldPos, vec3(0.0, 1.0, 0.0), 75.0, 0.0) * 1.45;
+        vec3 bedRefl = fogInScatter(vWorldPos, vec3(0.0, -1.0, 0.0), 75.0, 0.0);
+        vec3 sunIrr = sunEnergy(vWorldPos.y, 0.0);
+
+        float keyGlint = pow(max(dot(bNorm, normalize(vec3(-0.42, 0.54, 0.72))), 0.0), 26.0);
+        float fillGlint = pow(max(dot(bNorm, normalize(vec3(0.48, -0.46, 0.74))), 0.0), 18.0) * 0.45;
+        float glint = keyGlint + fillGlint;
+
+        // Subtle soap-bubble thin-film iridescence around outer Fresnel ring
+        vec3 thinFilm = vec3(0.75, 0.94, 1.0) + 0.16 * cos(6.28318 * (fresnel * 1.4 + vec3(0.0, 0.33, 0.67)));
+        vec3 shellCol = mix(bedRefl, skyRefl, smoothstep(-0.45, 0.75, bNorm.y)) * (0.48 + 1.25 * fresnel) * thinFilm + sunIrr * glint * 1.65;
+
+        float edgeSoft = 1.0 - smoothstep(0.86, 0.96, radial);
+        float alpha = edgeSoft * sat(0.09 + fresnel * 0.86 + glint * 0.85);
+
+        vec3 toCam = vWorldPos - cameraPosition;
+        float d = length(toCam);
+        float vis = exp(-uSigma.g * d) * smoothstep(0.9, 2.6, d);
+        shellCol = shellCol * vis + fogInScatter(cameraPosition, toCam / max(d, 1e-4), d, 0.0) * (1.0 - vis);
+        gl_FragColor = vec4(min(shellCol, vec3(8.0)), alpha * mix(0.32, 1.0, vis));
       }
     `,
   });
@@ -1477,35 +1629,46 @@ export function createMantaMaterial(shared: SharedOceanUniforms): THREE.ShaderMa
       void main() {
         float t = uTime;
         float R = aOrbit.w;
-        float sz = aParam.z;
-        float ta = t * aParam.y + aParam.x;
+        float scale = aParam.z;
+        float ang = t * aParam.y + aParam.x;
 
-        vec3 P = aOrbit.xyz + vec3(R * cos(ta), 2.4 * sin(2.0 * ta + aParam.w), R * 0.72 * sin(ta));
-        vec3 T = normalize(vec3(-R * sin(ta), 4.8 * cos(2.0 * ta + aParam.w), R * 0.72 * cos(ta))) * sign(aParam.y);
-        vec3 S = normalize(cross(vec3(0.0, 1.0, 0.0), T));
-        vec3 Up = cross(T, S);
+        // Smooth figure-8 gliding ellipse synchronized with world creature collision bounds
+        vec3 center = aOrbit.xyz + vec3(R * cos(ang), 2.4 * sin(2.0 * ang + aParam.w), R * 0.72 * sin(ang));
+        vec3 fwd = normalize(vec3(-R * sin(ang), 4.8 * cos(2.0 * ang + aParam.w), R * 0.72 * cos(ang))) * sign(aParam.y);
+        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
+        vec3 up = cross(fwd, right);
 
-        float bank = -0.26 * sign(aParam.y);
-        vec3 S2 = S * cos(bank) + Up * sin(bank);
-        Up = Up * cos(bank) - S * sin(bank);
-        S = S2;
+        // Graceful hydrodynamic banking into the turn
+        float roll = -0.24 * sign(aParam.y);
+        float cr = cos(roll);
+        float sr = sin(roll);
+        vec3 bankedR = right * cr + up * sr;
+        vec3 bankedU = up * cr - right * sr;
 
-        float u = aSpan;
-        float au = abs(u);
-        float fp = t * 1.35 + aParam.w * 5.0 - au * 1.25;
-        float amp = 0.36 * pow(max(au, 1e-4), 1.55);
+        // Traveling sinusoidal pectoral hydrofoil wingbeat from shoulder to tip
+        float span = aSpan;
+        float absSpan = abs(span);
+        float wavePhase = t * 1.42 + aParam.w * 4.7 - absSpan * 1.45;
+        float wingAmp = 0.34 * pow(max(absSpan, 1e-4), 1.48);
+        float bodyHeave = -0.08 * sin(t * 1.42 + aParam.w * 4.7);
 
-        vec3 l = position;
-        l.y += amp * sin(fp) - 0.1 * sin(t * 1.35 + aParam.w * 5.0);
-        float tail = smoothstep(-0.5, -1.9, l.z) * step(au, 0.002);
-        l.x += tail * sin(t * 0.85 + l.z * 2.0) * 0.12;
+        vec3 localP = position;
+        localP.y += wingAmp * sin(wavePhase) + bodyHeave;
 
-        float sl = (0.56 * pow(max(au, 0.001), 0.6) * sin(fp) - 0.45 * pow(max(au, 1e-4), 1.55) * cos(fp)) * sign(u);
-        vec3 ln = normalize(vec3(normal.x - sl * normal.y, normal.y + sl * normal.x, normal.z));
+        // Whip tail gentle lateral oscillation behind body
+        float tailWeight = smoothstep(-0.45, -1.85, localP.z) * (1.0 - smoothstep(0.0, 0.04, absSpan));
+        localP.x += tailWeight * sin(t * 1.05 + localP.z * 2.4 + aParam.w) * 0.14;
 
-        vec3 wp = P + (S * l.x + Up * l.y + T * l.z) * sz;
+        // Analytic partial derivative dY/dX to rotate local normal cleanly with flapping wing
+        float dYdSpan = (
+          0.34 * 1.48 * pow(max(absSpan, 0.002), 0.48) * sin(wavePhase) -
+          wingAmp * 1.45 * cos(wavePhase)
+        ) * sign(span);
+        vec3 localN = normalize(vec3(normal.x - dYdSpan * normal.y, normal.y + dYdSpan * normal.x, normal.z));
+
+        vec3 wp = center + (bankedR * localP.x + bankedU * localP.y + fwd * localP.z) * scale;
         vWorldPos = wp;
-        vWorldNormal = normalize(S * ln.x + Up * ln.y + T * ln.z);
+        vWorldNormal = normalize(bankedR * localN.x + bankedU * localN.y + fwd * localN.z);
         vObjPos = position;
         vSeed = aParam.w;
 
@@ -1522,37 +1685,51 @@ export function createMantaMaterial(shared: SharedOceanUniforms): THREE.ShaderMa
 
       void main() {
         float dist = length(vWorldPos - cameraPosition);
-        vec3 ca = sampleCausticsRGB(vWorldPos, dist);
-        vec4 tx = texture2D(uDetailTex, vObjPos.xz * 0.9 + vSeed);
-        vec3 n = normalize(vWorldNormal + vec3(tx.r - 0.5, 0.0, tx.g - 0.5) * 0.45);
+        vec3 causticRGB = sampleCausticsRGB(vWorldPos, dist);
+        vec4 skinTex = texture2D(uDetailTex, vObjPos.xz * 0.85 + vec2(vSeed * 0.37, vSeed * 0.61));
+        vec3 n = normalize(vWorldNormal + vec3(skinTex.r - 0.5, 0.0, skinTex.g - 0.5) * 0.36);
+
         vec3 L = uSunDir;
         vec3 V = normalize(cameraPosition - vWorldPos);
-        float z = sampleTerrainData(vWorldPos.xz).a * 0.4;
+        float zoneBlend = sampleTerrainData(vWorldPos.xz).a * 0.42;
 
-        float top = smoothstep(-0.2, 0.25, normalize(vWorldNormal).y);
-        float au = abs(vObjPos.x);
-        float gill = smoothstep(0.25, 0.0, abs(au - 0.13) * 8.0) *
-          smoothstep(0.04, 0.12, vObjPos.z) *
-          smoothstep(0.34, 0.26, vObjPos.z) *
-          smoothstep(0.2, 0.8, sin(vObjPos.z * 110.0));
+        // Natural oceanic manta ray dorsal/ventral coloration & chevron shoulder markings
+        float dorsalMask = smoothstep(-0.14, 0.18, normalize(vWorldNormal).y);
+        float absX = abs(vObjPos.x);
 
-        vec3 belly = vec3(0.22, 0.28, 0.34) * (0.65 + 0.55 * tx.b) * (1.0 - 0.68 * gill);
-        belly = mix(belly, vec3(0.06, 0.09, 0.13), sat(smoothstep(0.45, 0.9, au + tx.a * 0.35) + smoothstep(-0.1, -0.4, vObjPos.z + tx.b * 0.2) * 0.7));
-        vec3 back = vec3(0.05, 0.08, 0.12) + vec3(0.11, 0.17, 0.22) * smoothstep(0.5, 0.75, tx.a);
-        back = mix(back, vec3(0.38, 0.48, 0.54), smoothstep(0.25, 0.0, abs(au - 0.26) * 3.5 + abs(vObjPos.z - 0.12) * 5.0) * 0.8);
-        vec3 alb = mix(belly, back, top);
+        // Five ventral gill slits paired along thoracic underside
+        float gillBand = smoothstep(0.075, 0.015, abs(absX - 0.14)) *
+          smoothstep(0.02, 0.10, vObjPos.z) *
+          smoothstep(0.32, 0.24, vObjPos.z) *
+          smoothstep(0.15, 0.85, sin(vObjPos.z * 96.0));
 
-        vec3 E = sunEnergy(vWorldPos.y, z) * mix(0.55, 1.0, terrainShadow(vWorldPos + n * 0.4));
+        vec3 ventral = vec3(0.34, 0.42, 0.48) * (0.72 + 0.42 * skinTex.b) * (1.0 - 0.62 * gillBand);
+        float darkWingBorder = smoothstep(0.48, 0.88, absX + skinTex.a * 0.25) + smoothstep(-0.12, -0.38, vObjPos.z) * 0.65;
+        ventral = mix(ventral, vec3(0.07, 0.11, 0.16), sat(darkWingBorder));
+
+        vec3 dorsal = vec3(0.055, 0.095, 0.145) + vec3(0.09, 0.15, 0.20) * smoothstep(0.48, 0.78, skinTex.a);
+        // Distinct silver-white chevron shoulder blazes characteristic of Mobula birostris
+        float chevronDist = abs((absX - 0.24) * 3.2 - (vObjPos.z - 0.08) * 1.8) + abs(vObjPos.z - 0.12) * 3.8;
+        float chevron = smoothstep(0.45, 0.12, chevronDist) * smoothstep(0.06, 0.14, absX);
+        dorsal = mix(dorsal, vec3(0.44, 0.56, 0.64), chevron * 0.78);
+
+        vec3 alb = mix(ventral, dorsal, dorsalMask);
+
+        vec3 irradiance = sunEnergy(vWorldPos.y, zoneBlend) * mix(0.55, 1.0, terrainShadow(vWorldPos + n * 0.4));
         float ndv = sat(dot(n, V));
-        vec3 ir = 0.5 + 0.5 * cos(6.2831853 * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + tx.a * 1.5 + 0.55));
-        vec3 fillN = vec3(n.x, abs(n.y) * 0.55 + 0.25, n.z);
+        vec3 sheenCol = mix(vec3(0.16, 0.42, 0.68), vec3(0.38, 0.26, 0.62), smoothstep(0.2, 0.85, skinTex.a));
+        vec3 bounceN = vec3(n.x, abs(n.y) * 0.52 + 0.28, n.z);
 
-        vec3 color = alb * (E * sat(dot(n, L)) * (0.3 + ca) + ambientWater(vWorldPos, fillN, 1.0, z) * 1.1 + sideWater(vWorldPos, n, 1.0, z) * 0.8);
-        color += ir * vec3(0.35, 0.16, 0.6) * (0.07 + 0.22 * tx.b) * (0.4 + E.g * 0.2 * ca.g) * (1.0 - top * 0.3);
-        color += E * pow(max(sat(dot(n, normalize(V + L))), 1e-4), 30.0) * 0.5 * (0.3 + ca);
+        vec3 color = alb * (
+          irradiance * sat(dot(n, L)) * (0.28 + causticRGB) +
+          ambientWater(vWorldPos, bounceN, 1.0, zoneBlend) * 1.12 +
+          sideWater(vWorldPos, n, 1.0, zoneBlend) * 0.75
+        );
+        color += sheenCol * pow(1.0 - ndv, 2.4) * (0.14 + 0.20 * skinTex.b) * (1.0 - dorsalMask * 0.25);
+        color += irradiance * pow(max(sat(dot(n, normalize(V + L))), 1e-4), 32.0) * 0.48 * (0.3 + causticRGB);
         color += applyDiveTorch(vWorldPos, n, alb, V);
 
-        gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, z), 1.0);
+        gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, zoneBlend), 1.0);
       }
     `,
   });
@@ -1578,20 +1755,21 @@ export function createDolphinMaterial(shared: SharedOceanUniforms): THREE.Shader
 
       void main() {
         float t = uTime;
-        float R = aOrbit.w;
-        float sz = aParam.z;
-        float ta = t * aParam.y + aParam.x;
+        float rad = aOrbit.w;
+        float scale = aParam.z;
+        float ang = t * aParam.y + aParam.x;
 
-        // Playful porpoising dive trajectory along canyon corridor
-        vec3 P = aOrbit.xyz + vec3(R * cos(ta), 3.4 * sin(2.0 * ta + aParam.w), R * 0.68 * sin(ta));
-        vec3 T = normalize(vec3(-R * sin(ta), 6.8 * cos(2.0 * ta + aParam.w), R * 0.68 * cos(ta))) * sign(aParam.y);
-        vec3 S = normalize(cross(vec3(0.0, 1.0, 0.0), T));
-        vec3 Up = cross(T, S);
+        // Playful porpoising dive trajectory along canyon corridor (synced with creature collision bounds)
+        vec3 pathPos = aOrbit.xyz + vec3(rad * cos(ang), 3.4 * sin(2.0 * ang + aParam.w), rad * 0.68 * sin(ang));
+        vec3 fwd = normalize(vec3(-rad * sin(ang), 6.8 * cos(2.0 * ang + aParam.w), rad * 0.68 * cos(ang))) * sign(aParam.y);
+        vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
+        vec3 dorsal = cross(fwd, side);
 
-        float bank = -0.34 * sign(aParam.y);
-        vec3 S2 = S * cos(bank) + Up * sin(bank);
-        Up = Up * cos(bank) - S * sin(bank);
-        S = S2;
+        float rollAng = -0.34 * sign(aParam.y);
+        float cRoll = cos(rollAng);
+        float sRoll = sin(rollAng);
+        vec3 bankedSide = side * cRoll + dorsal * sRoll;
+        vec3 bankedUp = dorsal * cRoll - side * sRoll;
 
         // Dorsoventral vertical tailbeat undulation along flexible posterior body
         float fl = clamp(aFlex, 0.0, 1.15);
@@ -1600,13 +1778,13 @@ export function createDolphinMaterial(shared: SharedOceanUniforms): THREE.Shader
         float dy = amp * sin(fp);
         float dDyDz = -0.24 * 3.4 * pow(max(fl, 1e-4), 1.45) * cos(fp);
 
-        vec3 l = position;
-        l.y += dy;
-        vec3 ln = normalize(vec3(normal.x, normal.y, normal.z - dDyDz * normal.y * 0.45));
+        vec3 localP = position;
+        localP.y += dy;
+        vec3 localN = normalize(vec3(normal.x, normal.y, normal.z - dDyDz * normal.y * 0.45));
 
-        vec3 wp = P + (S * l.x + Up * l.y + T * l.z) * sz;
+        vec3 wp = pathPos + (bankedSide * localP.x + bankedUp * localP.y + fwd * localP.z) * scale;
         vWorldPos = wp;
-        vWorldNormal = normalize(S * ln.x + Up * ln.y + T * ln.z);
+        vWorldNormal = normalize(bankedSide * localN.x + bankedUp * localN.y + fwd * localN.z);
         vObjPos = position;
         vSeed = aParam.w;
 
@@ -1672,43 +1850,44 @@ export function createFishMaterial(shared: SharedOceanUniforms): THREE.ShaderMat
       varying float vSeed;
 
       void main() {
-        float s = aParam.x;
-        vec3 h = vec3(
-          fract(sin(s * 127.1) * 43758.5),
-          fract(sin((s + 0.37) * 127.1) * 43758.5),
-          fract(sin((s + 0.71) * 127.1) * 43758.5)
-        );
-        float R = aOrbit.w;
+        float seed = aParam.x;
+        // Deterministic quasi-random offsets per fish within its school
+        vec3 jitter = fract(vec3(seed * 0.75487, seed * 0.56984, seed * 0.43016) * 29.3 + vec3(0.13, 0.41, 0.77));
+        float rad = aOrbit.w;
         float t = uTime;
-        float ta = t * aParam.y + aParam.w * 6.3 + (h.x - 0.5) * (24.0 / max(R, 4.0));
-        float ph = aParam.w * 17.0;
+        float orbitAng = t * aParam.y + aParam.w * 6.28318 + (jitter.x - 0.5) * (20.0 / max(rad, 4.0));
+        float divePhase = aParam.w * 13.0;
 
-        vec3 P = aOrbit.xyz + vec3(R * cos(ta), 2.2 * sin(3.0 * ta + ph), R * 0.62 * sin(ta));
-        vec3 T = normalize(vec3(-R * sin(ta), 6.6 * cos(3.0 * ta + ph), R * 0.62 * cos(ta))) * sign(aParam.y);
-        vec3 S = normalize(cross(vec3(0.0, 1.0, 0.0), T));
-        vec3 Up = cross(T, S);
+        vec3 pathPos = aOrbit.xyz + vec3(rad * cos(orbitAng), 1.95 * sin(2.0 * orbitAng + divePhase), rad * 0.65 * sin(orbitAng));
+        vec3 heading = normalize(vec3(-rad * sin(orbitAng), 3.9 * cos(2.0 * orbitAng + divePhase), rad * 0.65 * cos(orbitAng))) * sign(aParam.y);
+        vec3 flank = normalize(cross(vec3(0.0, 1.0, 0.0), heading));
+        vec3 dorsal = cross(heading, flank);
 
-        vec3 off = S * ((h.y - 0.5) * 5.8 + sin(t * 0.6 + s * 40.0) * 0.55) +
-                   Up * ((h.z - 0.5) * 3.4 + cos(t * 0.5 + s * 31.0) * 0.45);
+        vec3 flockOffset =
+          flank * ((jitter.y - 0.5) * 5.2 + 0.48 * sin(t * 0.72 + seed * 31.0)) +
+          dorsal * ((jitter.z - 0.5) * 3.0 + 0.38 * cos(t * 0.64 + seed * 23.0));
 
         // Scatter smoothly away from diver so fish dart around mask instead of passing through camera
-        vec3 centerPos = P + off;
+        vec3 centerPos = pathPos + flockOffset;
         vec3 fromPlayer = centerPos - uPlayerPos;
         float distP = length(fromPlayer);
         if (distP < 6.0) {
-          vec3 pushDir = distP > 0.05 ? fromPlayer / distP : S;
+          vec3 pushDir = distP > 0.05 ? fromPlayer / distP : flank;
           float avoid = (1.0 - smoothstep(1.2, 6.0, distP)) * 4.6;
           centerPos += pushDir * avoid;
         }
 
-        vec3 l = position * aParam.z * (0.75 + 0.5 * h.z);
-        l.z += sin(t * 9.5 + s * 50.0 + l.x * 5.0) * 0.22 * (0.25 * aParam.z - l.x);
+        // Carangiform swimming propulsion: rigid head, increasing lateral tail-beat posteriorly
+        float fishScale = aParam.z * (0.78 + 0.44 * jitter.z);
+        vec3 localP = position * fishScale;
+        float tailFlex = clamp((0.28 - position.x) / 0.85, 0.0, 1.0);
+        localP.z += sin(t * 10.2 + seed * 43.0 - position.x * 6.2) * 0.14 * tailFlex * tailFlex * fishScale;
 
-        vec3 wp = centerPos + T * l.x + Up * l.y + S * l.z;
+        vec3 wp = centerPos + heading * localP.x + dorsal * localP.y + flank * localP.z;
         vWorldPos = wp;
-        vWorldNormal = normalize(T * normal.x + Up * normal.y + S * normal.z);
+        vWorldNormal = normalize(heading * normal.x + dorsal * normal.y + flank * normal.z);
         vObjPos = position;
-        vSeed = s;
+        vSeed = seed;
 
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
@@ -1803,46 +1982,43 @@ export function createShrimpMaterial(shared: SharedOceanUniforms): THREE.ShaderM
       varying float vSeed;
 
       void main() {
-        float s = aParam.x;
-        vec3 h = vec3(
-          fract(sin(s * 127.1) * 43758.5),
-          fract(sin((s + 0.37) * 127.1) * 43758.5),
-          fract(sin((s + 0.71) * 127.1) * 43758.5)
-        );
+        float seed = aParam.x;
+        vec3 jitter = fract(vec3(seed * 0.75487, seed * 0.56984, seed * 0.43016) * 29.3 + vec3(0.19, 0.47, 0.83));
         float t = uTime;
-        float R = aOrbit.w;
-        float ta = t * aParam.y + aParam.w * 6.3 + (h.x - 0.5) * 3.8;
+        float rad = aOrbit.w;
+        float ang = t * aParam.y + aParam.w * 6.28318 + (jitter.x - 0.5) * 3.8;
         float ph = aParam.w * 11.0;
 
-        vec3 P = aOrbit.xyz + vec3(
-          R * cos(ta),
-          0.95 * sin(2.0 * ta + ph) + 0.45 * sin(t * 2.1 + s * 35.0),
-          R * 0.75 * sin(ta)
+        vec3 pathPos = aOrbit.xyz + vec3(
+          rad * cos(ang),
+          0.95 * sin(2.0 * ang + ph) + 0.45 * sin(t * 2.1 + seed * 35.0),
+          rad * 0.75 * sin(ang)
         );
-        vec3 T = normalize(vec3(-R * sin(ta), 1.9 * cos(2.0 * ta + ph), R * 0.75 * cos(ta))) * sign(aParam.y);
-        vec3 S = normalize(cross(vec3(0.0, 1.0, 0.0), T));
-        vec3 Up = cross(T, S);
+        vec3 fwd = normalize(vec3(-rad * sin(ang), 1.9 * cos(2.0 * ang + ph), rad * 0.75 * cos(ang))) * sign(aParam.y);
+        vec3 flank = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
+        vec3 dorsal = cross(fwd, flank);
 
-        vec3 off = S * ((h.y - 0.5) * 2.4 + sin(t * 1.4 + s * 42.0) * 0.28) +
-                   Up * ((h.z - 0.5) * 1.4 + cos(t * 1.2 + s * 31.0) * 0.22);
-        vec3 centerPos = P + off;
+        vec3 swarmOff =
+          flank * ((jitter.y - 0.5) * 2.4 + sin(t * 1.4 + seed * 42.0) * 0.28) +
+          dorsal * ((jitter.z - 0.5) * 1.4 + cos(t * 1.2 + seed * 31.0) * 0.22);
+        vec3 centerPos = pathPos + swarmOff;
 
         vec3 fromPlayer = centerPos - uPlayerPos;
         float distP = length(fromPlayer);
         if (distP < 3.6) {
-          vec3 pushDir = distP > 0.05 ? fromPlayer / distP : S;
+          vec3 pushDir = distP > 0.05 ? fromPlayer / distP : flank;
           centerPos += pushDir * (1.0 - smoothstep(0.8, 3.6, distP)) * 2.5;
         }
 
-        vec3 l = position * aParam.z;
+        vec3 localP = position * aParam.z;
         float tailBend = smoothstep(0.04, -0.22, position.x);
-        l.y += sin(t * 15.0 + s * 58.0 + position.x * 9.0) * 0.042 * tailBend * aParam.z;
+        localP.y += sin(t * 15.0 + seed * 58.0 + position.x * 9.0) * 0.042 * tailBend * aParam.z;
 
-        vec3 wp = centerPos + T * l.x + Up * l.y + S * l.z;
+        vec3 wp = centerPos + fwd * localP.x + dorsal * localP.y + flank * localP.z;
         vWorldPos = wp;
-        vWorldNormal = normalize(T * normal.x + Up * normal.y + S * normal.z);
+        vWorldNormal = normalize(fwd * normal.x + dorsal * normal.y + flank * normal.z);
         vObjPos = position;
-        vSeed = s;
+        vSeed = seed;
 
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
@@ -1909,31 +2085,39 @@ export function createMarineSnowMaterial(shared: SharedOceanUniforms): THREE.Sha
       attribute vec4 aSeed;
 
       varying vec2 vUv;
-      varying float vFade;
+      varying float vOpacity;
       varying float vTint;
       varying vec3 vWorldPos;
       varying float vDist;
 
       void main() {
         float t = uTime;
-        float box = 44.0;
-        vec3 p = aSeed.xyz * box + vec3(t * 0.22, t * 0.05, t * 0.13) +
-          0.5 * vec3(sin(t * 0.3 + aSeed.x * 60.0), sin(t * 0.23 + aSeed.y * 50.0), cos(t * 0.27 + aSeed.z * 70.0));
-        p = cameraPosition + (fract((p - cameraPosition) / box + 0.5) - 0.5) * box;
+        const float CELL_SPAN = 38.0;
+        vec3 drift = vec3(t * 0.18, -t * 0.06, t * 0.11);
+        vec3 swirl = 0.42 * vec3(
+          sin(t * 0.34 + aSeed.x * 48.0),
+          cos(t * 0.26 + aSeed.y * 41.0),
+          sin(t * 0.29 + aSeed.z * 55.0)
+        );
+        vec3 worldBase = aSeed.xyz * CELL_SPAN + drift + swirl;
+        vec3 wrapped = cameraPosition + (fract((worldBase - cameraPosition) / CELL_SPAN + 0.5) - 0.5) * CELL_SPAN;
 
-        float d = length(p - cameraPosition);
-        float sz = 0.014 + 0.045 * aSeed.w * aSeed.w * aSeed.w;
-        float quadSz = max(sz, d * 0.0011);
-        vec3 wp = p + (uCamRight * position.x + uCamUp * position.y) * quadSz;
+        float dist = length(wrapped - cameraPosition);
+        float speckRad = 0.013 + 0.042 * aSeed.w * aSeed.w;
+        float minPxRad = dist * 0.0012;
+        float quadRad = max(speckRad, minPxRad);
+        vec3 wp = wrapped + (uCamRight * position.x + uCamUp * position.y) * quadRad;
 
-        float fade = smoothstep(box * 0.5, box * 0.32, d) * smoothstep(0.6, 2.5, d) * min(1.0, sz / max(d * 0.0011, 1e-4)) * smoothstep(-0.2, -1.5, p.y);
-        float tw = 0.6 + 0.4 * sin(t * (1.0 + aSeed.w * 2.0) + aSeed.x * 100.0);
+        float rangeFade = smoothstep(CELL_SPAN * 0.48, CELL_SPAN * 0.28, dist) * smoothstep(0.7, 2.4, dist);
+        float surfFade = smoothstep(-0.25, -1.6, wrapped.y);
+        float subPxFade = min(1.0, speckRad / max(minPxRad, 1e-4));
+        float pulse = 0.65 + 0.35 * sin(t * (0.9 + aSeed.w * 1.7) + aSeed.x * 78.0);
 
         vUv = position.xy;
-        vFade = fade * tw;
+        vOpacity = rangeFade * surfFade * subPxFade * pulse;
         vTint = aSeed.w;
-        vWorldPos = p;
-        vDist = d;
+        vWorldPos = wrapped;
+        vDist = dist;
 
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
@@ -1942,21 +2126,21 @@ export function createMarineSnowMaterial(shared: SharedOceanUniforms): THREE.Sha
       ${OCEAN_COMMON_GLSL}
 
       varying vec2 vUv;
-      varying float vFade;
+      varying float vOpacity;
       varying float vTint;
       varying vec3 vWorldPos;
       varying float vDist;
 
       void main() {
-        float r = length(vUv);
-        if (r > 1.0) discard;
-        float m = smoothstep(1.0, 0.2, r);
-        vec3 baseTint = mix(vec3(1.0), vec3(0.45, 0.98, 0.92), vTint);
-        vec3 c = (sunEnergy(vWorldPos.y, 0.0) * 0.8 + ambientWater(vWorldPos, vec3(0.0, 1.0, 0.0), 1.0, 0.0) * 0.35) * baseTint;
-        float bioPlankton = uNightMix * smoothstep(0.72, 0.99, vTint) * 0.15;
-        c += vec3(0.18, 0.88, 0.92) * bioPlankton;
-        vec3 outCol = c * m * m * vFade * exp(-uSigma.g * vDist);
-        gl_FragColor = vec4(min(outCol, vec3(4.0)), 1.0);
+        float r2 = dot(vUv, vUv);
+        if (r2 > 1.0) discard;
+        float disc = pow(1.0 - r2, 1.6);
+        vec3 baseTint = mix(vec3(0.95, 0.98, 1.0), vec3(0.46, 0.96, 0.90), vTint);
+        vec3 lit = (sunEnergy(vWorldPos.y, 0.0) * 0.72 + ambientWater(vWorldPos, vec3(0.0, 1.0, 0.0), 1.0, 0.0) * 0.40) * baseTint;
+        float bioPlankton = uNightMix * smoothstep(0.72, 0.99, vTint) * 0.16;
+        lit += vec3(0.18, 0.88, 0.92) * bioPlankton;
+        vec3 outCol = lit * disc * vOpacity * exp(-uSigma.g * vDist);
+        gl_FragColor = vec4(min(outCol, vec3(3.6)), 1.0);
       }
     `,
   });
@@ -2076,8 +2260,10 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
 
       varying vec2 vUv;
 
-      float ign(vec2 p) {
-        return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+      float pixelJitter(vec2 coord) {
+        vec2 p = fract(coord * vec2(0.3183099, 0.3678794) + vec2(0.17, 0.29));
+        p += dot(p, p.yx + 21.37);
+        return fract(p.x * p.y * 19.3);
       }
 
       float sampleH(vec2 xz) {
@@ -2100,14 +2286,14 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
         float rl = length(rv);
         vec3 rd = rv / rl;
 
-        float maxDist = dp >= 0.99995 ? 115.0 : min(zEye * rl, 115.0);
+        float maxDist = dp >= 0.99995 ? 112.0 : min(zEye * rl, 112.0);
         if (rd.y > 0.001) {
           maxDist = min(maxDist, max(0.0, -uCamPos.y / rd.y));
         }
 
-        const int STEPS = 11;
+        const int STEPS = 12;
         float dt = maxDist / float(STEPS);
-        float jitter = ign(gl_FragCoord.xy);
+        float jitter = pixelJitter(gl_FragCoord.xy);
         vec3 acc = vec3(0.0);
         float torchAcc = 0.0;
 
@@ -2131,7 +2317,7 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
           float sweepBand = 0.55 + 0.45 * sin(q.x * 0.042 + q.y * 0.028 + uTime * 0.18);
           float pat = smoothstep(0.24, 0.72, c1) * smoothstep(0.22, 0.78, c2 * 0.75 + sweepBand * 0.25);
 
-          acc += exp(-uSigma * t + uKd * (p.y / max(uSunDir.y, 0.25))) * vis * (0.014 + pat * 4.4) * mist;
+          acc += exp(-uSigma * t + uKd * (p.y / max(uSunDir.y, 0.25))) * vis * (0.016 + pat * 4.2) * mist;
 
           if (uTorchOn > 0.01 && t > 0.8 && t < 50.0) {
             vec3 tp = p - torchOrigin;
@@ -2142,11 +2328,14 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
           }
         }
 
-        float mu = max(dot(rd, uSunDir), 0.0);
-        float phase = 0.20 + 2.0 * mu * mu * mu;
-        vec3 rays = acc * dt * uSigma * (uWaterCol + vec3(0.04, 0.07, 0.05)) * uSunCol * phase * 0.40 * uSunStrength * (1.0 - uNightMix * 0.52);
+        // Henyey-Greenstein forward scattering phase for underwater Tyndall sun shafts
+        float cosSun = clamp(dot(rd, uSunDir), -1.0, 1.0);
+        const float SHAFT_G = 0.52;
+        float hgShaft = (1.0 - SHAFT_G * SHAFT_G) / pow(max(1.0 + SHAFT_G * SHAFT_G - 2.0 * SHAFT_G * cosSun, 0.10), 1.5);
+        vec3 shaftTint = mix(uWaterCol, vec3(0.42, 0.84, 0.96), 0.24);
+        vec3 rays = acc * dt * uSigma * shaftTint * uSunCol * (0.28 + 0.42 * hgShaft) * 0.42 * uSunStrength * (1.0 - uNightMix * 0.52);
         rays += vec3(0.18, 0.44, 0.58) * torchAcc * dt * 0.038 * uTorchOn * mix(0.55, 1.0, uNightMix);
-        gl_FragColor = vec4(min(rays, vec3(16.0)), clamp(zEye / 180.0, 0.0, 1.0));
+        gl_FragColor = vec4(min(rays, vec3(14.0)), clamp(zEye / 180.0, 0.0, 1.0));
       }
     `,
   });
@@ -2154,7 +2343,7 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
   const rayScene = new THREE.Scene();
   rayScene.add(rayQuad);
 
-  // Bilateral Blur
+  // Depth-aware Gaussian-bilateral denoiser for half-res sun shafts
   const blurMat = new THREE.ShaderMaterial({
     uniforms: {
       uRayTex: { value: rayRT.texture },
@@ -2174,17 +2363,21 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
 
       void main() {
         vec4 center = texture2D(uRayTex, vUv);
-        vec3 acc = vec3(0.0);
-        float ws = 0.0;
-        for (int y = -1; y <= 1; y++) {
-          for (int x = -1; x <= 1; x++) {
-            vec4 s = texture2D(uRayTex, vUv + vec2(float(x), float(y)) * uTexel);
-            float w = 1.0 / (0.03 + abs(s.a - center.a) / max(center.a, 0.01));
-            acc += s.rgb * w;
-            ws += w;
+        vec3 sumCol = vec3(0.0);
+        float sumW = 0.0;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            vec2 off = vec2(float(dx), float(dy));
+            vec4 sampleVal = texture2D(uRayTex, vUv + off * uTexel);
+            float spatialW = exp(-dot(off, off) * 0.45);
+            float depthDelta = abs(sampleVal.a - center.a) / max(center.a + 0.015, 0.015);
+            float depthW = exp(-depthDelta * 14.0);
+            float w = spatialW * depthW;
+            sumCol += sampleVal.rgb * w;
+            sumW += w;
           }
         }
-        gl_FragColor = vec4(acc / max(ws, 1e-4), center.a);
+        gl_FragColor = vec4(sumCol / max(sumW, 1e-4), center.a);
       }
     `,
   });
@@ -2192,7 +2385,7 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
   const blurScene = new THREE.Scene();
   blurScene.add(blurQuad);
 
-  // Soft Bloom
+  // Soft-knee bright-pass underwater halation bloom
   const bloomMat = new THREE.ShaderMaterial({
     uniforms: {
       uSceneTex: { value: sceneRT.texture },
@@ -2210,19 +2403,22 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
       uniform vec2 uTexel;
       varying vec2 vUv;
 
-      vec3 kar(vec3 c) {
-        c = min(c, vec3(20.0));
-        float lum = max(c.r, max(c.g, c.b));
-        return c * max(lum - 0.85, 0.0) / max((1.0 + lum) * max(lum, 1e-4), 1e-4);
+      vec3 extractGlow(vec3 c) {
+        vec3 clamped = min(c, vec3(16.0));
+        float lum = dot(clamped, vec3(0.2126, 0.7152, 0.0722));
+        float knee = smoothstep(0.75, 2.2, lum);
+        return clamped * knee / (1.0 + lum * 0.65);
       }
 
       void main() {
-        vec2 o = uTexel * 2.4;
-        vec3 s = kar(texture2D(uSceneTex, vUv + vec2(-o.x, -o.y)).rgb) +
-                 kar(texture2D(uSceneTex, vUv + vec2(o.x, -o.y)).rgb) +
-                 kar(texture2D(uSceneTex, vUv + vec2(-o.x, o.y)).rgb) +
-                 kar(texture2D(uSceneTex, vUv + vec2(o.x, o.y)).rgb);
-        gl_FragColor = vec4(s * 0.25, 1.0);
+        vec2 stepPx = uTexel * 2.6;
+        vec3 glow =
+          extractGlow(texture2D(uSceneTex, vUv).rgb) * 0.32 +
+          extractGlow(texture2D(uSceneTex, vUv + vec2(stepPx.x, 0.0)).rgb) * 0.17 +
+          extractGlow(texture2D(uSceneTex, vUv - vec2(stepPx.x, 0.0)).rgb) * 0.17 +
+          extractGlow(texture2D(uSceneTex, vUv + vec2(0.0, stepPx.y)).rgb) * 0.17 +
+          extractGlow(texture2D(uSceneTex, vUv - vec2(0.0, stepPx.y)).rgb) * 0.17;
+        gl_FragColor = vec4(glow, 1.0);
       }
     `,
   });
@@ -2230,7 +2426,7 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
   const bloomScene = new THREE.Scene();
   bloomScene.add(bloomQuad);
 
-  // Final ACES Filmic Composite
+  // Final Underwater Filmic Tone-Map & Mask-Optics Composite
   const compMat = new THREE.ShaderMaterial({
     uniforms: {
       uSceneTex: { value: sceneRT.texture },
@@ -2256,39 +2452,49 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
       uniform float uNightMix;
       varying vec2 vUv;
 
-      float ign(vec2 p) {
-        return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+      // Triangular-PDF screen-space dither noise to eliminate 8-bit deep-water banding
+      float screenDither(vec2 px) {
+        vec2 p = fract(px * vec2(0.3183099, 0.3678794));
+        float a = fract(sin(dot(p, vec2(41.7, 89.3))) * 1943.7);
+        float b = fract(sin(dot(p + 0.37, vec2(73.1, 29.9))) * 2311.3);
+        return (a - b) / 255.0;
       }
 
-      vec3 aces(vec3 x) {
-        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+      // Smooth shoulder-preserving filmic rational tone curve (Uchimura/Reinhard-inspired)
+      vec3 filmicToneMap(vec3 hdr) {
+        vec3 x = max(hdr, vec3(0.0));
+        vec3 num = x * (x * 1.95 + 0.24);
+        vec3 den = x * (x * 1.88 + 0.78) + 0.18;
+        return clamp(num / den, vec3(0.0), vec3(1.0));
       }
 
       void main() {
-        vec2 q = vUv - 0.5;
-        vec2 p = q * 2.0;
-        float r2 = dot(p, p);
-        float denom = 1.0 + uFisheye * 2.0;
-        vec2 fUv = clamp(0.5 + 0.5 * p * ((1.0 + uFisheye * r2) / denom), vec2(0.001), vec2(0.999));
+        vec2 centered = vUv - 0.5;
+        vec2 ndc = centered * 2.0;
+        float rad2 = dot(ndc, ndc);
+        float normScale = 1.0 + uFisheye * 2.0;
+        vec2 lensUv = clamp(0.5 + 0.5 * ndc * ((1.0 + uFisheye * rad2) / normScale), vec2(0.001), vec2(0.999));
 
-        vec3 base = texture2D(uSceneTex, fUv).rgb;
-        vec3 rays = texture2D(uRayTex, fUv).rgb;
-        vec3 bl = texture2D(uBloomTex, fUv).rgb;
+        vec3 sceneCol = texture2D(uSceneTex, lensUv).rgb;
+        vec3 shaftCol = texture2D(uRayTex, lensUv).rgb;
+        vec3 haloCol = texture2D(uBloomTex, lensUv).rgb;
 
-        vec3 c = mix(base + rays, bl, 0.05) + bl * mix(0.032, 0.055, uNightMix);
-        c *= uExposure * mix(1.0, 1.24, uNightMix);
+        vec3 hdr = sceneCol + shaftCol + haloCol * mix(0.11, 0.17, uNightMix);
+        hdr *= uExposure * mix(1.08, 1.32, uNightMix);
 
-        c *= 1.0 - dot(q, q) * 0.46;
+        // Gentle dive-mask peripheral vignette
+        hdr *= 1.0 - dot(centered, centered) * 0.42;
 
-        c = aces(c);
-        float l0 = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        float l = mix(l0, l0 * l0 * (3.0 - 2.0 * l0), 0.55);
-        c *= l / max(l0, 1e-4);
-        c = mix(c, vec3(l), smoothstep(0.55, 1.0, l) * 0.10);
-        c = mix(vec3(l), c, 0.93) + vec3(0.008, 0.002, 0.0);
-        c = pow(max(c, vec3(1e-4)), vec3(1.0 / 2.2));
-        float dither = ign(gl_FragCoord.xy) + ign(gl_FragCoord.xy + 37.0) - 1.0;
-        gl_FragColor = vec4(c + dither / 255.0, 1.0);
+        vec3 mapped = filmicToneMap(hdr);
+        // Subtle S-curve contrast lift & highlight roll-off
+        float lum = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
+        float shapedLum = mix(lum, smoothstep(0.0, 1.0, lum), 0.38);
+        mapped *= shapedLum / max(lum, 1e-4);
+        mapped = mix(vec3(shapedLum), mapped, 1.04);
+
+        // Encode to sRGB + anti-banding dither
+        vec3 srgb = pow(max(mapped, vec3(1e-4)), vec3(1.0 / 2.2));
+        gl_FragColor = vec4(clamp(srgb + screenDither(gl_FragCoord.xy), 0.0, 1.0), 1.0);
       }
     `,
   });
@@ -2488,16 +2694,17 @@ export function createCamoArtifactMaterial(
       varying vec3 vObjNormal;
       varying vec3 vPartColor;
 
-      vec3 triplanarColor(vec3 p, vec3 n, float scale) {
-        vec3 w = pow(max(abs(n), vec3(1e-4)), vec3(4.0));
-        w /= max(w.x + w.y + w.z, 1e-4);
-        vec4 x = texture2D(uDetailTex, p.zy * scale);
-        vec4 y = texture2D(uDetailTex, p.xz * scale);
-        vec4 z = texture2D(uDetailTex, p.xy * scale);
+      vec3 triplanarColor(vec3 pos, vec3 nrm, float freq) {
+        vec3 blend = abs(nrm);
+        blend = blend * blend * blend;
+        blend /= max(blend.x + blend.y + blend.z, 1e-4);
+        vec4 sX = texture2D(uDetailTex, pos.zy * freq);
+        vec4 sY = texture2D(uDetailTex, pos.xz * freq);
+        vec4 sZ = texture2D(uDetailTex, pos.xy * freq);
         return vec3(
-          x.b * w.x + y.b * w.y + z.b * w.z,
-          x.a * w.x + y.a * w.y + z.a * w.z,
-          (x.r * w.x + y.r * w.y + z.r * w.z)
+          sX.b * blend.x + sY.b * blend.y + sZ.b * blend.z,
+          sX.a * blend.x + sY.a * blend.y + sZ.a * blend.z,
+          sX.r * blend.x + sY.r * blend.y + sZ.r * blend.z
         );
       }
 

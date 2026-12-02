@@ -947,7 +947,7 @@ export function buildOceanWorld(
   const hemiLight = new THREE.HemisphereLight(palette.surfaceSky, palette.deepFog, 1.2);
   scene.add(hemiLight);
   const sunLight = new THREE.DirectionalLight(0xe0fbfc, 1.75);
-  sunLight.position.set(27, 100, -24);
+  sunLight.position.set(31, 92, -25);
   scene.add(sunLight);
 
   const disposables: Array<{ dispose: () => void }> = [
@@ -1414,7 +1414,7 @@ export function buildOceanWorld(
     propsList.push(typeId, rng(), rng(), archK);
   };
 
-  // Multi-strand kelp tower generator (~420-700 cascading leaves per tower)
+  // Phyllotaxis giant-kelp column generator (golden-angle frond spiral + sunlit canopy crown)
   const spawnKelpTower = (
     kx: number,
     ky: number,
@@ -1422,81 +1422,96 @@ export function buildOceanWorld(
     useIridescent: boolean,
     minRoom = 9
   ): void => {
-    const room = SURFACE_Y - 1.4 - ky;
-    if (room < minRoom) return;
+    const clearance = SURFACE_Y - 1.5 - ky;
+    if (clearance < minRoom) return;
 
-    const towerH = Math.min(room - 0.5, (minRoom < 7 ? 7 : 18) + rng() * 17);
-    const strands = 2 + (rng() < 0.7 ? 1 : 0) + (rng() < 0.35 ? 1 : 0);
-    const baseAngle = rng() * Math.PI * 2;
-    const twistRate = 0.1 + rng() * 0.18;
-    const spreadRad = 0.22 + rng() * 0.35;
-    const heightMul = 0.8 + rng() * 0.45;
-    const driftAngle = rng() * Math.PI * 2;
-    const driftCurve = rng() * 0.11;
+    const GOLDEN_ANGLE = 2.39996323;
+    const colHeight = Math.min(clearance - 0.4, (minRoom < 7 ? 7.5 : 17.5) + rng() * 17.5);
+    const stipeCount = 2 + Math.floor(rng() * 2.4);
+    const rootTwist = rng() * Math.PI * 2;
+    const helixFreq = 0.12 + rng() * 0.14;
+    const holdfastRad = 0.24 + rng() * 0.30;
+    const bowDir = rng() * Math.PI * 2;
+    const bowSpan = 0.35 + rng() * 1.1;
+    const frondScale = 0.85 + rng() * 0.42;
 
-    const strandPos = (sIdx: number, h: number): [number, number, number] => {
-      const a = baseAngle + (sIdx * Math.PI * 2) / strands + h * twistRate;
-      const rad = spreadRad * (1 - (0.58 * h) / towerH);
-      const lean = (driftCurve * h * h) / towerH;
+    const sampleStipe = (stipeIdx: number, elev: number): [number, number, number] => {
+      const frac = Math.max(0, Math.min(1, elev / Math.max(colHeight, 1)));
+      const az = rootTwist + (stipeIdx * Math.PI * 2) / stipeCount + elev * helixFreq;
+      const r = holdfastRad * (1 - 0.52 * frac) + 0.08 * Math.sin(frac * Math.PI);
+      const swayBow = bowSpan * Math.sin(frac * Math.PI * 0.85) * frac;
       return [
-        kx + Math.cos(a) * rad + Math.cos(driftAngle) * lean,
-        kz + Math.sin(a) * rad + Math.sin(driftAngle) * lean,
-        a,
+        kx + Math.cos(az) * r + Math.cos(bowDir) * swayBow,
+        kz + Math.sin(az) * r + Math.sin(bowDir) * swayBow,
+        az,
       ];
     };
 
-    for (let sIdx = 0; sIdx < strands; sIdx++) {
-      for (let h = 0; h < towerH - 1; h += 1.8) {
-        const [sx, sz, sa] = strandPos(sIdx, h);
-        pushFlora(sx, ky + h - 0.15, sz, 2.25, sa + Math.PI * 0.5, 0.09, 0.18, h, 1, 0.3);
+    // Fibrous central kelp stipes rising from holdfast to surface canopy
+    for (let s = 0; s < stipeCount; s++) {
+      const segStep = 1.9;
+      for (let elev = 0; elev < colHeight - 0.8; elev += segStep) {
+        const [sx, sz, az] = sampleStipe(s, elev);
+        pushFlora(sx, ky + elev - 0.12, sz, 2.3, az + Math.PI * 0.5, 0.08, 0.17, elev, 1, 0.32);
       }
     }
 
-    const leafCount = Math.floor(
-      towerH * (mobile ? (useIridescent ? 15 : 13) : useIridescent ? 20 : 17)
+    // Golden-angle phyllotaxis frond spiral with broader sunlit canopy leaves near crown
+    const totalFronds = Math.floor(
+      colHeight * (mobile ? (useIridescent ? 15 : 13) : useIridescent ? 20 : 17)
     );
-    for (let i = 0; i < leafCount; i++) {
-      const f = Math.pow(rng(), 0.9);
-      const h = f * towerH;
-      const sIdx = Math.floor(rng() * strands);
-      const [lx, lz] = strandPos(sIdx, h);
-      const leafLen =
-        ((0.68 + 0.84 * Math.pow(rng(), 0.7)) * (1 - 0.45 * f * f) * heightMul + 0.35) *
-        (useIridescent ? 1.32 : 1.18);
-      const taperW = (1 - 0.5 * f) * (0.45 + rng() * 0.55);
-      const ty = useIridescent
-        ? rng() < 0.78
+    const phase0 = rng() * Math.PI * 2;
+    for (let i = 0; i < totalFronds; i++) {
+      const rank = (i + rng() * 0.7) / Math.max(totalFronds, 1);
+      const elev = Math.pow(rank, 0.92) * colHeight;
+      const sIdx = i % stipeCount;
+      const [fx, fz] = sampleStipe(sIdx, elev);
+
+      const canopyBoost = rank > 0.72 ? 1.18 : 1.0;
+      const bladeLen =
+        (0.74 + 0.78 * Math.sin(rank * Math.PI * 0.88 + 0.2)) *
+        frondScale *
+        canopyBoost *
+        (useIridescent ? 1.24 : 1.14);
+      const tiltAng = (0.34 + 0.52 * (1 - rank * 0.45)) * (0.8 + rng() * 0.4);
+      const speciesId = useIridescent
+        ? rng() < 0.76
           ? 3
           : 4
-        : rng() < 0.18
+        : rng() < 0.20
           ? 4
           : 0;
-      const width = leafLen * (ty === 3 ? 0.14 + rng() * 0.06 : 0.17 + rng() * 0.08) + 0.04;
+      const bladeW = bladeLen * (speciesId === 3 ? 0.15 + rng() * 0.05 : 0.18 + rng() * 0.07) + 0.035;
+      const yawAng = phase0 + i * GOLDEN_ANGLE + (rng() - 0.5) * 0.35;
+
       pushFlora(
-        lx,
-        ky + h,
-        lz,
-        leafLen,
-        rng() * Math.PI * 2,
-        taperW,
-        width,
-        h,
-        ty,
-        0.38 + rng() * 0.56
+        fx,
+        ky + elev,
+        fz,
+        bladeLen,
+        yawAng,
+        tiltAng,
+        bladeW,
+        elev,
+        speciesId,
+        0.42 + rng() * 0.48
       );
     }
 
-    const gCount = Math.floor(towerH * 2.5);
-    for (let i = 0; i < gCount; i++) {
-      const h = rng() * towerH;
-      const a = rng() * Math.PI * 2;
-      const r = (0.2 + rng() * 0.75) * (1 - (0.45 * h) / towerH);
+    // Bioluminescent spore anchors nestled along the kelp column
+    const sporeCount = Math.floor(colHeight * 2.4);
+    for (let i = 0; i < sporeCount; i++) {
+      const frac = rng();
+      const elev = frac * colHeight;
+      const ang = i * GOLDEN_ANGLE + rng() * 0.6;
+      const rad = (0.22 + rng() * 0.72) * (1 - 0.4 * frac);
+      const [bx, bz] = sampleStipe(i % stipeCount, elev);
       glintAnchors.push({
-        x: kx + Math.cos(a) * r,
-        y: ky + h,
-        z: kz + Math.sin(a) * r,
-        baseH: h,
-        hueBias: useIridescent ? rng() : rng() * 0.75,
+        x: bx + Math.cos(ang) * rad,
+        y: ky + elev,
+        z: bz + Math.sin(ang) * rad,
+        baseH: elev,
+        hueBias: useIridescent ? rng() : rng() * 0.72,
       });
     }
   };

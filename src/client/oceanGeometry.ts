@@ -14,54 +14,71 @@ function normalize3(v: [number, number, number]): [number, number, number] {
   return [v[0] / len, v[1] / len, v[2] / len];
 }
 
-function hash3(x: number, y: number, z: number): number {
-  const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
-  return s - Math.floor(s);
+function hashLattice3(ix: number, iy: number, iz: number): number {
+  let h = (Math.imul(ix, 1597334677) ^ Math.imul(iy, 3812015801) ^ Math.imul(iz, 2798796415)) | 0;
+  h = Math.imul(h ^ (h >>> 15), 2246822519);
+  h = Math.imul(h ^ (h >>> 13), 3266489917);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-function valueNoise3(x: number, y: number, z: number): number {
+function latticeNoise3(x: number, y: number, z: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   const iz = Math.floor(z);
   const fx = x - ix;
   const fy = y - iy;
   const fz = z - iz;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uy = fy * fy * (3 - 2 * fy);
-  const uz = fz * fz * (3 - 2 * fz);
+  const sx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const sy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const sz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
 
-  const n000 = hash3(ix, iy, iz);
-  const n100 = hash3(ix + 1, iy, iz);
-  const n010 = hash3(ix, iy + 1, iz);
-  const n110 = hash3(ix + 1, iy + 1, iz);
-  const n001 = hash3(ix, iy, iz + 1);
-  const n101 = hash3(ix + 1, iy, iz + 1);
-  const n011 = hash3(ix, iy + 1, iz + 1);
-  const n111 = hash3(ix + 1, iy + 1, iz + 1);
+  const c000 = hashLattice3(ix, iy, iz);
+  const c100 = hashLattice3(ix + 1, iy, iz);
+  const c010 = hashLattice3(ix, iy + 1, iz);
+  const c110 = hashLattice3(ix + 1, iy + 1, iz);
+  const c001 = hashLattice3(ix, iy, iz + 1);
+  const c101 = hashLattice3(ix + 1, iy, iz + 1);
+  const c011 = hashLattice3(ix, iy + 1, iz + 1);
+  const c111 = hashLattice3(ix + 1, iy + 1, iz + 1);
 
-  return lerp(
-    lerp(lerp(n000, n100, ux), lerp(n010, n110, ux), uy),
-    lerp(lerp(n001, n101, ux), lerp(n011, n111, ux), uy),
-    uz
-  );
+  const x00 = lerp(c000, c100, sx);
+  const x10 = lerp(c010, c110, sx);
+  const x01 = lerp(c001, c101, sx);
+  const x11 = lerp(c011, c111, sx);
+  return lerp(lerp(x00, x10, sy), lerp(x01, x11, sy), sz);
 }
 
 function fbm3(x: number, y: number, z: number, octaves = 3): number {
-  let amp = 0.5;
-  let sum = 0;
-  let norm = 0;
-  let px = x;
-  let py = y;
-  let pz = z;
-  for (let i = 0; i < octaves; i++) {
-    sum += amp * valueNoise3(px, py, pz);
-    norm += amp;
-    px = px * 2.03 + 17.1;
-    py = py * 2.03 + 31.7;
-    pz = pz * 2.03 + 5.3;
-    amp *= 0.5;
+  let weight = 0.5;
+  let total = 0;
+  let weightSum = 0;
+  let cx = x;
+  let cy = y;
+  let cz = z;
+  for (let oct = 0; oct < octaves; oct++) {
+    total += weight * latticeNoise3(cx, cy, cz);
+    weightSum += weight;
+    // Orthogonal domain rotation + lacunarity shift avoids axial grid alignment
+    const nx = (0.8 * cx - 0.6 * cz) * 2.11 + 11.3;
+    const ny = cy * 2.11 + 19.7;
+    const nz = (0.6 * cx + 0.8 * cz) * 2.11 - 7.9;
+    cx = nx;
+    cy = ny;
+    cz = nz;
+    weight *= 0.48;
   }
-  return sum / (norm || 1);
+  return total / (weightSum || 1);
+}
+
+function cross3(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number
+): [number, number, number] {
+  return [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
 }
 
 export class OrganicMeshBuilder {
@@ -70,9 +87,10 @@ export class OrganicMeshBuilder {
   aux: number[] = [];
 
   v(x: number, y: number, z: number, auxVal = 1): number {
+    const idx = this.positions.length / 3;
     this.positions.push(x, y, z);
     this.aux.push(auxVal);
-    return this.positions.length / 3 - 1;
+    return idx;
   }
 
   tri(a: number, b: number, c: number): void {
@@ -90,73 +108,65 @@ export class OrganicMeshBuilder {
     upFn?: (pt: readonly [number, number, number], idx: number) => readonly [number, number, number],
     capped = true
   ): void {
-    const rings: number[][] = [];
-    for (let n = 0; n < points.length; n++) {
-      const pt = points[n]!;
-      const prev = points[Math.max(0, n - 1)]!;
-      const next = points[Math.min(points.length - 1, n + 1)]!;
-      let tx = next[0] - prev[0];
-      let ty = next[1] - prev[1];
-      let tz = next[2] - prev[2];
-      const tl = Math.hypot(tx, ty, tz) || 1;
-      tx /= tl;
-      ty /= tl;
-      tz /= tl;
+    if (points.length < 2) return;
+    const cornerSigns: ReadonlyArray<readonly [number, number]> = [
+      [-0.5, -0.5],
+      [0.5, -0.5],
+      [0.5, 0.5],
+      [-0.5, 0.5],
+    ];
+    const stationRings: number[][] = [];
 
-      const upRef = upFn ? upFn(pt, n) : [0, 1, 0];
-      let sx = upRef[1] * tz - upRef[2] * ty;
-      let sy = upRef[2] * tx - upRef[0] * tz;
-      let sz = upRef[0] * ty - upRef[1] * tx;
-      const sl = Math.hypot(sx, sy, sz) || 1;
-      sx /= sl;
-      sy /= sl;
-      sz /= sl;
+    for (let i = 0; i < points.length; i++) {
+      const cur = points[i]!;
+      const pPrev = points[Math.max(0, i - 1)]!;
+      const pNext = points[Math.min(points.length - 1, i + 1)]!;
+      const tan = normalize3([pNext[0] - pPrev[0], pNext[1] - pPrev[1], pNext[2] - pPrev[2]]);
 
-      const bx = ty * sz - tz * sy;
-      const by = tz * sx - tx * sz;
-      const bz = tx * sy - ty * sx;
-
-      const w = typeof widthOrFn === 'function' ? widthOrFn(n) : widthOrFn;
-      const h = typeof heightOrFn === 'function' ? heightOrFn(n) : heightOrFn;
-      const corners: ReadonlyArray<readonly [number, number]> = [
-        [-1, -1],
-        [1, -1],
-        [1, 1],
-        [-1, 1],
-      ];
-      const verts = corners.map(([cu, cv]): readonly [number, number, number] => [
-        pt[0] + sx * cu * w * 0.5 + bx * cv * h * 0.5,
-        pt[1] + sy * cu * w * 0.5 + by * cv * h * 0.5,
-        pt[2] + sz * cu * w * 0.5 + bz * cv * h * 0.5,
-      ]);
-
-      const ring: number[] = [];
-      for (let u = 0; u < 4; u++) {
-        const p0 = verts[u]!;
-        const p1 = verts[(u + 1) % 4]!;
-        ring.push(this.v(p0[0], p0[1], p0[2], 1), this.v(p1[0], p1[1], p1[2], 1));
+      const refUp = upFn ? upFn(cur, i) : [0, 1, 0];
+      let side = cross3(refUp[0], refUp[1], refUp[2], tan[0], tan[1], tan[2]);
+      if (Math.hypot(side[0], side[1], side[2]) < 1e-5) {
+        side = cross3(0, 0, 1, tan[0], tan[1], tan[2]);
       }
-      rings.push(ring);
+      side = normalize3(side);
+      const binorm = normalize3(cross3(tan[0], tan[1], tan[2], side[0], side[1], side[2]));
 
-      if (capped && (n === 0 || n === points.length - 1)) {
-        const cap = verts.map((cPt) => this.v(cPt[0], cPt[1], cPt[2], 1));
-        if (n === 0) {
-          this.quad(cap[0]!, cap[1]!, cap[2]!, cap[3]!);
+      const w = typeof widthOrFn === 'function' ? widthOrFn(i) : widthOrFn;
+      const h = typeof heightOrFn === 'function' ? heightOrFn(i) : heightOrFn;
+
+      const corners: Array<[number, number, number]> = [];
+      for (const [su, sv] of cornerSigns) {
+        corners.push([
+          cur[0] + side[0] * su * w + binorm[0] * sv * h,
+          cur[1] + side[1] * su * w + binorm[1] * sv * h,
+          cur[2] + side[2] * su * w + binorm[2] * sv * h,
+        ]);
+      }
+
+      // Duplicate corner vertices per face for crisp timber/beam normals
+      const ringVerts: number[] = [];
+      for (let edge = 0; edge < 4; edge++) {
+        const cA = corners[edge]!;
+        const cB = corners[(edge + 1) % 4]!;
+        ringVerts.push(this.v(cA[0], cA[1], cA[2], 1), this.v(cB[0], cB[1], cB[2], 1));
+      }
+      stationRings.push(ringVerts);
+
+      if (capped && (i === 0 || i === points.length - 1)) {
+        const cap = corners.map((c) => this.v(c[0], c[1], c[2], 1));
+        if (i === 0) {
+          this.quad(cap[0]!, cap[3]!, cap[2]!, cap[1]!);
         } else {
-          this.quad(cap[3]!, cap[2]!, cap[1]!, cap[0]!);
+          this.quad(cap[0]!, cap[1]!, cap[2]!, cap[3]!);
         }
       }
     }
 
-    for (let n = 0; n < rings.length - 1; n++) {
-      const r0 = rings[n]!;
-      const r1 = rings[n + 1]!;
-      for (let u = 0; u < 4; u++) {
-        const a = r0[u * 2]!;
-        const b = r0[u * 2 + 1]!;
-        const c = r1[u * 2 + 1]!;
-        const d = r1[u * 2]!;
-        this.quad(a, d, c, b);
+    for (let i = 0; i < stationRings.length - 1; i++) {
+      const aRing = stationRings[i]!;
+      const bRing = stationRings[i + 1]!;
+      for (let f = 0; f < 4; f++) {
+        this.quad(aRing[f * 2]!, aRing[f * 2 + 1]!, bRing[f * 2 + 1]!, bRing[f * 2]!);
       }
     }
   }
@@ -168,49 +178,53 @@ export class OrganicMeshBuilder {
     capTip = true,
     aoFn?: (idx: number) => number
   ): void {
+    if (points.length < 2) return;
     const rings: number[][] = [];
-    let nx = 0.31;
-    let ny = 0.9;
-    let nz = 0.3;
 
-    for (let m = 0; m < points.length; m++) {
-      const pt = points[m]!;
-      const prev = points[Math.max(0, m - 1)]!;
-      const next = points[Math.min(points.length - 1, m + 1)]!;
-      let tx = next[0] - prev[0];
-      let ty = next[1] - prev[1];
-      let tz = next[2] - prev[2];
-      const tl = Math.hypot(tx, ty, tz) || 1;
-      tx /= tl;
-      ty /= tl;
-      tz /= tl;
+    // Rotation-minimizing Bishop frame initialized perpendicular to initial tangent
+    const tInit = normalize3([
+      points[1]![0] - points[0]![0],
+      points[1]![1] - points[0]![1],
+      points[1]![2] - points[0]![2],
+    ]);
+    const refAxis: [number, number, number] = Math.abs(tInit[1]) < 0.85 ? [0, 1, 0] : [1, 0, 0];
+    let frameN = normalize3(
+      cross3(refAxis[0], refAxis[1], refAxis[2], tInit[0], tInit[1], tInit[2])
+    );
 
-      let sx = ny * tz - nz * ty;
-      let sy = nz * tx - nx * tz;
-      let sz = nx * ty - ny * tx;
-      const sl = Math.hypot(sx, sy, sz) || 1;
-      sx /= sl;
-      sy /= sl;
-      sz /= sl;
+    for (let i = 0; i < points.length; i++) {
+      const cur = points[i]!;
+      const pPrev = points[Math.max(0, i - 1)]!;
+      const pNext = points[Math.min(points.length - 1, i + 1)]!;
+      const tan = normalize3([pNext[0] - pPrev[0], pNext[1] - pPrev[1], pNext[2] - pPrev[2]]);
 
-      nx = ty * sz - tz * sy;
-      ny = tz * sx - tx * sz;
-      nz = tx * sy - ty * sx;
+      // Project previous normal orthogonal to current tangent
+      const proj = frameN[0] * tan[0] + frameN[1] * tan[1] + frameN[2] * tan[2];
+      let ortho: [number, number, number] = [
+        frameN[0] - tan[0] * proj,
+        frameN[1] - tan[1] * proj,
+        frameN[2] - tan[2] * proj,
+      ];
+      if (Math.hypot(ortho[0], ortho[1], ortho[2]) < 1e-5) {
+        const alt: [number, number, number] = Math.abs(tan[0]) < 0.85 ? [1, 0, 0] : [0, 0, 1];
+        ortho = cross3(alt[0], alt[1], alt[2], tan[0], tan[1], tan[2]);
+      }
+      frameN = normalize3(ortho);
+      const frameB = normalize3(cross3(tan[0], tan[1], tan[2], frameN[0], frameN[1], frameN[2]));
 
-      const rad = typeof radiusOrFn === 'function' ? radiusOrFn(m) : radiusOrFn;
-      const ao = aoFn
-        ? aoFn(m)
-        : Math.min(1, 0.35 + (0.65 * m) / Math.max(1, points.length - 1));
+      const rad = typeof radiusOrFn === 'function' ? radiusOrFn(i) : radiusOrFn;
+      const ao = aoFn ? aoFn(i) : clamp(0.4 + 0.6 * (i / Math.max(1, points.length - 1)), 0, 1);
+
       const ring: number[] = [];
-      for (let z = 0; z < sides; z++) {
-        const ang = (z / sides) * Math.PI * 2;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
+      for (let s = 0; s < sides; s++) {
+        const phi = (s / sides) * Math.PI * 2;
+        const c = Math.cos(phi);
+        const sn = Math.sin(phi);
         ring.push(
           this.v(
-            pt[0] + (sx * ca + nx * sa) * rad,
-            pt[1] + (sy * ca + ny * sa) * rad,
-            pt[2] + (sz * ca + nz * sa) * rad,
+            cur[0] + (frameN[0] * c + frameB[0] * sn) * rad,
+            cur[1] + (frameN[1] * c + frameB[1] * sn) * rad,
+            cur[2] + (frameN[2] * c + frameB[2] * sn) * rad,
             ao
           )
         );
@@ -218,22 +232,22 @@ export class OrganicMeshBuilder {
       rings.push(ring);
     }
 
-    for (let m = 0; m < rings.length - 1; m++) {
-      const r0 = rings[m]!;
-      const r1 = rings[m + 1]!;
-      for (let x = 0; x < sides; x++) {
-        const h = (x + 1) % sides;
-        this.quad(r0[x]!, r0[h]!, r1[h]!, r1[x]!);
+    for (let i = 0; i < rings.length - 1; i++) {
+      const rA = rings[i]!;
+      const rB = rings[i + 1]!;
+      for (let s = 0; s < sides; s++) {
+        const sNext = (s + 1) % sides;
+        this.quad(rA[s]!, rA[sNext]!, rB[sNext]!, rB[s]!);
       }
     }
 
-    if (capTip && points.length > 0 && rings.length > 0) {
-      const last = points[points.length - 1]!;
+    if (capTip && rings.length > 0) {
+      const tipPt = points[points.length - 1]!;
       const tipAo = aoFn ? aoFn(points.length - 1) : 1;
-      const tipIdx = this.v(last[0], last[1], last[2], tipAo);
-      const lastRing = rings[rings.length - 1]!;
-      for (let a = 0; a < sides; a++) {
-        this.tri(lastRing[a]!, lastRing[(a + 1) % sides]!, tipIdx);
+      const centerVert = this.v(tipPt[0], tipPt[1], tipPt[2], tipAo);
+      const endRing = rings[rings.length - 1]!;
+      for (let s = 0; s < sides; s++) {
+        this.tri(endRing[s]!, endRing[(s + 1) % sides]!, centerVert);
       }
     }
   }
@@ -251,50 +265,61 @@ export class OrganicMeshBuilder {
 }
 
 export function buildErodedRockGeometry(seed: number, detail = 2): THREE.BufferGeometry {
-  const rng = createRng(seed);
-  const planes: Array<[number, number, number, number]> = [];
-  for (let i = 0; i < 4; i++) {
-    const u = rng() * 2 - 1;
-    const phi = rng() * Math.PI * 2;
-    const s = Math.sqrt(Math.max(0, 1 - u * u));
-    const dir = normalize3([s * Math.cos(phi), u, s * Math.sin(phi)]);
-    planes.push([dir[0], dir[1], dir[2], 0.72 + rng() * 0.24]);
-  }
+  const rng = createRng(seed ^ 0x4b1d);
+  // Seeded triaxial boulder proportions + spherical harmonic lobe weights
+  const axX = 0.86 + rng() * 0.34;
+  const axY = 0.68 + rng() * 0.24;
+  const axZ = 0.84 + rng() * 0.36;
+  const lobePhaseA = rng() * Math.PI * 2;
+  const lobePhaseB = rng() * Math.PI * 2;
+  const strataFreq = 4.5 + rng() * 3.5;
+  const noiseShiftX = (rng() - 0.5) * 40;
+  const noiseShiftZ = (rng() - 0.5) * 40;
 
-  const base = new THREE.IcosahedronGeometry(1, detail);
-  const pos = base.attributes.position as THREE.BufferAttribute;
-  const ao = new Float32Array(pos.count);
+  const geo = new THREE.IcosahedronGeometry(1, detail);
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const aoVals = new Float32Array(posAttr.count);
 
-  for (let i = 0; i < pos.count; i++) {
-    const ox = pos.getX(i);
-    const oy = pos.getY(i);
-    const oz = pos.getZ(i);
-    const n =
-      1 +
-      (fbm3(ox * 1.6 + seed * 0.37, oy * 1.6, oz * 1.6, 2) - 0.5) * 0.85 +
-      (fbm3(ox * 4.0 + seed * 0.19, oy * 4.0, oz * 4.0, 2) - 0.5) * 0.24;
+  for (let i = 0; i < posAttr.count; i++) {
+    const nx = posAttr.getX(i);
+    const ny = posAttr.getY(i);
+    const nz = posAttr.getZ(i);
 
-    let ux = ox * n;
-    let uy = oy * n * 0.78;
-    let uz = oz * n;
+    const az = Math.atan2(nz, nx);
+    const horiz = Math.hypot(nx, nz);
 
-    for (const [px, py, pz, pd] of planes) {
-      const h = ux * px + uy * py + uz * pz - pd;
-      if (h > 0) {
-        ux -= px * h;
-        uy -= py * h;
-        uz -= pz * h;
-      }
+    // Broad organic boulder silhouette via low-order spherical harmonics
+    const harmonic =
+      0.14 * Math.cos(az * 2 + lobePhaseA) * horiz * horiz +
+      0.10 * Math.sin(az * 3 + lobePhaseB) * horiz * (0.4 + ny * 0.6) -
+      0.08 * ny * ny;
+
+    // Ridged limestone erosion crags & sedimentary shelf terraces
+    const baseCrag = fbm3(nx * 1.85 + noiseShiftX, ny * 2.1, nz * 1.85 + noiseShiftZ, 3);
+    const ridged = 1 - Math.abs(baseCrag * 2 - 1);
+    const fineChip = fbm3(nx * 4.4 - noiseShiftZ, ny * 4.4, nz * 4.4 + noiseShiftX, 2) - 0.5;
+    const ledge = Math.sin(ny * strataFreq + baseCrag * 2.4) * 0.048;
+
+    const rad = clamp(0.76 + harmonic + ridged * 0.34 + fineChip * 0.18 + ledge, 0.48, 1.32);
+
+    const px = nx * rad * axX;
+    let py = ny * rad * axY;
+    const pz = nz * rad * axZ;
+
+    // Gently flatten underside so reef boulders nest naturally onto canyon rock/sand
+    if (py < -0.46) {
+      py = -0.46 + (py + 0.46) * 0.35;
     }
-    pos.setXYZ(i, ux, uy, uz);
-    ao[i] = clamp(0.45 + 0.55 * n, 0.3, 1.0);
+
+    posAttr.setXYZ(i, px, py, pz);
+    aoVals[i] = clamp(0.38 + ridged * 0.44 + (ny * 0.5 + 0.5) * 0.22, 0.25, 1.0);
   }
 
-  base.setAttribute('aAo', new THREE.BufferAttribute(ao, 1));
-  base.computeVertexNormals();
-  base.computeBoundingBox();
-  base.computeBoundingSphere();
-  return base;
+  geo.setAttribute('aAo', new THREE.BufferAttribute(aoVals, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 export function buildPebbleGeometry(seed: number): THREE.BufferGeometry {
@@ -302,68 +327,100 @@ export function buildPebbleGeometry(seed: number): THREE.BufferGeometry {
 }
 
 export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.BufferGeometry {
-  const rng = createRng(seed);
+  const rng = createRng(seed ^ 0x7c3e);
   const builder = new OrganicMeshBuilder();
+  const GOLDEN_ANGLE = 2.39996323;
 
-  const grow = (
-    origin: [number, number, number],
-    dirIn: [number, number, number],
-    radius: number,
-    length: number,
-    depth: number
+  const sprout = (
+    basePt: readonly [number, number, number],
+    heading: readonly [number, number, number],
+    baseRad: number,
+    spanLen: number,
+    tier: number,
+    maxTier: number
   ): void => {
-    const pts: Array<[number, number, number]> = [origin];
-    let dir = dirIn;
-    let cur = origin;
-    for (let s = 0; s < 3; s++) {
+    const segs = 4;
+    const spine: Array<[number, number, number]> = [[basePt[0], basePt[1], basePt[2]]];
+    let curPt: [number, number, number] = [basePt[0], basePt[1], basePt[2]];
+    let dir: [number, number, number] = normalize3([heading[0], heading[1], heading[2]]);
+
+    // Gently upward-curving phototropic coral stem
+    const bendX = (rng() - 0.5) * 0.45;
+    const bendZ = isFan ? (rng() - 0.5) * 0.08 : (rng() - 0.5) * 0.45;
+    for (let k = 1; k <= segs; k++) {
+      const t = k / segs;
       dir = normalize3([
-        dir[0] + (rng() - 0.5) * 0.55,
-        dir[1] + lerp(-0.08, 0.32, rng()),
-        dir[2] + (rng() - 0.5) * (isFan ? 0.12 : 0.55),
+        dir[0] + bendX * 0.28 + (rng() - 0.5) * 0.18,
+        dir[1] + 0.16 * (1 - t * 0.4),
+        dir[2] + bendZ * 0.28 + (rng() - 0.5) * (isFan ? 0.04 : 0.18),
       ]);
-      cur = [
-        cur[0] + (dir[0] * length) / 3,
-        cur[1] + (dir[1] * length) / 3,
-        cur[2] + (dir[2] * length) / 3,
-      ];
-      pts.push(cur);
+      const step = spanLen / segs;
+      curPt = [curPt[0] + dir[0] * step, curPt[1] + dir[1] * step, curPt[2] + dir[2] * step];
+      spine.push(curPt);
     }
-    if (depth === 0) {
-      pts.push([
-        cur[0] + dir[0] * radius * 1.5,
-        cur[1] + dir[1] * radius * 1.5,
-        cur[2] + dir[2] * radius * 1.5,
+
+    // Rounded bulbous polyp tip on terminal twigs
+    if (tier === 0) {
+      spine.push([
+        curPt[0] + dir[0] * baseRad * 1.15,
+        curPt[1] + dir[1] * baseRad * 1.15,
+        curPt[2] + dir[2] * baseRad * 1.15,
       ]);
     }
 
+    const tierFrac = 1 - tier / (maxTier + 1);
     builder.tube(
-      pts,
-      (idx) => (idx > 3 ? radius * 0.36 : radius * (1 - (0.22 * idx) / 3)),
+      spine,
+      (idx) => {
+        const f = idx / Math.max(1, spine.length - 1);
+        if (tier === 0 && idx === spine.length - 1) return baseRad * 0.48;
+        return baseRad * lerp(1.0, 0.64, f);
+      },
       isFan ? 5 : 6,
       true,
-      (idx) => clamp(1 - (depth + 1 - idx / 3) / 5, 0.15, 1)
+      (idx) => clamp(0.28 + 0.72 * (tierFrac * 0.7 + (idx / Math.max(1, spine.length - 1)) * 0.3), 0.2, 1.0)
     );
 
-    if (depth > 0) {
-      const branches = 2 + (rng() < 0.45 ? 1 : 0);
-      for (let b = 0; b < branches; b++) {
-        const nextDir = normalize3([
-          dir[0] + (rng() - 0.5) * 1.45,
-          dir[1] + lerp(-0.05, 0.5, rng()),
-          dir[2] + (rng() - 0.5) * (isFan ? 0.16 : 1.45),
-        ]);
-        grow(cur, nextDir, radius * 0.76, length * 0.8, depth - 1);
+    if (tier > 0) {
+      const forkCount = isFan ? (tier === maxTier ? 3 : 2) : rng() < 0.55 ? 3 : 2;
+      const baseAz = rng() * Math.PI * 2;
+      for (let f = 0; f < forkCount; f++) {
+        const az = baseAz + f * GOLDEN_ANGLE + (rng() - 0.5) * 0.35;
+        const spread = isFan ? 0.55 + rng() * 0.35 : 0.48 + rng() * 0.42;
+        const nextHeading = normalize3(
+          isFan
+            ? [
+                dir[0] + (f % 2 === 0 ? -1 : 1) * spread * (0.7 + rng() * 0.4),
+                dir[1] + 0.24 + rng() * 0.32,
+                dir[2] + (rng() - 0.5) * 0.14,
+              ]
+            : [
+                dir[0] + Math.cos(az) * spread,
+                dir[1] + 0.22 + rng() * 0.35,
+                dir[2] + Math.sin(az) * spread,
+              ]
+        );
+        // Attach secondary twigs slightly below the fork node for natural staghorn junctions
+        const attachPt = spine[Math.max(1, segs - (f === 2 ? 1 : 0))]!;
+        sprout(attachPt, nextHeading, baseRad * 0.72, spanLen * 0.78, tier - 1, maxTier);
       }
     }
   };
 
-  const stems = isFan ? 1 : 2 + (rng() < 0.5 ? 1 : 0);
-  for (let s = 0; s < stems; s++) {
-    grow(
-      [(rng() - 0.5) * 0.15, 0, (rng() - 0.5) * 0.15],
-      normalize3([rng() - 0.5, 1, isFan ? 0 : rng() - 0.5]),
-      isFan ? 0.065 : 0.085,
-      isFan ? 0.52 : 0.46,
+  const rootCount = isFan ? 1 : 2 + (rng() < 0.4 ? 1 : 0);
+  for (let r = 0; r < rootCount; r++) {
+    const rootAng = (r / rootCount) * Math.PI * 2 + rng() * 0.6;
+    const offsetR = isFan ? 0 : 0.05 + rng() * 0.05;
+    sprout(
+      [Math.cos(rootAng) * offsetR, 0, Math.sin(rootAng) * offsetR],
+      normalize3([
+        Math.cos(rootAng) * (isFan ? 0.12 : 0.35),
+        1.0,
+        isFan ? 0 : Math.sin(rootAng) * 0.35,
+      ]),
+      isFan ? 0.062 : 0.088,
+      isFan ? 0.54 : 0.48,
+      3,
       3
     );
   }
@@ -372,36 +429,66 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
 }
 
 export function buildTubeSpongeGeometry(seed: number): THREE.BufferGeometry {
-  const rng = createRng(seed);
+  const rng = createRng(seed ^ 0x3f91);
   const builder = new OrganicMeshBuilder();
+  const chimneyCount = 7 + Math.floor(rng() * 3);
+  const radialSegs = 12;
+  const GOLDEN = 2.39996323;
 
-  for (let t = 0; t < 9; t++) {
-    const ang = rng() * Math.PI * 2;
-    const baseR = rng() * 0.28;
-    const height = lerp(0.5, 1.22, rng());
-    const rad = lerp(0.075, 0.13, rng());
-    const lean = lerp(0.06, 0.32, rng());
-    const pts: Array<[number, number, number]> = [];
-    for (let s = 0; s <= 4; s++) {
-      const f = s / 4;
-      pts.push([
-        Math.cos(ang) * (baseR + lean * f * height),
-        height * f,
-        Math.sin(ang) * (baseR + lean * f * height),
-      ]);
+  // Clustered organ-pipe chimneys with fluted outer ribs and recessed osculum throats
+  for (let c = 0; c < chimneyCount; c++) {
+    const theta = c * GOLDEN + rng() * 0.35;
+    const clusterR = c === 0 ? 0.03 : 0.10 + Math.sqrt(c / chimneyCount) * 0.22;
+    const height = lerp(0.52, 1.24, c === 0 ? 0.85 : rng());
+    const radius = lerp(0.082, 0.135, rng());
+    const leanMag = lerp(0.08, 0.28, rng());
+    const fluteCount = 6 + (c % 3);
+
+    const bx = Math.cos(theta) * clusterR;
+    const bz = Math.sin(theta) * clusterR;
+    const lx = Math.cos(theta) * leanMag;
+    const lz = Math.sin(theta) * leanMag;
+
+    // Profile rings: base -> mid-body -> flared crown -> outer lip -> inner rim -> deep osculum pit
+    const ringSpecs: ReadonlyArray<readonly [number, number, number, number]> = [
+      [0.0, 0.78, 0.32, 0.04],
+      [0.32, 0.92, 0.55, 0.08],
+      [0.68, 1.04, 0.80, 0.10],
+      [0.95, 1.12, 0.96, 0.09],
+      [1.0, 0.94, 0.88, 0.03],
+      [0.86, 0.58, 0.22, 0.0],
+    ];
+
+    const rings: number[][] = [];
+    for (const [hFrac, radMul, aoVal, fluteAmp] of ringSpecs) {
+      const cx = bx + lx * hFrac * hFrac * height;
+      const cy = height * hFrac;
+      const cz = bz + lz * hFrac * hFrac * height;
+      const ring: number[] = [];
+      for (let s = 0; s < radialSegs; s++) {
+        const a = (s / radialSegs) * Math.PI * 2;
+        const rib = 1 + fluteAmp * Math.cos(fluteCount * a + hFrac * 2.2);
+        const rHere = radius * radMul * rib;
+        ring.push(builder.v(cx + Math.cos(a) * rHere, cy, cz + Math.sin(a) * rHere, aoVal));
+      }
+      rings.push(ring);
     }
-    builder.tube(
-      pts,
-      (idx) => rad * (0.8 + 0.25 * (idx / 4)),
-      12,
-      false,
-      (idx) => 0.35 + (0.65 * idx) / 4
-    );
-    const top = pts[4]!;
-    const baseVert = builder.positions.length / 3;
-    const pitIdx = builder.v(top[0], top[1] - rad * 1.25, top[2], 0.05);
-    for (let x = 0; x < 12; x++) {
-      builder.tri(baseVert - 12 + x, baseVert - 12 + ((x + 1) % 12), pitIdx);
+
+    for (let r = 0; r < rings.length - 1; r++) {
+      const r0 = rings[r]!;
+      const r1 = rings[r + 1]!;
+      for (let s = 0; s < radialSegs; s++) {
+        const next = (s + 1) % radialSegs;
+        builder.quad(r0[s]!, r1[s]!, r1[next]!, r0[next]!);
+      }
+    }
+
+    // Close deep shaded chimney throat floor
+    const throatPt = [bx + lx * 0.5 * height, height * 0.58, bz + lz * 0.5 * height] as const;
+    const pitCenter = builder.v(throatPt[0], throatPt[1], throatPt[2], 0.05);
+    const innerRing = rings[rings.length - 1]!;
+    for (let s = 0; s < radialSegs; s++) {
+      builder.tri(innerRing[s]!, pitCenter, innerRing[(s + 1) % radialSegs]!);
     }
   }
 
@@ -409,29 +496,42 @@ export function buildTubeSpongeGeometry(seed: number): THREE.BufferGeometry {
 }
 
 export function buildBarrelSpongeGeometry(seed: number): THREE.BufferGeometry {
+  const rng = createRng(seed ^ 0x61a3);
   const builder = new OrganicMeshBuilder();
-  const profile: ReadonlyArray<readonly [number, number, number]> = [
-    [0.36, 0.0, 0.4],
-    [0.48, 0.24, 0.72],
-    [0.44, 0.54, 0.92],
-    [0.34, 0.78, 1.0],
-    [0.24, 0.74, 0.55],
-    [0.14, 0.28, 0.08],
-  ];
-  const segs = 16;
-  const rings: number[][] = [];
+  const segs = 18;
+  const buttresses = 9 + Math.floor(rng() * 4);
+  const phase = rng() * Math.PI * 2;
+  const maxHeight = 0.86 + rng() * 0.18;
+  const bellyRadius = 0.44 + rng() * 0.08;
 
-  for (const [r, y, aoVal] of profile) {
+  // Parametric barrel exterior + rounded crater rim + deep concave chalice bowl
+  const steps: Array<{ r: number; y: number; ao: number; ribScale: number }> = [];
+  for (let i = 0; i <= 5; i++) {
+    const t = i / 5;
+    const swell = Math.sin(t * Math.PI * 0.82 + 0.35);
+    steps.push({
+      r: bellyRadius * (0.64 + 0.42 * swell),
+      y: maxHeight * t,
+      ao: clamp(0.36 + t * 0.64, 0.35, 1.0),
+      ribScale: 0.06 + 0.07 * Math.sin(t * Math.PI),
+    });
+  }
+  // Curved lip dipping into deep interior hollow
+  steps.push({ r: bellyRadius * 0.62, y: maxHeight * 0.96, ao: 0.72, ribScale: 0.025 });
+  steps.push({ r: bellyRadius * 0.46, y: maxHeight * 0.68, ao: 0.28, ribScale: 0.01 });
+  steps.push({ r: bellyRadius * 0.24, y: maxHeight * 0.30, ao: 0.08, ribScale: 0.0 });
+
+  const rings: number[][] = [];
+  for (const st of steps) {
     const ring: number[] = [];
     for (let s = 0; s < segs; s++) {
       const ang = (s / segs) * Math.PI * 2;
       const cx = Math.cos(ang);
       const sz = Math.sin(ang);
-      const wobble =
-        1 +
-        0.16 * (fbm3(cx * 1.6 + seed * 0.2, y * 2.5, sz * 1.6, 2) - 0.5) +
-        0.07 * Math.cos(8 * ang + y * 1.8);
-      ring.push(builder.v(cx * r * wobble, y, sz * r * wobble, aoVal));
+      const ridge = st.ribScale * Math.sin(buttresses * ang + st.y * 3.1 + phase);
+      const bump = 0.09 * (fbm3(cx * 1.9 + phase, st.y * 2.8, sz * 1.9, 2) - 0.5);
+      const rFin = st.r * (1 + ridge + bump);
+      ring.push(builder.v(cx * rFin, st.y, sz * rFin, st.ao));
     }
     rings.push(ring);
   }
@@ -445,306 +545,426 @@ export function buildBarrelSpongeGeometry(seed: number): THREE.BufferGeometry {
     }
   }
 
+  // Seal inner cup bottom
+  const bottomIdx = builder.v(0, maxHeight * 0.24, 0, 0.04);
+  const lastRing = rings[rings.length - 1]!;
+  for (let s = 0; s < segs; s++) {
+    builder.tri(lastRing[s]!, bottomIdx, lastRing[(s + 1) % segs]!);
+  }
+
   return builder.toBufferGeometry('aAo');
 }
 
 export function buildShipwreckGeometry(): THREE.BufferGeometry {
-  const rng = createRng(7741);
+  // Original sunken 17th-century coastal galleon wreck (~28.5m long along X)
+  // Designed to match existing hull & mast colliders in oceanWorld.ts
+  const rng = createRng(9127);
   const builder = new OrganicMeshBuilder();
-  const halfLen = 15;
-  const halfBeam = 4.9;
-  const hullDepth = 6.7;
 
-  const beamAt = (x: number): number =>
-    halfBeam * Math.pow(Math.max(1 - Math.pow(Math.abs(x / halfLen), x < 0 ? 3.5 : 2.5), 0), 0.5);
-  const depthAt = (x: number): number => hullDepth * (1 - 0.36 * Math.pow(Math.abs(x / halfLen), 2.5));
-  const sheerAt = (x: number): number => 0.45 + (x > 0 ? 2.7 : 3.4) * Math.pow(Math.abs(x / halfLen), 2.2);
+  const BOW_X = 14.2;
+  const STERN_X = -14.2;
+  const MAX_BEAM = 4.65;
+  const KEEL_DEPTH = 6.2;
 
-  const hullPt = (x: number, sAngle: number, pad = 0): [number, number, number] => {
-    const b = beamAt(x) + pad;
-    const d = depthAt(x) + pad;
-    const sh = sheerAt(x);
-    return [
-      x,
-      sh - (d + sh) * Math.pow(Math.max(Math.cos(sAngle), 0), 0.66),
-      b * Math.sign(sAngle) * Math.pow(Math.abs(Math.sin(sAngle)), 0.8),
-    ];
+  // Parametric waterline beam: sleek pointed bow (+X), fuller rounded transom stern (-X)
+  const halfBeamAt = (x: number): number => {
+    const u = clamp(x / BOW_X, -1, 1);
+    if (u >= 0) {
+      return MAX_BEAM * Math.cos(u * Math.PI * 0.495) * (1 - 0.14 * u * u);
+    }
+    const back = -u;
+    return MAX_BEAM * (0.58 + 0.42 * Math.cos(back * Math.PI * 0.5)) * Math.pow(1 - back * 0.34, 0.45);
   };
 
-  const ribNormal = (pt: readonly [number, number, number]): [number, number, number] => {
-    const len = Math.hypot(pt[1] + 0.5, pt[2] * 1.3) || 1;
-    return [0, (pt[1] + 0.5) / len, (pt[2] * 1.3) / len];
-  };
-  const upFlat = (): readonly [number, number, number] => [0, 1, 0];
-
-  // Keel spine
-  const keelPts: Array<[number, number, number]> = [];
-  for (let i = 0; i <= 40; i++) {
-    const x = lerp(-halfLen - 1, halfLen + 2.2, i / 40);
-    const bowRise = Math.max(Math.abs(x) / halfLen - 0.78, 0) * 4.0;
-    keelPts.push([x, -depthAt(clamp(x, -halfLen, halfLen)) - 0.3 + Math.pow(bowRise, 3) * 3.8, 0]);
-  }
-  builder.sweepRect(keelPts, 0.52, 0.9, upFlat);
-
-  // Curved hull ribs
-  for (let x = -halfLen + 0.7; x < halfLen - 0.3; x += 0.82) {
-    const s0 = rng() < 0.12 ? lerp(-0.9, -0.25, rng()) : -Math.PI * 0.5;
-    const s1 = rng() < 0.12 ? lerp(0.25, 0.9, rng()) : Math.PI * 0.5;
-    const ribPts: Array<[number, number, number]> = [];
-    for (let q = 0; q <= 14; q++) {
-      ribPts.push(hullPt(x, lerp(s0, s1, q / 14)));
-    }
-    builder.sweepRect(ribPts, 0.24, 0.3, ribNormal);
-  }
-
-  // Planked outer shell with realistic storm breach holes
-  const holes: ReadonlyArray<readonly [number, number, number, number]> = [
-    [-2.5, 0.75, 3.0, 0.4],
-    [6.5, -0.9, 2.2, 0.34],
-    [10.8, 0.5, 1.6, 0.26],
-    [-9.8, -0.55, 2.0, 0.3],
-  ];
-  const inBreach = (x: number, sMid: number): boolean => {
-    for (const [hx, hs, rx, rs] of holes) {
-      const dx = (x - hx) / rx;
-      const ds = (sMid - hs) / rs;
-      if (dx * dx + ds * ds < 1 + 0.42 * Math.sin(x * 3.1 + sMid * 9)) return true;
-    }
-    return false;
+  // Sheer line rises sharply at aft quarterdeck castle (-X) and gracefully toward prow (+X)
+  const deckSheerAt = (x: number): number => {
+    const u = clamp(x / BOW_X, -1, 1);
+    const quarterLift = u < -0.25 ? Math.pow((-u - 0.25) / 0.75, 1.8) * 3.1 : 0;
+    const forecastleLift = u > 0.35 ? Math.pow((u - 0.35) / 0.65, 1.9) * 2.1 : 0;
+    return 0.55 + quarterLift + forecastleLift;
   };
 
-  const strakes = 14;
-  const xStations: number[] = [];
-  for (let x = -halfLen + 0.35; x <= halfLen - 0.3; x += 0.85) xStations.push(x);
+  // Keel rises slightly at bow stem and stern skeg
+  const keelYAt = (x: number): number => {
+    const u = clamp(x / BOW_X, -1, 1);
+    const bowCurve = u > 0.62 ? Math.pow((u - 0.62) / 0.38, 2.2) * 3.4 : 0;
+    const sternCurve = u < -0.72 ? Math.pow((-u - 0.72) / 0.28, 2.0) * 1.6 : 0;
+    return -KEEL_DEPTH + bowCurve + sternCurve;
+  };
 
-  for (let i = 0; i < strakes; i++) {
-    const sA = lerp(-1.5, 1.5, i / strakes);
-    const sB = lerp(-1.5, 1.5, (i + 1) / strakes);
-    const sign = sA + sB < 0 ? -1 : 1;
-    const sLo = sign < 0 ? sB : sA;
-    const sHi = sign < 0 ? sA : sB;
+  // Cross-section point: s in [-1..+1] sweeps from port gunwale (-1) through keel (0) to starboard (+1)
+  const hullSurface = (x: number, s: number, shellOut = 0): [number, number, number] => {
+    const absS = Math.abs(s);
+    const beam = halfBeamAt(x) + shellOut;
+    const yTop = deckSheerAt(x);
+    const yBot = keelYAt(x) - shellOut * 0.7;
+    // Tumblehome galleon section: broad rounded bilge narrowing subtly near upper rail
+    const bilgeCurve = Math.sin(absS * Math.PI * 0.52);
+    const tumblehome = 1 - 0.08 * Math.pow(Math.max(0, absS - 0.65) / 0.35, 2);
+    const yFrac = Math.pow(absS, 1.55);
+    return [x, lerp(yBot, yTop, yFrac), Math.sign(s) * beam * bilgeCurve * tumblehome];
+  };
 
-    let prevQuad: [number, number, number, number] | null = null;
-    for (const x of xStations) {
-      const p0 = hullPt(x, sLo, 0.24);
-      const p1 = hullPt(x, sHi, 0.13);
-      const p2 = hullPt(x, sLo, 0.09);
-      const p3 = hullPt(x, sHi, 0.09);
-      const cur: [number, number, number, number] = [
-        builder.v(p0[0], p0[1], p0[2]),
-        builder.v(p1[0], p1[1], p1[2]),
-        builder.v(p2[0], p2[1], p2[2]),
-        builder.v(p3[0], p3[1], p3[2]),
-      ];
-      if (prevQuad && !inBreach(x - 0.42, (sA + sB) * 0.5)) {
-        if (sign > 0) {
-          builder.quad(prevQuad[0], prevQuad[1], cur[1], cur[0]);
-          builder.quad(prevQuad[2], cur[2], cur[3], prevQuad[3]);
-        } else {
-          builder.quad(prevQuad[0], cur[0], cur[1], prevQuad[1]);
-          builder.quad(prevQuad[2], prevQuad[3], cur[3], cur[2]);
-        }
-      }
-      prevQuad = cur;
-    }
+  const verticalUp = (): readonly [number, number, number] => [0, 1, 0];
+
+  // 1. Heavy oak keel + curved stempost prow
+  const keelSpine: Array<[number, number, number]> = [];
+  for (let i = 0; i <= 32; i++) {
+    const x = lerp(STERN_X - 0.4, BOW_X + 1.4, i / 32);
+    const prowLift = x > BOW_X - 1.5 ? Math.pow((x - (BOW_X - 1.5)) / 2.9, 2.1) * 5.2 : 0;
+    keelSpine.push([x, keelYAt(x) - 0.22 + prowLift, 0]);
   }
+  builder.sweepRect(keelSpine, 0.56, 0.92, verticalUp);
 
-  for (const side of [-1, 1] as const) {
-    const railPts: Array<[number, number, number]> = [];
-    for (let x = -halfLen + 0.6; x <= halfLen - 0.6; x += 1) {
-      railPts.push(hullPt(x, (side * Math.PI) / 2, 0.2));
+  // 2. Curved structural hull frames (ribs), some weathered/broken along port side
+  for (let x = STERN_X + 0.9; x <= BOW_X - 0.8; x += 0.92) {
+    const portLimit = x > -5 && x < 2 && rng() < 0.45 ? -0.58 - rng() * 0.25 : -1.0;
+    const stbdLimit = x > 3 && x < 9 && rng() < 0.35 ? 0.62 + rng() * 0.22 : 1.0;
+    const framePts: Array<[number, number, number]> = [];
+    for (let k = 0; k <= 12; k++) {
+      framePts.push(hullSurface(x, lerp(portLimit, stbdLimit, k / 12), -0.04));
     }
-    builder.sweepRect(railPts, 0.3, 0.26, upFlat);
-  }
-
-  for (let x = -halfLen + 2; x < halfLen - 2; x += lerp(1.7, 2.9, rng())) {
-    const b = beamAt(x);
-    const sh = sheerAt(x);
-    builder.sweepRect(
-      [
-        [x, sh - 0.25, -b],
-        [x, sh - 0.2, 0],
-        [x, sh - 0.25, b],
-      ],
-      0.24,
-      0.24,
-      upFlat
+    builder.sweepRect(framePts, 0.22, 0.28, (pt) =>
+      normalize3([0, pt[1] + 2.4, pt[2] * 1.15])
     );
   }
-  for (let z = -3.6; z <= 3.6; z += 0.62) {
-    let x = -halfLen + lerp(1, 5, rng());
-    while (x < halfLen - 4) {
-      const endX = Math.min(x + lerp(3, 8, rng()), halfLen - 3.5);
-      if (rng() < 0.6) {
-        const plankPts: Array<[number, number, number]> = [];
-        for (let q = x; q <= endX; q += 1) {
-          if (beamAt(q) > Math.abs(z) + 0.3) {
-            plankPts.push([q, sheerAt(q) - 0.05, z]);
-          }
-        }
-        if (plankPts.length > 1) builder.sweepRect(plankPts, 0.54, 0.07, upFlat);
+
+  // 3. Double-sided carvel timber hull planking with storm-torn swim-through wounds
+  const isPlankMissing = (x: number, sMid: number): boolean => {
+    // Amidships port hull breach & starboard upper tear
+    const portBreach = Math.hypot((x + 1.8) / 3.4, (sMid + 0.62) / 0.34);
+    const stbdBreach = Math.hypot((x - 5.2) / 2.5, (sMid - 0.68) / 0.28);
+    const sternCrack = Math.hypot((x + 9.4) / 2.2, (sMid - 0.42) / 0.26);
+    const splinter = 0.22 * Math.sin(x * 2.4 + sMid * 11.0);
+    return portBreach < 1.0 + splinter || stbdBreach < 1.0 - splinter || sternCrack < 0.95 + splinter * 0.7;
+  };
+
+  const strakeRows = 12;
+  const xGrid: number[] = [];
+  for (let x = STERN_X + 0.4; x <= BOW_X - 0.3; x += 0.95) xGrid.push(x);
+
+  for (let row = 0; row < strakeRows; row++) {
+    const s0 = lerp(-0.98, 0.98, row / strakeRows);
+    const s1 = lerp(-0.98, 0.98, (row + 1) / strakeRows);
+    const sMid = (s0 + s1) * 0.5;
+    let prev: [number, number, number, number] | null = null;
+    for (const x of xGrid) {
+      const outA = hullSurface(x, s0, 0.20);
+      const outB = hullSurface(x, s1, 0.20);
+      const inA = hullSurface(x, s0, 0.04);
+      const inB = hullSurface(x, s1, 0.04);
+      const ring: [number, number, number, number] = [
+        builder.v(outA[0], outA[1], outA[2]),
+        builder.v(outB[0], outB[1], outB[2]),
+        builder.v(inA[0], inA[1], inA[2]),
+        builder.v(inB[0], inB[1], inB[2]),
+      ];
+      if (prev && !isPlankMissing(x - 0.48, sMid)) {
+        builder.quad(prev[0], ring[0], ring[1], prev[1]);
+        builder.quad(prev[2], prev[3], ring[3], ring[2]);
       }
-      x = endX + lerp(0.5, 2.8, rng());
+      prev = ring;
     }
   }
 
-  builder.sweepRect(
+  // 4. Flat timber transom bulkhead & stern gallery railing at -X
+  const transomTop = deckSheerAt(STERN_X + 0.4);
+  for (let y = -2.8; y <= transomTop + 1.2; y += 0.78) {
+    const halfW = clamp(halfBeamAt(STERN_X + 0.5) * (0.58 + 0.42 * ((y + 3.2) / 7.5)), 1.3, 3.3);
+    if (rng() < 0.88) {
+      builder.sweepRect(
+        [
+          [STERN_X + 0.45, y, -halfW],
+          [STERN_X + 0.45, y, halfW],
+        ],
+        0.72,
+        0.16,
+        () => [1, 0, 0]
+      );
+    }
+  }
+
+  // 5. Gunwale rails & quarterdeck bulwarks
+  for (const side of [-1, 1] as const) {
+    const rail: Array<[number, number, number]> = [];
+    for (let x = STERN_X + 0.6; x <= BOW_X - 0.6; x += 1.1) {
+      rail.push(hullSurface(x, side * 0.99, 0.16));
+    }
+    builder.sweepRect(rail, 0.34, 0.28, verticalUp);
+
+    // Aft quarterdeck rail posts & upper cap rail
+    const qRail: Array<[number, number, number]> = [];
+    for (let x = STERN_X + 0.6; x <= STERN_X + 7.2; x += 1.1) {
+      const p = hullSurface(x, side * 0.97, 0.12);
+      qRail.push([p[0], p[1] + 1.35, p[2]]);
+    }
+    builder.sweepRect(qRail, 0.24, 0.22, verticalUp);
+  }
+
+  // 6. Transverse deck beams & weathered longitudinal deck planks (leaving central cargo hatch open)
+  for (let x = STERN_X + 2.2; x <= BOW_X - 2.2; x += 2.3) {
+    const bw = halfBeamAt(x) * 0.94;
+    const dy = deckSheerAt(x) - 0.24;
+    builder.sweepRect(
+      [
+        [x, dy, -bw],
+        [x, dy + 0.12, 0],
+        [x, dy, bw],
+      ],
+      0.26,
+      0.24,
+      verticalUp
+    );
+  }
+
+  for (let z = -3.2; z <= 3.2; z += 0.68) {
+    let cursor = STERN_X + 1.2;
+    while (cursor < BOW_X - 2.8) {
+      const segLen = 3.2 + rng() * 4.5;
+      const segEnd = Math.min(cursor + segLen, BOW_X - 2.6);
+      const hitsCargoHatch = Math.abs(z) < 1.35 && cursor < 3.0 && segEnd > -1.8;
+      if (!hitsCargoHatch && rng() < 0.64) {
+        const plankPts: Array<[number, number, number]> = [];
+        for (let px = cursor; px <= segEnd; px += 1.1) {
+          if (halfBeamAt(px) > Math.abs(z) + 0.45) {
+            plankPts.push([px, deckSheerAt(px) - 0.04, z]);
+          }
+        }
+        if (plankPts.length >= 2) {
+          builder.sweepRect(plankPts, 0.56, 0.08, verticalUp);
+        }
+      }
+      cursor = segEnd + 0.7 + rng() * 2.1;
+    }
+  }
+
+  // 7. Canted Foremast (x ≈ 6) with twin yardarms + crow's nest, broken Mainmast (x ≈ -3), and Bowsprit
+  builder.tube(
     [
-      [6, -halfBeam + 0.6, 0],
-      [6.1, 1, 0],
-      [6.4, 7.5, 0.3],
-      [6.8, 13.8, 0.8],
+      [6.0, -4.4, 0],
+      [6.2, 1.2, 0.1],
+      [6.5, 7.6, 0.45],
+      [6.8, 13.6, 0.85],
     ],
-    (i) => 0.58 - i * 0.09,
-    (i) => 0.58 - i * 0.09,
-    () => [1, 0, 0]
+    (i) => 0.40 - i * 0.065,
+    8,
+    true
   );
-  builder.sweepRect(
+  // Foremast lower & upper yardarms
+  builder.tube(
     [
-      [6.5, 8.8, -4.8],
-      [6.5, 8.9, 0.3],
-      [6.5, 8.5, 5.1],
+      [6.55, 8.6, -4.9],
+      [6.55, 8.8, 0.45],
+      [6.55, 8.3, 5.2],
     ],
-    0.24,
-    0.24,
-    upFlat
+    0.17,
+    6,
+    true
   );
-  builder.sweepRect(
+  builder.tube(
     [
-      [-3, -halfBeam + 0.6, 0],
-      [-3.2, 1, 0.2],
-      [-3.9, 5.8, 1.0],
-      [-5.1, 9.0, 2.4],
+      [6.72, 12.1, -3.1],
+      [6.72, 12.2, 0.75],
+      [6.72, 11.9, 3.6],
     ],
-    (i) => 0.7 - i * 0.09,
-    (i) => 0.7 - i * 0.09,
-    () => [1, 0, 0]
+    0.13,
+    6,
+    true
   );
+  // Crow's nest fighting top ring on foremast
   builder.sweepRect(
     [
-      [halfLen + 1.2, 2.5, 0],
-      [halfLen + 7.2, 5.0, 0.2],
+      [5.5, 10.2, -0.5],
+      [7.6, 10.2, -0.5],
+      [7.6, 10.2, 1.5],
+      [5.5, 10.2, 1.5],
+      [5.5, 10.2, -0.5],
     ],
-    0.32,
-    0.32,
-    upFlat
+    0.26,
+    0.34,
+    verticalUp
+  );
+
+  // Splintered mainmast leaning starboard
+  builder.tube(
+    [
+      [-3.0, -4.5, 0],
+      [-3.3, 0.8, 0.35],
+      [-4.0, 5.4, 1.25],
+      [-5.0, 8.8, 2.35],
+    ],
+    (i) => 0.46 - i * 0.065,
+    8,
+    true
+  );
+
+  // Projecting bowsprit spar at prow
+  builder.tube(
+    [
+      [BOW_X - 1.2, 1.6, 0],
+      [BOW_X + 3.2, 3.4, 0.1],
+      [BOW_X + 7.2, 5.1, 0.2],
+    ],
+    (i) => 0.28 - i * 0.06,
+    7,
+    true
   );
 
   return builder.toBufferGeometry('aAo');
 }
 
 export function buildMantaRayGeometry(): THREE.BufferGeometry {
+  // Original pelagic manta ray lofted with NACA-0014 symmetric hydrofoil sections
+  // `aSpan` stores normalized span position in [-1..+1] for wingbeat undulation.
   const builder = new OrganicMeshBuilder();
-  const spanSegs = 68;
-  const chordSegs = 20;
-  const rings: number[][] = [];
+  const spanCount = 58;
+  const chordCount = 18;
+  const wingRings: number[][] = [];
 
-  for (let s = 0; s <= spanSegs; s++) {
-    const n = (s / spanSegs) * 2 - 1;
-    const an = Math.abs(n);
+  for (let i = 0; i <= spanCount; i++) {
+    const s = (i / spanCount) * 2 - 1;
+    const absS = Math.abs(s);
 
-    let le =
-      0.52 -
-      0.74 * Math.pow(an, 1.35) +
-      0.07 * Math.exp(-Math.pow((an - 0.13) / 0.05, 2)) -
-      0.05 * Math.exp(-Math.pow(an / 0.05, 2)) -
-      0.08 * Math.pow(an, 5);
-    const te = -0.5 + 0.3 * Math.pow(an, 0.8) + 0.02 - 0.08 * Math.pow(an, 5);
-    if (le < te + 0.004) le = te + 0.004;
+    // Swept kite-wing planform: blunt broad mouth between cephalic lobes, swept sickle wingtips
+    const mouthNotch = 0.065 * Math.cos(Math.min(absS / 0.14, 1) * Math.PI * 0.5);
+    const shoulderCurve = 0.055 * Math.sin(clamp((absS - 0.06) / 0.18, 0, 1) * Math.PI);
+    const leadZ = 0.49 - 0.69 * Math.pow(absS, 1.28) - mouthNotch + shoulderCurve - 0.07 * Math.pow(absS, 4);
+    const trailZ = -0.47 + 0.31 * Math.pow(absS, 0.85) - 0.09 * Math.pow(absS, 3.6);
+    const chord = Math.max(0.012, leadZ - trailZ);
 
-    const thick =
-      0.08 * Math.pow(1 - an, 1.15) + 0.004 + 0.12 * Math.exp(-Math.pow(n / 0.2, 2));
+    // Dorsal spinal dome + sleek hydrofoil taper toward wingtips
+    const bodyCore = 0.115 * Math.cos(Math.min(absS / 0.34, 1) * Math.PI * 0.5);
+    const wingThick = 0.075 * Math.pow(1 - absS, 1.2) + 0.005 + Math.max(0, bodyCore);
+
     const ring: number[] = [];
-    for (let a = 0; a < chordSegs; a++) {
-      const ang = (a / chordSegs) * Math.PI * 2;
-      ring.push(
-        builder.v(
-          n,
-          thick * Math.sin(ang) * (0.62 + 0.38 * Math.cos(ang)),
-          lerp(te, le, 0.5 + 0.5 * Math.cos(ang)),
-          n
-        )
-      );
+    for (let k = 0; k < chordCount; k++) {
+      // Parameterize around airfoil perimeter: theta 0 = leading edge, PI = trailing edge
+      const theta = (k / chordCount) * Math.PI * 2;
+      const xc = 0.5 * (1 - Math.cos(theta)); // 0 at leading edge -> 1 at trailing edge
+      const sideSign = Math.sin(theta) >= 0 ? 1 : -1;
+      // NACA 4-digit thickness distribution (scaled to unit peak ~ 1.0)
+      const naca =
+        5.0 *
+        (0.2969 * Math.sqrt(Math.max(xc, 1e-4)) -
+          0.126 * xc -
+          0.3516 * xc * xc +
+          0.2843 * xc * xc * xc -
+          0.1015 * xc * xc * xc * xc);
+      const camber = 0.018 * Math.sin(xc * Math.PI) * (1 - absS * 0.6);
+      const py = sideSign * wingThick * naca + camber;
+      const pz = leadZ - xc * chord;
+      ring.push(builder.v(s, py, pz, s));
     }
-    rings.push(ring);
+    wingRings.push(ring);
   }
 
-  for (let s = 0; s < spanSegs; s++) {
-    const r0 = rings[s]!;
-    const r1 = rings[s + 1]!;
-    for (let a = 0; a < chordSegs; a++) {
-      const next = (a + 1) % chordSegs;
-      builder.quad(r0[a]!, r1[a]!, r1[next]!, r0[next]!);
+  for (let i = 0; i < spanCount; i++) {
+    const r0 = wingRings[i]!;
+    const r1 = wingRings[i + 1]!;
+    for (let k = 0; k < chordCount; k++) {
+      const kNext = (k + 1) % chordCount;
+      builder.quad(r0[k]!, r1[k]!, r1[kNext]!, r0[kNext]!);
     }
   }
 
-  const tailPts: Array<[number, number, number]> = [];
-  for (let s = 0; s <= 8; s++) tailPts.push([0, 0, -0.42 - s * 0.19]);
+  // Slender tapering whip tail (aSpan = 0)
+  const tailSpine: Array<[number, number, number]> = [];
+  for (let i = 0; i <= 9; i++) {
+    const f = i / 9;
+    tailSpine.push([0, -0.01 * f, -0.40 - f * 1.55]);
+  }
   const tailStart = builder.positions.length / 3;
-  builder.tube(tailPts, (idx) => 0.016 * (1 - idx / 9), 4, true);
+  builder.tube(tailSpine, (idx) => 0.022 * Math.pow(1 - idx / 9.4, 1.25), 5, true);
   for (let i = tailStart; i < builder.aux.length; i++) builder.aux[i] = 0;
 
+  // Small triangular dorsal fin above tail root
+  const df0 = builder.v(0, 0.02, -0.34, 0);
+  const df1 = builder.v(0, 0.095, -0.45, 0);
+  const df2 = builder.v(0, 0.01, -0.50, 0);
+  builder.tri(df0, df1, df2);
+  builder.tri(df0, df2, df1);
+
+  // Twin curved cephalic feeding fins flanking the mouth
   for (const side of [-1, 1] as const) {
     const hornStart = builder.positions.length / 3;
     builder.tube(
       [
-        [side * 0.12, -0.02, 0.48],
-        [side * 0.135, -0.05, 0.6],
-        [side * 0.115, -0.09, 0.69],
-        [side * 0.085, -0.125, 0.74],
+        [side * 0.13, -0.015, 0.44],
+        [side * 0.145, -0.042, 0.56],
+        [side * 0.125, -0.082, 0.67],
+        [side * 0.088, -0.118, 0.73],
       ],
-      (idx) => 0.045 * (1 - idx / 4.4),
+      (idx) => 0.044 * (1 - idx * 0.22),
       6,
       true
     );
-    for (let i = hornStart; i < builder.aux.length; i++) builder.aux[i] = side * 0.1;
+    for (let i = hornStart; i < builder.aux.length; i++) builder.aux[i] = side * 0.11;
   }
 
   return builder.toBufferGeometry('aSpan');
 }
 
 export function buildFishGeometry(): THREE.BufferGeometry {
+  // Original streamlined reef fish: 7-station elliptical fusiform body + forked crescent tail & fins
   const builder = new OrganicMeshBuilder();
-  const xStations = [0.5, 0.3, 0.05, -0.22, -0.34] as const;
-  const hProfile = [0.01, 0.13, 0.17, 0.09, 0.035] as const;
-  const wProfile = [0.01, 0.05, 0.065, 0.03, 0.012] as const;
-
+  const stations: ReadonlyArray<readonly [number, number, number]> = [
+    [0.47, 0.012, 0.010],
+    [0.36, 0.105, 0.044],
+    [0.18, 0.168, 0.066],
+    [-0.02, 0.152, 0.056],
+    [-0.18, 0.096, 0.034],
+    [-0.31, 0.040, 0.016],
+    [-0.36, 0.026, 0.010],
+  ];
+  const radialSegs = 8;
   const rings: number[][] = [];
-  for (let f = 0; f < 5; f++) {
+
+  for (const [x, halfH, halfW] of stations) {
     const ring: number[] = [];
-    for (let s = 0; s < 6; s++) {
-      const ang = (s / 6) * Math.PI * 2;
-      ring.push(
-        builder.v(xStations[f]!, Math.sin(ang) * hProfile[f]!, Math.cos(ang) * wProfile[f]!)
-      );
+    for (let s = 0; s < radialSegs; s++) {
+      const a = (s / radialSegs) * Math.PI * 2;
+      ring.push(builder.v(x, Math.sin(a) * halfH, Math.cos(a) * halfW));
     }
     rings.push(ring);
   }
-  for (let f = 0; f < 4; f++) {
-    const r0 = rings[f]!;
-    const r1 = rings[f + 1]!;
-    for (let s = 0; s < 6; s++) {
-      const next = (s + 1) % 6;
-      builder.quad(r0[s]!, r1[s]!, r1[next]!, r0[next]!);
+
+  for (let i = 0; i < rings.length - 1; i++) {
+    const r0 = rings[i]!;
+    const r1 = rings[i + 1]!;
+    for (let s = 0; s < radialSegs; s++) {
+      const next = (s + 1) % radialSegs;
+      builder.quad(r0[s]!, r0[next]!, r1[next]!, r1[s]!);
     }
   }
 
-  const a = builder.v(-0.32, 0, 0);
-  const b = builder.v(-0.58, 0.21, 0);
-  const c = builder.v(-0.46, 0, 0);
-  const d = builder.v(-0.58, -0.21, 0);
-  builder.tri(a, b, c);
-  builder.tri(a, c, d);
+  // Crescent forked caudal tail fin
+  const tRoot = builder.v(-0.34, 0, 0);
+  const tNotch = builder.v(-0.46, 0, 0);
+  const tTopMid = builder.v(-0.49, 0.11, 0);
+  const tTopTip = builder.v(-0.61, 0.22, 0);
+  const tBotMid = builder.v(-0.49, -0.11, 0);
+  const tBotTip = builder.v(-0.61, -0.22, 0);
+  builder.tri(tRoot, tTopTip, tTopMid);
+  builder.tri(tRoot, tTopMid, tNotch);
+  builder.tri(tRoot, tNotch, tBotMid);
+  builder.tri(tRoot, tBotMid, tBotTip);
 
-  const d0 = builder.v(0.14, 0.14, 0);
-  const d1 = builder.v(-0.08, 0.29, 0);
-  const d2 = builder.v(-0.18, 0.10, 0);
+  // Swept dorsal fin & ventral anal fin
+  const d0 = builder.v(0.16, 0.145, 0);
+  const d1 = builder.v(-0.04, 0.285, 0);
+  const d2 = builder.v(-0.20, 0.095, 0);
   builder.tri(d0, d1, d2);
 
+  const a0 = builder.v(-0.06, -0.12, 0);
+  const a1 = builder.v(-0.18, -0.20, 0);
+  const a2 = builder.v(-0.25, -0.06, 0);
+  builder.tri(a0, a2, a1);
+
+  // Paired swept pectoral fins
   for (const side of [-1, 1] as const) {
-    const p0 = builder.v(0.16, -0.03, side * 0.045);
-    const p1 = builder.v(-0.02, -0.09, side * 0.21);
-    const p2 = builder.v(-0.08, -0.02, side * 0.035);
+    const p0 = builder.v(0.15, -0.025, side * 0.052);
+    const p1 = builder.v(-0.03, -0.095, side * 0.215);
+    const p2 = builder.v(-0.08, -0.02, side * 0.038);
     builder.tri(p0, p1, p2);
   }
 
@@ -752,30 +972,29 @@ export function buildFishGeometry(): THREE.BufferGeometry {
 }
 
 export function buildKelpStripGeometry(rows = 7): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
+  const segRows = Math.max(2, rows);
+  const pos: number[] = [];
+  const uvArr: number[] = [];
+  const idx: number[] = [];
 
-  for (let r = 0; r < rows; r++) {
-    const vNorm = Math.sin((r / (rows - 1)) * Math.PI * 0.5);
-    positions.push(-1, vNorm, 0);
-    positions.push(1, vNorm, 0);
-    uvs.push(-1, vNorm);
-    uvs.push(1, vNorm);
+  for (let r = 0; r < segRows; r++) {
+    const t = r / (segRows - 1);
+    // Concentrate segments smoothly along mid-to-tip arch where blades flex most
+    const vCoord = t * (0.45 + 0.55 * t);
+    pos.push(-1, vCoord, 0, 1, vCoord, 0);
+    uvArr.push(-1, vCoord, 1, vCoord);
   }
 
-  for (let r = 0; r < rows - 1; r++) {
-    const a = r * 2;
-    const b = a + 1;
-    const c = a + 2;
-    const d = a + 3;
-    indices.push(a, b, c, b, d, c);
+  for (let r = 0; r < segRows - 1; r++) {
+    const row0 = r * 2;
+    const row1 = row0 + 2;
+    idx.push(row0, row0 + 1, row1, row0 + 1, row1 + 1, row1);
   }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
+  geo.setIndex(idx);
   return geo;
 }
 

@@ -270,224 +270,247 @@ export function buildCanyonSurfaceNets(
     }
   }
 
-  // Flood-fill from top water layer to eliminate closed underground pockets
-  const visited = new Uint8Array(totalVoxels);
-  const queue: number[] = [];
-  const topOffset = NX * (NY - 2);
+  // Seal isolated air/water pockets sealed beneath solid stone via iterative flood-fill
+  // seeded from the open water column at the top of the volume.
+  const openWater = new Uint8Array(totalVoxels);
+  const stack = new Int32Array(totalVoxels);
+  let stackTop = 0;
+
+  const seedLayerY = NY - 2;
   for (let iz = 1; iz < NZ - 1; iz++) {
+    const zBase = iz * sliceStride + seedLayerY * NX;
     for (let ix = 1; ix < NX - 1; ix++) {
-      const idx = ix + topOffset + sliceStride * iz;
-      if (field[idx]! > 0) {
-        visited[idx] = 1;
-        queue.push(idx);
+      const cellIdx = zBase + ix;
+      if (field[cellIdx]! > 0) {
+        openWater[cellIdx] = 1;
+        stack[stackTop++] = cellIdx;
       }
     }
   }
 
-  let head = 0;
-  const neighbors = [1, -1, NX, -NX, sliceStride, -sliceStride];
-  while (head < queue.length) {
-    const cur = queue[head++]!;
-    for (const off of neighbors) {
-      const nb = cur + off;
-      if (nb >= 0 && nb < totalVoxels && !visited[nb] && field[nb]! > 0) {
-        visited[nb] = 1;
-        queue.push(nb);
+  while (stackTop > 0) {
+    const cur = stack[--stackTop]!;
+    const iz = Math.floor(cur / sliceStride);
+    const rem = cur - iz * sliceStride;
+    const iy = Math.floor(rem / NX);
+    const ix = rem - iy * NX;
+
+    if (ix > 1) {
+      const nb = cur - 1;
+      if (!openWater[nb] && field[nb]! > 0) {
+        openWater[nb] = 1;
+        stack[stackTop++] = nb;
+      }
+    }
+    if (ix < NX - 2) {
+      const nb = cur + 1;
+      if (!openWater[nb] && field[nb]! > 0) {
+        openWater[nb] = 1;
+        stack[stackTop++] = nb;
+      }
+    }
+    if (iy > 1) {
+      const nb = cur - NX;
+      if (!openWater[nb] && field[nb]! > 0) {
+        openWater[nb] = 1;
+        stack[stackTop++] = nb;
+      }
+    }
+    if (iy < NY - 2) {
+      const nb = cur + NX;
+      if (!openWater[nb] && field[nb]! > 0) {
+        openWater[nb] = 1;
+        stack[stackTop++] = nb;
+      }
+    }
+    if (iz > 1) {
+      const nb = cur - sliceStride;
+      if (!openWater[nb] && field[nb]! > 0) {
+        openWater[nb] = 1;
+        stack[stackTop++] = nb;
+      }
+    }
+    if (iz < NZ - 2) {
+      const nb = cur + sliceStride;
+      if (!openWater[nb] && field[nb]! > 0) {
+        openWater[nb] = 1;
+        stack[stackTop++] = nb;
       }
     }
   }
+
   for (let i = 0; i < totalVoxels; i++) {
-    if (field[i]! > 0 && !visited[i]) {
-      field[i] = -field[i]!;
+    if (field[i]! > 0 && openWater[i] === 0) {
+      field[i] = -Math.abs(field[i]!);
     }
   }
 
-  // Surface Nets mesh extraction
-  let vertBuf = new Float32Array(131072 * 3);
-  let vertCount = 0;
-  let idxBuf = new Uint32Array(262144);
-  let idxCount = 0;
+  // Dual-cell isosurface extraction (edge-crossing centroid per sign-changing voxel cell,
+  // linked across shared interior sign-flipping edges into oriented quads).
+  const CUBE_CORNERS: ReadonlyArray<readonly [number, number, number]> = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [0, 1, 0],
+    [1, 1, 0],
+    [0, 0, 1],
+    [1, 0, 1],
+    [0, 1, 1],
+    [1, 1, 1],
+  ];
+  const CUBE_EDGES: ReadonlyArray<readonly [number, number]> = [
+    [0, 1],
+    [2, 3],
+    [4, 5],
+    [6, 7],
+    [0, 2],
+    [1, 3],
+    [4, 6],
+    [5, 7],
+    [0, 4],
+    [1, 5],
+    [2, 6],
+    [3, 7],
+  ];
 
-  const sliceSize = NX * NY;
-  let prevSlice = new Int32Array(sliceSize);
-  let curSlice = new Int32Array(sliceSize);
+  const cellVertex = new Int32Array(totalVoxels).fill(-1);
+  const vertsOut: number[] = [];
+  const trisOut: number[] = [];
+  const cornerVals = new Float32Array(8);
 
-  for (let x = 0; x < NZ - 1; x++) {
-    for (let y = 0; y < NY - 1; y++) {
-      let e = NX * (y + NY * x);
-      for (let z = 0; z < NX - 1; z++, e++) {
-        const v000 = field[e]!;
-        const v100 = field[e + 1]!;
-        const v010 = field[e + NX]!;
-        const v110 = field[e + NX + 1]!;
-        const v001 = field[e + sliceStride]!;
-        const v101 = field[e + sliceStride + 1]!;
-        const v011 = field[e + sliceStride + NX]!;
-        const v111 = field[e + sliceStride + NX + 1]!;
+  // Pass 1: Place one dual vertex per active cell at the mean of its zero-crossing points
+  for (let iz = 0; iz < NZ - 1; iz++) {
+    for (let iy = 0; iy < NY - 1; iy++) {
+      for (let ix = 0; ix < NX - 1; ix++) {
+        const base = ix + NX * (iy + NY * iz);
+        cornerVals[0] = field[base]!;
+        cornerVals[1] = field[base + 1]!;
+        cornerVals[2] = field[base + NX]!;
+        cornerVals[3] = field[base + NX + 1]!;
+        cornerVals[4] = field[base + sliceStride]!;
+        cornerVals[5] = field[base + sliceStride + 1]!;
+        cornerVals[6] = field[base + sliceStride + NX]!;
+        cornerVals[7] = field[base + sliceStride + NX + 1]!;
 
-        const mask =
-          (v000 > 0 ? 1 : 0) |
-          (v100 > 0 ? 2 : 0) |
-          (v010 > 0 ? 4 : 0) |
-          (v110 > 0 ? 8 : 0) |
-          (v001 > 0 ? 16 : 0) |
-          (v101 > 0 ? 32 : 0) |
-          (v011 > 0 ? 64 : 0) |
-          (v111 > 0 ? 128 : 0);
+        let positiveCount = 0;
+        for (let c = 0; c < 8; c++) {
+          if (cornerVals[c]! > 0) positiveCount++;
+        }
+        if (positiveCount === 0 || positiveCount === 8) continue;
 
-        if (mask === 0 || mask === 255) continue;
+        let accX = 0;
+        let accY = 0;
+        let accZ = 0;
+        let crossCount = 0;
 
-        let sx = 0;
-        let sy = 0;
-        let sz = 0;
-        let cnt = 0;
+        for (let eIdx = 0; eIdx < 12; eIdx++) {
+          const edge = CUBE_EDGES[eIdx]!;
+          const va = cornerVals[edge[0]]!;
+          const vb = cornerVals[edge[1]]!;
+          if ((va > 0) === (vb > 0)) continue;
 
-        if ((v000 > 0) !== (v100 > 0)) {
-          sx += v000 / (v000 - v100);
-          cnt++;
-        }
-        if ((v010 > 0) !== (v110 > 0)) {
-          sx += v010 / (v010 - v110);
-          sy += 1;
-          cnt++;
-        }
-        if ((v001 > 0) !== (v101 > 0)) {
-          sx += v001 / (v001 - v101);
-          sz += 1;
-          cnt++;
-        }
-        if ((v011 > 0) !== (v111 > 0)) {
-          sx += v011 / (v011 - v111);
-          sy += 1;
-          sz += 1;
-          cnt++;
-        }
-
-        if ((v000 > 0) !== (v010 > 0)) {
-          sy += v000 / (v000 - v010);
-          cnt++;
-        }
-        if ((v100 > 0) !== (v110 > 0)) {
-          sy += v100 / (v100 - v110);
-          sx += 1;
-          cnt++;
-        }
-        if ((v001 > 0) !== (v011 > 0)) {
-          sy += v001 / (v001 - v011);
-          sz += 1;
-          cnt++;
-        }
-        if ((v101 > 0) !== (v111 > 0)) {
-          sy += v101 / (v101 - v111);
-          sx += 1;
-          sz += 1;
-          cnt++;
+          const frac = va / (va - vb);
+          const ca = CUBE_CORNERS[edge[0]]!;
+          const cb = CUBE_CORNERS[edge[1]]!;
+          accX += ca[0] + (cb[0] - ca[0]) * frac;
+          accY += ca[1] + (cb[1] - ca[1]) * frac;
+          accZ += ca[2] + (cb[2] - ca[2]) * frac;
+          crossCount++;
         }
 
-        if ((v000 > 0) !== (v001 > 0)) {
-          sz += v000 / (v000 - v001);
-          cnt++;
-        }
-        if ((v100 > 0) !== (v101 > 0)) {
-          sz += v100 / (v100 - v101);
-          sx += 1;
-          cnt++;
-        }
-        if ((v010 > 0) !== (v011 > 0)) {
-          sz += v010 / (v010 - v011);
-          sy += 1;
-          cnt++;
-        }
-        if ((v110 > 0) !== (v111 > 0)) {
-          sz += v110 / (v110 - v111);
-          sx += 1;
-          sy += 1;
-          cnt++;
+        if (crossCount === 0) continue;
+        const inv = 1 / crossCount;
+        const vId = vertsOut.length / 3;
+        vertsOut.push(
+          MIN_X + (ix + accX * inv) * STEP_X,
+          MIN_Y + (iy + accY * inv) * STEP_Y,
+          MIN_Z + (iz + accZ * inv) * STEP_Z
+        );
+        cellVertex[base] = vId;
+      }
+    }
+  }
+
+  // Pass 2: Emit dual quads around each interior grid edge that crosses the 0-isosurface
+  const emitDualQuad = (a: number, b: number, c: number, d: number, flip: boolean): void => {
+    if (a < 0 || b < 0 || c < 0 || d < 0) return;
+    if (flip) {
+      trisOut.push(a, c, b, a, d, c);
+    } else {
+      trisOut.push(a, b, c, a, c, d);
+    }
+  };
+
+  for (let iz = 1; iz < NZ - 1; iz++) {
+    for (let iy = 1; iy < NY - 1; iy++) {
+      for (let ix = 1; ix < NX - 1; ix++) {
+        const base = ix + NX * (iy + NY * iz);
+        const v0 = field[base]!;
+        const v0Water = v0 > 0;
+
+        // X-axis edge: (ix, iy, iz) -> (ix + 1, iy, iz)
+        if ((field[base + 1]! > 0) !== v0Water) {
+          emitDualQuad(
+            cellVertex[base]!,
+            cellVertex[base - NX]!,
+            cellVertex[base - NX - sliceStride]!,
+            cellVertex[base - sliceStride]!,
+            v0Water
+          );
         }
 
-        if (vertCount * 3 + 3 > vertBuf.length) {
-          const grown = new Float32Array(vertBuf.length * 2);
-          grown.set(vertBuf);
-          vertBuf = grown;
-        }
-        const vi = vertCount++;
-        vertBuf[vi * 3] = MIN_X + (z + sx / cnt) * STEP_X;
-        vertBuf[vi * 3 + 1] = MIN_Y + (y + sy / cnt) * STEP_Y;
-        vertBuf[vi * 3 + 2] = MIN_Z + (x + sz / cnt) * STEP_Z;
-
-        const re = z + NX * y;
-        curSlice[re] = vi;
-
-        if (idxCount + 18 > idxBuf.length) {
-          const grownIdx = new Uint32Array(idxBuf.length * 2);
-          grownIdx.set(idxBuf);
-          idxBuf = grownIdx;
+        // Y-axis edge: (ix, iy, iz) -> (ix, iy + 1, iz)
+        if ((field[base + NX]! > 0) !== v0Water) {
+          emitDualQuad(
+            cellVertex[base]!,
+            cellVertex[base - sliceStride]!,
+            cellVertex[base - sliceStride - 1]!,
+            cellVertex[base - 1]!,
+            v0Water
+          );
         }
 
-        const isWater = v000 > 0;
-        const pushQuad = (a: number, b: number, c: number, d: number): void => {
-          if (!isWater) {
-            idxBuf[idxCount++] = a;
-            idxBuf[idxCount++] = b;
-            idxBuf[idxCount++] = c;
-            idxBuf[idxCount++] = a;
-            idxBuf[idxCount++] = c;
-            idxBuf[idxCount++] = d;
-          } else {
-            idxBuf[idxCount++] = a;
-            idxBuf[idxCount++] = c;
-            idxBuf[idxCount++] = b;
-            idxBuf[idxCount++] = a;
-            idxBuf[idxCount++] = d;
-            idxBuf[idxCount++] = c;
-          }
-        };
-
-        if ((v100 > 0) !== isWater && y > 0 && x > 0) {
-          pushQuad(vi, curSlice[re - NX]!, prevSlice[re - NX]!, prevSlice[re]!);
-        }
-        if ((v010 > 0) !== isWater && z > 0 && x > 0) {
-          pushQuad(vi, prevSlice[re]!, prevSlice[re - 1]!, curSlice[re - 1]!);
-        }
-        if ((v001 > 0) !== isWater && z > 0 && y > 0) {
-          pushQuad(vi, curSlice[re - 1]!, curSlice[re - 1 - NX]!, curSlice[re - NX]!);
+        // Z-axis edge: (ix, iy, iz) -> (ix, iy, iz + 1)
+        if ((field[base + sliceStride]! > 0) !== v0Water) {
+          emitDualQuad(
+            cellVertex[base]!,
+            cellVertex[base - 1]!,
+            cellVertex[base - 1 - NX]!,
+            cellVertex[base - NX]!,
+            v0Water
+          );
         }
       }
     }
-    const tmp = prevSlice;
-    prevSlice = curSlice;
-    curSlice = tmp;
   }
 
-  const positions = vertBuf.subarray(0, vertCount * 3);
-  const indices = idxBuf.subarray(0, idxCount);
+  const vertCount = vertsOut.length / 3;
+  const idxCount = trisOut.length;
+  const positions = new Float32Array(vertsOut);
+  const indices = new Uint32Array(trisOut);
 
   const sampleSDF = (wx: number, wy: number, wz: number): number => {
-    const gx = clamp((wx - MIN_X) / STEP_X, 0.001, NX - 1.001);
-    const gy = clamp((wy - MIN_Y) / STEP_Y, 0.001, NY - 1.001);
-    const gz = clamp((wz - MIN_Z) / STEP_Z, 0.001, NZ - 1.001);
-    const ix = gx | 0;
-    const iy = gy | 0;
-    const iz = gz | 0;
-    const tx = gx - ix;
-    const ty = gy - iy;
-    const tz = gz - iz;
+    const maxGx = NX - 1.002;
+    const maxGy = NY - 1.002;
+    const maxGz = NZ - 1.002;
+    const gx = clamp((wx - MIN_X) / STEP_X, 0.002, maxGx);
+    const gy = clamp((wy - MIN_Y) / STEP_Y, 0.002, maxGy);
+    const gz = clamp((wz - MIN_Z) / STEP_Z, 0.002, maxGz);
+    const ix = Math.floor(gx);
+    const iy = Math.floor(gy);
+    const iz = Math.floor(gz);
+    const fx = gx - ix;
+    const fy = gy - iy;
+    const fz = gz - iz;
 
     const base = ix + NX * (iy + NY * iz);
-    const d000 = field[base]!;
-    const d100 = field[base + 1]!;
-    const d010 = field[base + NX]!;
-    const d110 = field[base + NX + 1]!;
-    const d001 = field[base + sliceStride]!;
-    const d101 = field[base + sliceStride + 1]!;
-    const d011 = field[base + sliceStride + NX]!;
-    const d111 = field[base + sliceStride + NX + 1]!;
-
-    const a = d000 + (d100 - d000) * tx;
-    const b = d010 + (d110 - d010) * tx;
-    const c = d001 + (d101 - d001) * tx;
-    const d = d011 + (d111 - d011) * tx;
-    return a + (b - a) * ty + (c + (d - c) * ty - (a + (b - a) * ty)) * tz;
+    const c00 = field[base]! * (1 - fx) + field[base + 1]! * fx;
+    const c10 = field[base + NX]! * (1 - fx) + field[base + NX + 1]! * fx;
+    const c01 = field[base + sliceStride]! * (1 - fx) + field[base + sliceStride + 1]! * fx;
+    const c11 =
+      field[base + sliceStride + NX]! * (1 - fx) + field[base + sliceStride + NX + 1]! * fx;
+    const lowZ = c00 * (1 - fy) + c10 * fy;
+    const highZ = c01 * (1 - fy) + c11 * fy;
+    return lowZ * (1 - fz) + highZ * fz;
   };
 
   // Compute smooth analytical SDF normals + sand masks for vertices

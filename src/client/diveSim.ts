@@ -15,7 +15,6 @@ import {
   type DailyDiveSpec,
 } from '../shared/dailyDive';
 import {
-  buildOceanWorld,
   type BuiltOceanWorld,
   type HideSurfaceHit,
   type OceanLightPhase,
@@ -155,7 +154,7 @@ export class DiveSimulation {
   private euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   constructor(params: {
-    renderer: THREE.WebGLRenderer;
+    world: BuiltOceanWorld;
     dive: DailyDiveSpec;
     camera: THREE.PerspectiveCamera;
     audio: OceanAudio;
@@ -166,7 +165,7 @@ export class DiveSimulation {
     this.audio = params.audio;
     this.callbacks = params.callbacks;
 
-    this.world = buildOceanWorld(params.renderer, this.dive);
+    this.world = params.world;
     this.pos.set(this.dive.spawn.x, this.dive.spawn.y, this.dive.spawn.z);
     this.maxDepthMeters = Math.max(0, -this.pos.y);
 

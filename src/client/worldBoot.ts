@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { DailyDiveSpec } from '../shared/dailyDive';
 import type { OceanAudio } from './oceanAudio';
 import { isMobileViewport } from './oceanShaders';
+import { buildOceanWorldAsync } from './oceanWorld';
 import { DiveSimulation, type SimCallbacks } from './diveSim';
 
 export type OceanEngine = {
@@ -11,13 +12,14 @@ export type OceanEngine = {
   resize: (width: number, height: number) => void;
 };
 
-export function createOceanEngine(params: {
+export async function createOceanEngineAsync(params: {
   canvas: HTMLCanvasElement;
   renderer?: THREE.WebGLRenderer;
   dive: DailyDiveSpec;
   audio: OceanAudio;
   callbacks: SimCallbacks;
-}): OceanEngine {
+  onProgress?: (pct: number, label: string) => void;
+}): Promise<OceanEngine> {
   const mobile = isMobileViewport();
   const renderer =
     params.renderer ??
@@ -34,9 +36,10 @@ export function createOceanEngine(params: {
   renderer.setSize(initW, initH);
 
   const camera = new THREE.PerspectiveCamera(72, initW / initH, 0.3, 550);
+  const world = await buildOceanWorldAsync(renderer, params.dive, camera, params.onProgress);
 
   const sim = new DiveSimulation({
-    renderer,
+    world,
     dive: params.dive,
     camera,
     audio: params.audio,

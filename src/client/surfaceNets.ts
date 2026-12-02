@@ -106,19 +106,43 @@ type RockArchSpec = {
   x: number;
   y: number;
   z: number;
-  yaw: number;
+  cosYaw: number;
+  sinYaw: number;
   radius: number;
   tubeR: number;
   yStretch: number;
+  maxBound: number;
 };
 
-export function buildCanyonSurfaceNets(
+export function yieldPaintFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const fallback = globalThis.setTimeout(finish, 48);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        globalThis.clearTimeout(fallback);
+        globalThis.setTimeout(finish, 0);
+      });
+    } else {
+      globalThis.clearTimeout(fallback);
+      globalThis.setTimeout(finish, 0);
+    }
+  });
+}
+
+export async function buildCanyonSurfaceNetsAsync(
   dive: DailyDiveSpec,
-  mobile = false
-): SurfaceNetsTerrain {
-  const NX = mobile ? 84 : 112;
-  const NY = mobile ? 24 : 30;
-  const NZ = mobile ? 104 : 140;
+  mobile = false,
+  onProgress?: (fraction: number) => void
+): Promise<SurfaceNetsTerrain> {
+  const NX = mobile ? 76 : 104;
+  const NY = mobile ? 22 : 28;
+  const NZ = mobile ? 96 : 128;
   const STEP_X = (WORLD_HALF_X * 2) / (NX - 1);
   const STEP_Y = (SURFACE_Y + 6 - MIN_Y) / (NY - 1);
   const STEP_Z = (WORLD_HALF_Z * 2) / (NZ - 1);
@@ -126,6 +150,13 @@ export function buildCanyonSurfaceNets(
   const totalVoxels = NX * NY * NZ;
   const field = new Float32Array(totalVoxels);
   const sliceStride = NX * NY;
+  let lastYieldMs = performance.now();
+  const maybeYield = async (): Promise<void> => {
+    if (performance.now() - lastYieldMs >= 11) {
+      await yieldPaintFrame();
+      lastYieldMs = performance.now();
+    }
+  };
 
   // 5 Giant sculpted rock bridges spanning directly across the expanded canyon gorge
   const archZs = [148, 86, 28, -46, -112] as const;
@@ -133,14 +164,19 @@ export function buildCanyonSurfaceNets(
     const ax = getChannelCenterX(az, dive) + (idx % 2 === 0 ? -1.5 : 2.5);
     const floorY = getSeabedHeight(ax, az, dive);
     const hw = getChannelHalfWidth(az, dive);
+    const yaw = idx % 2 === 0 ? 0.24 : -0.30;
+    const radius = hw * 0.94 + 5.5;
+    const tubeR = 3.3 + (idx % 2) * 0.5;
     return {
       x: ax,
       y: floorY - 2.0,
       z: az,
-      yaw: idx % 2 === 0 ? 0.24 : -0.30,
-      radius: hw * 0.94 + 5.5,
-      tubeR: 3.3 + (idx % 2) * 0.5,
+      cosYaw: Math.cos(yaw),
+      sinYaw: Math.sin(yaw),
+      radius,
+      tubeR,
       yStretch: 1.05,
+      maxBound: radius + tubeR + 4.5,
     };
   });
 
@@ -160,8 +196,16 @@ export function buildCanyonSurfaceNets(
     ...dive.landmarks.map((l): [number, number, number] => [l.x, l.z, l.kind === 'shipwreck' ? 10 : 14]),
   ];
 
+  // Reusable column-filtered spur & arch scratch arrays to avoid per-voxel work
+  const colSpurs: Array<{ ed: number; yTopNoise: number }> = [];
+  const colArches: Array<{ arch: RockArchSpec; lx: number; lz: number }> = [];
+
   // Evaluate 3D SDF across grid (negative = solid rock/sand, positive = water)
   for (let iz = 0; iz < NZ; iz++) {
+    if ((iz & 1) === 0) {
+      await maybeYield();
+      onProgress?.((iz / NZ) * 0.55);
+    }
     const wz = MIN_Z + iz * STEP_Z;
     for (let ix = 0; ix < NX; ix++) {
       const wx = MIN_X + ix * STEP_X;
@@ -169,9 +213,13 @@ export function buildCanyonSurfaceNets(
       const sandMask = getSandMask(wx, wz, dive);
 
       let clearMask = 0;
-      for (const [cx, cz, cr] of clearPoints) {
-        const d = Math.hypot(wx - cx, wz - cz);
-        if (d < cr) {
+      for (let c = 0; c < clearPoints.length; c++) {
+        const cp = clearPoints[c]!;
+        const dxC = wx - cp[0];
+        const dzC = wz - cp[1];
+        const cr = cp[2];
+        if (dxC * dxC + dzC * dzC < cr * cr) {
+          const d = Math.hypot(dxC, dzC);
           clearMask = Math.max(clearMask, 1 - smoothstep(cr * 0.45, cr, d));
         }
       }
@@ -179,23 +227,53 @@ export function buildCanyonSurfaceNets(
       // Elevated reef shoal directly beneath the shipwreck so it sits perched on rock
       let shipShoalLift = 0;
       if (shipLm) {
-        const sd = Math.hypot((wx - shipLm.x) * 0.85, (wz - shipLm.z) * 0.65);
-        if (sd < 16) {
+        const sdx = (wx - shipLm.x) * 0.85;
+        const sdz = (wz - shipLm.z) * 0.65;
+        if (sdx * sdx + sdz * sdz < 256) {
+          const sd = Math.hypot(sdx, sdz);
           shipShoalLift = (1 - smoothstep(4, 16, sd)) * 4.2;
         }
       }
 
+      // Column-level spur & arch pre-filtering (saves ~95% of inner-loop evaluations)
+      colSpurs.length = 0;
+      for (let s = 0; s < spurSpecs.length; s++) {
+        const sp = spurSpecs[s]!;
+        const dxS = wx - sp.x;
+        const dzS = wz - sp.z;
+        if (Math.abs(dxS) > sp.rx * 1.36 || Math.abs(dzS) > sp.rz * 1.36) continue;
+        const ed = Math.hypot(dxS / sp.rx, dzS / sp.rz);
+        if (ed < 1.35) {
+          const topNoise = (vnoise3(wx * 0.14, 2.5, wz * 0.14) - 0.5) * 3.5;
+          colSpurs.push({ ed, yTopNoise: sp.yTop + topNoise });
+        }
+      }
+
+      colArches.length = 0;
+      for (let a = 0; a < arches.length; a++) {
+        const arch = arches[a]!;
+        const rx = wx - arch.x;
+        const rz = wz - arch.z;
+        if (Math.abs(rx) > arch.maxBound || Math.abs(rz) > arch.maxBound) continue;
+        const lx = arch.cosYaw * rx + arch.sinYaw * rz;
+        const lz = -arch.sinYaw * rx + arch.cosYaw * rz;
+        if (Math.abs(lz) > arch.tubeR + 4.5) continue;
+        colArches.push({ arch, lx, lz });
+      }
+
+      const rockWeight = (1 - sandMask * 0.85) * (1 - clearMask * 0.72);
+      const hasKnoll = clearMask < 0.55;
+      const knollN = hasKnoll ? vnoise3(wx * 0.068 + 4.1, 1.3, wz * 0.068 + 9.4) : 0;
+      const knollH = knollN > 0.48 ? smoothstep(0.48, 0.78, knollN) * 5.2 * (1 - clearMask * 0.85) : 0;
+      const outerWall = smoothstep(WORLD_HALF_X - 38, WORLD_HALF_X - 10, Math.abs(wx));
+      const isEdgeCol = ix === 0 || ix === NX - 1 || iz === 0 || iz === NZ - 1;
+      const colBase = ix + sliceStride * iz;
+
       for (let iy = 0; iy < NY; iy++) {
         const wy = MIN_Y + iy * STEP_Y;
-        const idx = ix + NX * (iy + NY * iz);
+        const idx = colBase + NX * iy;
 
-        if (
-          ix === 0 ||
-          ix === NX - 1 ||
-          iz === 0 ||
-          iz === NZ - 1 ||
-          iy === NY - 1
-        ) {
+        if (isEdgeCol || iy === NY - 1) {
           field[idx] = iy === NY - 1 ? 4.0 : wy > baseFloor ? 1.0 : -4.0;
           continue;
         }
@@ -208,7 +286,6 @@ export function buildCanyonSurfaceNets(
         let d = wy - (baseFloor + shipShoalLift);
 
         // Domain-warped sculpted rocky shelves, overhangs & Worley rock faces along mountain flanks
-        const rockWeight = (1 - sandMask * 0.85) * (1 - clearMask * 0.72);
         if (rockWeight > 0.04) {
           const n1 = vnoise3(wx * 0.075, wy * 0.095, wz * 0.075) - 0.5;
           const n2 = vnoise3(wx * 0.17 + 13.7, wy * 0.21, wz * 0.17 + 7.1) - 0.5;
@@ -220,47 +297,35 @@ export function buildCanyonSurfaceNets(
         }
 
         // Rocky reef spur buttresses protruding asymmetrically from canyon flanks
-        for (const sp of spurSpecs) {
-          const ed = Math.hypot((wx - sp.x) / sp.rx, (wz - sp.z) / sp.rz);
-          if (ed < 1.35) {
-            const topNoise = (vnoise3(wx * 0.14, 2.5, wz * 0.14) - 0.5) * 3.5;
-            const spurD = Math.max(ed - 1.0, (wy - (sp.yTop + topNoise)) / 10.0) * 8.0;
-            const spurSurf = spurD + (worleyApprox(wx * 0.18, wy * 0.18, wz * 0.18) - 0.5) * 1.8;
-            d = Math.min(d, spurSurf);
-          }
+        for (let s = 0; s < colSpurs.length; s++) {
+          const sp = colSpurs[s]!;
+          const spurD = Math.max(sp.ed - 1.0, (wy - sp.yTopNoise) / 10.0) * 8.0;
+          const spurSurf = spurD + (worleyApprox(wx * 0.18, wy * 0.18, wz * 0.18) - 0.5) * 1.8;
+          if (spurSurf < d) d = spurSurf;
         }
 
         // Swim-through curved rock sea arches spanning overhead
-        for (const arch of arches) {
-          const rx = wx - arch.x;
-          const ry = (wy - arch.y) / arch.yStretch;
-          const rz = wz - arch.z;
-          const cs = Math.cos(arch.yaw);
-          const sn = Math.sin(arch.yaw);
-          const lx = cs * rx + sn * rz;
-          const lz = -sn * rx + cs * rz;
-          if (wy >= arch.y - 1.5) {
-            const ringDist = Math.hypot(Math.hypot(lx, ry) - arch.radius, lz);
-            const archSurf = ringDist - arch.tubeR;
+        for (let a = 0; a < colArches.length; a++) {
+          const ca = colArches[a]!;
+          if (wy >= ca.arch.y - 1.5) {
+            const ry = (wy - ca.arch.y) / ca.arch.yStretch;
+            const ringDist = Math.hypot(Math.hypot(ca.lx, ry) - ca.arch.radius, ca.lz);
+            const archSurf = ringDist - ca.arch.tubeR;
             const crags =
               (worleyApprox(wx * 0.2, wy * 0.2, wz * 0.2) - 0.5) * 1.6 +
               (vnoise3(wx * 0.14, wy * 0.14, wz * 0.14) - 0.5) * 1.8;
-            d = Math.min(d, archSurf + crags);
+            const archVal = archSurf + crags;
+            if (archVal < d) d = archVal;
           }
         }
 
         // Coral reef knolls & sculpted rocky mounds eliminating flat floor zones
-        if (clearMask < 0.55) {
-          const knollN = vnoise3(wx * 0.068 + 4.1, 1.3, wz * 0.068 + 9.4);
-          if (knollN > 0.48) {
-            const detailKnoll = (worleyApprox(wx * 0.2, wy * 0.2, wz * 0.2) - 0.5) * 1.4;
-            const knollH = smoothstep(0.48, 0.78, knollN) * 5.2 * (1 - clearMask * 0.85);
-            d = smin(d, wy - (baseFloor + knollH) + detailKnoll, 1.8);
-          }
+        if (knollH > 0) {
+          const detailKnoll = (worleyApprox(wx * 0.2, wy * 0.2, wz * 0.2) - 0.5) * 1.4;
+          d = smin(d, wy - (baseFloor + knollH) + detailKnoll, 1.8);
         }
 
         // Keep surface clear above SURFACE_Y - 1.2 except highest outer mountain peaks
-        const outerWall = smoothstep(WORLD_HALF_X - 38, WORLD_HALF_X - 10, Math.abs(wx));
         if (wy > SURFACE_Y - 1.2 && outerWall < 0.5) {
           d = Math.max(d, wy - (SURFACE_Y - 1.2));
         }
@@ -288,7 +353,12 @@ export function buildCanyonSurfaceNets(
     }
   }
 
+  await maybeYield();
+  let floodSteps = 0;
   while (stackTop > 0) {
+    if ((++floodSteps & 32767) === 0) {
+      await maybeYield();
+    }
     const cur = stack[--stackTop]!;
     const iz = Math.floor(cur / sliceStride);
     const rem = cur - iz * sliceStride;
@@ -345,6 +415,45 @@ export function buildCanyonSurfaceNets(
     }
   }
 
+  // Precompute O(1) floor & roof height grids for instant lookup during placement and shadow-map baking
+  const floorYGrid = new Float32Array(NX * NZ);
+  const roofYGrid = new Float32Array(NX * NZ);
+  for (let iz = 0; iz < NZ; iz++) {
+    const wz = MIN_Z + iz * STEP_Z;
+    const zSlice = iz * sliceStride;
+    const rowOff = iz * NX;
+    for (let ix = 0; ix < NX; ix++) {
+      const wx = MIN_X + ix * STEP_X;
+      let floorY = NaN;
+      for (let iy = 1; iy < NY - 1; iy++) {
+        const a = field[zSlice + iy * NX + ix]!;
+        const b = field[zSlice + (iy + 1) * NX + ix]!;
+        if (a <= 0 && b > 0) {
+          floorY = MIN_Y + (iy + a / (a - b)) * STEP_Y;
+          break;
+        }
+      }
+      let roofY = NaN;
+      for (let iy = NY - 2; iy >= 1; iy--) {
+        const a = field[zSlice + iy * NX + ix]!;
+        const b = field[zSlice + (iy + 1) * NX + ix]!;
+        if (a <= 0 && b > 0) {
+          roofY = MIN_Y + (iy + a / (a - b)) * STEP_Y;
+          break;
+        }
+      }
+      if (Number.isNaN(floorY) || Number.isNaN(roofY)) {
+        const fallback = getSeabedHeight(wx, wz, dive);
+        if (Number.isNaN(floorY)) floorY = fallback;
+        if (Number.isNaN(roofY)) roofY = fallback;
+      }
+      floorYGrid[rowOff + ix] = floorY;
+      roofYGrid[rowOff + ix] = roofY;
+    }
+  }
+  await maybeYield();
+  onProgress?.(0.62);
+
   // Dual-cell isosurface extraction (edge-crossing centroid per sign-changing voxel cell,
   // linked across shared interior sign-flipping edges into oriented quads).
   const CUBE_CORNERS: ReadonlyArray<readonly [number, number, number]> = [
@@ -373,12 +482,20 @@ export function buildCanyonSurfaceNets(
   ];
 
   const cellVertex = new Int32Array(totalVoxels).fill(-1);
-  const vertsOut: number[] = [];
-  const trisOut: number[] = [];
+  let vertCap = mobile ? 32768 : 65536;
+  let vertsArr = new Float32Array(vertCap * 3);
+  let vertCount = 0;
+  let triCap = mobile ? 98304 : 196608;
+  let trisArr = new Uint32Array(triCap * 3);
+  let idxCount = 0;
   const cornerVals = new Float32Array(8);
 
   // Pass 1: Place one dual vertex per active cell at the mean of its zero-crossing points
   for (let iz = 0; iz < NZ - 1; iz++) {
+    if ((iz & 3) === 0) {
+      await maybeYield();
+      onProgress?.(0.62 + (iz / NZ) * 0.14);
+    }
     for (let iy = 0; iy < NY - 1; iy++) {
       for (let ix = 0; ix < NX - 1; ix++) {
         const base = ix + NX * (iy + NY * iz);
@@ -418,13 +535,17 @@ export function buildCanyonSurfaceNets(
         }
 
         if (crossCount === 0) continue;
+        if (vertCount >= vertCap) {
+          vertCap *= 2;
+          const grown = new Float32Array(vertCap * 3);
+          grown.set(vertsArr);
+          vertsArr = grown;
+        }
         const inv = 1 / crossCount;
-        const vId = vertsOut.length / 3;
-        vertsOut.push(
-          MIN_X + (ix + accX * inv) * STEP_X,
-          MIN_Y + (iy + accY * inv) * STEP_Y,
-          MIN_Z + (iz + accZ * inv) * STEP_Z
-        );
+        const vId = vertCount++;
+        vertsArr[vId * 3] = MIN_X + (ix + accX * inv) * STEP_X;
+        vertsArr[vId * 3 + 1] = MIN_Y + (iy + accY * inv) * STEP_Y;
+        vertsArr[vId * 3 + 2] = MIN_Z + (iz + accZ * inv) * STEP_Z;
         cellVertex[base] = vId;
       }
     }
@@ -433,14 +554,34 @@ export function buildCanyonSurfaceNets(
   // Pass 2: Emit dual quads around each interior grid edge that crosses the 0-isosurface
   const emitDualQuad = (a: number, b: number, c: number, d: number, flip: boolean): void => {
     if (a < 0 || b < 0 || c < 0 || d < 0) return;
+    if (idxCount + 6 > trisArr.length) {
+      triCap *= 2;
+      const grown = new Uint32Array(triCap * 3);
+      grown.set(trisArr);
+      trisArr = grown;
+    }
     if (flip) {
-      trisOut.push(a, c, b, a, d, c);
+      trisArr[idxCount++] = a;
+      trisArr[idxCount++] = c;
+      trisArr[idxCount++] = b;
+      trisArr[idxCount++] = a;
+      trisArr[idxCount++] = d;
+      trisArr[idxCount++] = c;
     } else {
-      trisOut.push(a, b, c, a, c, d);
+      trisArr[idxCount++] = a;
+      trisArr[idxCount++] = b;
+      trisArr[idxCount++] = c;
+      trisArr[idxCount++] = a;
+      trisArr[idxCount++] = c;
+      trisArr[idxCount++] = d;
     }
   };
 
   for (let iz = 1; iz < NZ - 1; iz++) {
+    if ((iz & 3) === 0) {
+      await maybeYield();
+      onProgress?.(0.76 + (iz / NZ) * 0.10);
+    }
     for (let iy = 1; iy < NY - 1; iy++) {
       for (let ix = 1; ix < NX - 1; ix++) {
         const base = ix + NX * (iy + NY * iz);
@@ -483,10 +624,8 @@ export function buildCanyonSurfaceNets(
     }
   }
 
-  const vertCount = vertsOut.length / 3;
-  const idxCount = trisOut.length;
-  const positions = new Float32Array(vertsOut);
-  const indices = new Uint32Array(trisOut);
+  const positions = vertsArr.slice(0, vertCount * 3);
+  const indices = trisArr.slice(0, idxCount);
 
   const sampleSDF = (wx: number, wy: number, wz: number): number => {
     const maxGx = NX - 1.002;
@@ -519,6 +658,10 @@ export function buildCanyonSurfaceNets(
   const eps = 1.4;
 
   for (let i = 0; i < vertCount; i++) {
+    if ((i & 4095) === 0) {
+      await maybeYield();
+      onProgress?.(0.86 + (i / Math.max(1, vertCount)) * 0.12);
+    }
     const vx = positions[i * 3]!;
     const vy = positions[i * 3 + 1]!;
     const vz = positions[i * 3 + 2]!;
@@ -540,12 +683,14 @@ export function buildCanyonSurfaceNets(
   }
 
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('aSandMask', new THREE.BufferAttribute(sandMasks, 1));
-  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
+  await maybeYield();
+  onProgress?.(1.0);
 
   // Lightweight 10m x 10m XZ spatial triangle index (CSR) for microsecond exact rendered-mesh raycasts
   const TRI_CELL = 10;
@@ -712,28 +857,14 @@ export function buildCanyonSurfaceNets(
   const sampleFloorY = (wx: number, wz: number): number => {
     const gx = clamp(Math.round((wx - MIN_X) / STEP_X), 1, NX - 2);
     const gz = clamp(Math.round((wz - MIN_Z) / STEP_Z), 1, NZ - 2);
-    for (let iy = 1; iy < NY - 1; iy++) {
-      const a = field[gx + NX * (iy + NY * gz)]!;
-      const b = field[gx + NX * (iy + 1 + NY * gz)]!;
-      if (a <= 0 && b > 0) {
-        return MIN_Y + (iy + a / (a - b)) * STEP_Y;
-      }
-    }
-    return getSeabedHeight(wx, wz, dive);
+    return floorYGrid[gz * NX + gx]!;
   };
 
   // Top-down solid occluder scan captures peaks, cliff overhangs, and rock arches for god-ray shadows
   const sampleRoofY = (wx: number, wz: number): number => {
     const gx = clamp(Math.round((wx - MIN_X) / STEP_X), 1, NX - 2);
     const gz = clamp(Math.round((wz - MIN_Z) / STEP_Z), 1, NZ - 2);
-    for (let iy = NY - 2; iy >= 1; iy--) {
-      const a = field[gx + NX * (iy + NY * gz)]!;
-      const b = field[gx + NX * (iy + 1 + NY * gz)]!;
-      if (a <= 0 && b > 0) {
-        return MIN_Y + (iy + a / (a - b)) * STEP_Y;
-      }
-    }
-    return getSeabedHeight(wx, wz, dive);
+    return roofYGrid[gz * NX + gx]!;
   };
 
   return {

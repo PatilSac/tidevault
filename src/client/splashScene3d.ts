@@ -90,7 +90,7 @@ export function createSplashShowcase3D(params: {
       powerPreference: mobile ? 'default' : 'high-performance',
     });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.74;
+  renderer.toneMappingExposure = 0.80;
   const maxDpr = mobile ? 1.15 : 1.35;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
   renderer.setSize(initW, initH);

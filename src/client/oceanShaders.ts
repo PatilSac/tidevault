@@ -32,10 +32,10 @@ export type OceanPalette = {
 export const OCEAN_PALETTES: Record<OceanBiomeId, OceanPalette> = {
   sunlit_reef: {
     sigma: [0.044, 0.0235, 0.0175],
-    kd: [0.046, 0.024, 0.0155],
-    waterCol: [0.08, 0.44, 0.88],
-    deepCol: [0.20, 0.42, 0.92],
-    sunCol: [1.62, 1.50, 1.36],
+    kd: [0.044, 0.0225, 0.0155],
+    waterCol: [0.08, 0.46, 0.90],
+    deepCol: [0.22, 0.44, 0.94],
+    sunCol: [1.74, 1.62, 1.46],
     deepFog: 0x052854,
     surfaceSky: 0x2ec4ff,
     sandLight: 0xb0a486,
@@ -50,10 +50,10 @@ export const OCEAN_PALETTES: Record<OceanBiomeId, OceanPalette> = {
   },
   kelp_cathedral: {
     sigma: [0.045, 0.023, 0.0185],
-    kd: [0.048, 0.0235, 0.0165],
-    waterCol: [0.08, 0.45, 0.82],
-    deepCol: [0.20, 0.44, 0.88],
-    sunCol: [1.58, 1.48, 1.32],
+    kd: [0.046, 0.023, 0.0165],
+    waterCol: [0.09, 0.47, 0.84],
+    deepCol: [0.22, 0.46, 0.90],
+    sunCol: [1.70, 1.60, 1.42],
     deepFog: 0x052a4c,
     surfaceSky: 0x2cc8f4,
     sandLight: 0x9fa082,
@@ -68,10 +68,10 @@ export const OCEAN_PALETTES: Record<OceanBiomeId, OceanPalette> = {
   },
   twilight_trench: {
     sigma: [0.048, 0.026, 0.017],
-    kd: [0.050, 0.0255, 0.0155],
-    waterCol: [0.07, 0.39, 0.86],
-    deepCol: [0.26, 0.40, 0.92],
-    sunCol: [1.54, 1.46, 1.40],
+    kd: [0.048, 0.0245, 0.0155],
+    waterCol: [0.08, 0.41, 0.88],
+    deepCol: [0.28, 0.42, 0.94],
+    sunCol: [1.66, 1.58, 1.50],
     deepFog: 0x051a4e,
     surfaceSky: 0x30a4ff,
     sandLight: 0x8296ae,
@@ -86,10 +86,10 @@ export const OCEAN_PALETTES: Record<OceanBiomeId, OceanPalette> = {
   },
   biolume_grotto: {
     sigma: [0.043, 0.0255, 0.0165],
-    kd: [0.045, 0.025, 0.0155],
-    waterCol: [0.11, 0.40, 0.88],
-    deepCol: [0.34, 0.42, 0.94],
-    sunCol: [1.56, 1.46, 1.38],
+    kd: [0.044, 0.024, 0.0155],
+    waterCol: [0.12, 0.42, 0.90],
+    deepCol: [0.36, 0.44, 0.96],
+    sunCol: [1.68, 1.58, 1.48],
     deepFog: 0x091952,
     surfaceSky: 0x4cd0ff,
     sandLight: 0x888eb0,
@@ -104,10 +104,10 @@ export const OCEAN_PALETTES: Record<OceanBiomeId, OceanPalette> = {
   },
   sunken_shoal: {
     sigma: [0.040, 0.023, 0.0175],
-    kd: [0.044, 0.0235, 0.016],
-    waterCol: [0.09, 0.45, 0.86],
-    deepCol: [0.24, 0.44, 0.90],
-    sunCol: [1.62, 1.52, 1.34],
+    kd: [0.042, 0.0225, 0.016],
+    waterCol: [0.10, 0.47, 0.88],
+    deepCol: [0.25, 0.46, 0.92],
+    sunCol: [1.74, 1.62, 1.44],
     deepFog: 0x062a50,
     surfaceSky: 0x40cef4,
     sandLight: 0xb6a484,
@@ -122,10 +122,10 @@ export const OCEAN_PALETTES: Record<OceanBiomeId, OceanPalette> = {
   },
   thermal_rift: {
     sigma: [0.048, 0.0255, 0.0175],
-    kd: [0.050, 0.025, 0.016],
-    waterCol: [0.07, 0.40, 0.84],
-    deepCol: [0.22, 0.40, 0.90],
-    sunCol: [1.50, 1.42, 1.36],
+    kd: [0.048, 0.024, 0.016],
+    waterCol: [0.08, 0.42, 0.86],
+    deepCol: [0.23, 0.42, 0.92],
+    sunCol: [1.62, 1.54, 1.46],
     deepFog: 0x04183a,
     surfaceSky: 0x24b8f4,
     sandLight: 0x748698,
@@ -322,15 +322,15 @@ export function createCausticsGenerator(renderer: THREE.WebGLRenderer): Caustics
         float t = uTime;
 
         // 6 integer-harmonic non-orthogonal traveling swells (100% seamless periodic tiling)
-        vec4 w0 = vec4( 2.0,  1.0, 0.095,  0.85);
-        vec4 w1 = vec4(-1.0,  3.0, 0.072, -1.12);
-        vec4 w2 = vec4( 3.0, -2.0, 0.056,  1.45);
-        vec4 w3 = vec4(-3.0, -1.0, 0.048, -1.32);
-        vec4 w4 = vec4( 1.0,  4.0, 0.036,  1.78);
-        vec4 w5 = vec4(-4.0,  2.0, 0.030, -1.96);
+        vec4 w0 = vec4( 2.0,  1.0, 0.140,  0.85);
+        vec4 w1 = vec4(-1.0,  3.0, 0.110, -1.12);
+        vec4 w2 = vec4( 3.0, -2.0, 0.085,  1.45);
+        vec4 w3 = vec4(-3.0, -1.0, 0.072, -1.32);
+        vec4 w4 = vec4( 1.0,  4.0, 0.052,  1.78);
+        vec4 w5 = vec4(-4.0,  2.0, 0.044, -1.96);
 
         // Domain-warp UV slightly with low-frequency surface swell for fluid organic curvature
-        vec2 warp = 0.028 * vec2(
+        vec2 warp = 0.032 * vec2(
           sin(TWO_PI * (vUv.x + vUv.y * 2.0) + t * 0.55),
           cos(TWO_PI * (vUv.x * 2.0 - vUv.y) - t * 0.48)
         );
@@ -357,7 +357,6 @@ export function createCausticsGenerator(renderer: THREE.WebGLRenderer): Caustics
           float ph = TWO_PI * dot(k, p) + t * spd + float(i) * 1.37;
           float c = cos(ph);
           float s = sin(ph);
-          // Second derivative of amp * cos(2*pi*(k.p)) scales with -amp * (k_i * k_j)
           float cur = -amp * c;
           hxx += cur * k.x * k.x;
           hyy += cur * k.y * k.y;
@@ -365,15 +364,16 @@ export function createCausticsGenerator(renderer: THREE.WebGLRenderer): Caustics
           slope += -amp * s * k;
         }
 
-        // Optical ray-focusing density: I = 1 / |det(I + alpha * Hessian)|
-        const float FOCUS = 0.62;
+        // Optical ray-focusing density: positive wave convergence + inverse Jacobian determinant
+        float lap = -(hxx + hyy);
+        const float FOCUS = 0.28;
         float detJ = (1.0 + FOCUS * hxx) * (1.0 + FOCUS * hyy) - (FOCUS * hxy) * (FOCUS * hxy);
-        float flux = clamp((1.0 / max(abs(detJ), 0.28) - 0.85) * 0.52, 0.0, 1.0);
-        // Smooth, delicate silky light ribbons (no hard circular polka-dot spots)
-        float web = smoothstep(0.06, 0.92, flux);
-        web = pow(web, 1.35);
+        float invJ = min(3.5, 1.0 / max(abs(detJ), 0.25));
+        float raw = max(0.0, (invJ - 0.85) * 0.52 + max(0.0, lap) * 0.10);
+        // Full [0..1] silky shimmering light ribbons (zero circular spots!)
+        float web = pow(clamp(raw, 0.0, 1.0), 1.35);
 
-        // Rolling broad surface wave-shadow field in .g for smooth shifting sun/shadow bands
+        // Rolling broad surface wave-shadow field in .g for crisp shifting sun/shadow bands
         float bandA = sin(TWO_PI * (vUv.x + vUv.y) + t * 0.36) * cos(TWO_PI * (vUv.x - vUv.y * 2.0) - t * 0.28);
         float bandB = sin(TWO_PI * (vUv.x * 2.0 - vUv.y) - t * 0.42) * 0.55 + cos(TWO_PI * (vUv.y * 2.0) + t * 0.31) * 0.45;
         float lightPatch = clamp(0.52 + 0.34 * bandA + 0.24 * bandB, 0.0, 1.0);
@@ -408,43 +408,69 @@ export function createTerrainHeightMap(
   sampleShadowHeightFn?: (x: number, z: number) => number,
   sizeOverride?: number
 ): THREE.DataTexture {
-  const size = sizeOverride ?? (isMobileViewport() ? 192 : 256);
+  const size = sizeOverride ?? (isMobileViewport() ? 160 : 224);
   const data = new Uint8Array(size * size * 4);
+  const heights = new Float32Array(size * size);
 
   const grottoLm = dive.landmarks.find((l) => l.kind === 'grotto');
   const gx = grottoLm?.x ?? 0;
   const gz = grottoLm?.z ?? 0;
   const queryH = sampleShadowHeightFn ?? ((x: number, z: number) => getSeabedHeight(x, z, dive));
 
+  // Pass 1: Sample height once per texel (9x fewer queries than sampling neighbors per texel)
+  const spanX = WORLD_HALF_X * 2;
+  const spanZ = WORLD_HALF_Z * 2;
+  const invSpan = 1 / (size - 1);
   for (let iz = 0; iz < size; iz++) {
-    const vz = iz / (size - 1);
-    const wz = -WORLD_HALF_Z + vz * (WORLD_HALF_Z * 2);
+    const wz = -WORLD_HALF_Z + iz * invSpan * spanZ;
+    const row = iz * size;
     for (let ix = 0; ix < size; ix++) {
-      const vx = ix / (size - 1);
-      const wx = -WORLD_HALF_X + vx * (WORLD_HALF_X * 2);
-      const h = queryH(wx, wz);
+      const wx = -WORLD_HALF_X + ix * invSpan * spanX;
+      heights[row + ix] = queryH(wx, wz);
+    }
+  }
+
+  // Pass 2: Horizon openness & sand/zone packing directly from cached height grid
+  const r1X = Math.max(1, Math.round((11 / spanX) * (size - 1)));
+  const r1Z = Math.max(1, Math.round((11 / spanZ) * (size - 1)));
+  const r2X = Math.max(2, Math.round((24 / spanX) * (size - 1)));
+  const r2Z = Math.max(2, Math.round((24 / spanZ) * (size - 1)));
+  const maxIdx = size - 1;
+
+  for (let iz = 0; iz < size; iz++) {
+    const wz = -WORLD_HALF_Z + iz * invSpan * spanZ;
+    const row = iz * size;
+    const iz1m = Math.max(0, iz - r1Z) * size;
+    const iz1p = Math.min(maxIdx, iz + r1Z) * size;
+    const iz2m = Math.max(0, iz - r2Z) * size;
+    const iz2p = Math.min(maxIdx, iz + r2Z) * size;
+
+    for (let ix = 0; ix < size; ix++) {
+      const wx = -WORLD_HALF_X + ix * invSpan * spanX;
+      const h = heights[row + ix]!;
       const sand = getSandMask(wx, wz, dive);
 
+      const ix1m = Math.max(0, ix - r1X);
+      const ix1p = Math.min(maxIdx, ix + r1X);
+      const ix2m = Math.max(0, ix - r2X);
+      const ix2p = Math.min(maxIdx, ix + r2X);
+
       let occ = 0;
-      const dirs = [
-        [1, 0],
-        [-1, 0],
-        [0, 1],
-        [0, -1],
-      ] as const;
-      for (const sampleR of [11, 24]) {
-        for (const [dx, dz] of dirs) {
-          const nh = queryH(wx + dx * sampleR, wz + dz * sampleR);
-          occ += Math.max(0, (nh - h) / 28);
-        }
-      }
+      occ += Math.max(0, (heights[row + ix1p]! - h) / 28);
+      occ += Math.max(0, (heights[row + ix1m]! - h) / 28);
+      occ += Math.max(0, (heights[iz1p + ix]! - h) / 28);
+      occ += Math.max(0, (heights[iz1m + ix]! - h) / 28);
+      occ += Math.max(0, (heights[row + ix2p]! - h) / 28);
+      occ += Math.max(0, (heights[row + ix2m]! - h) / 28);
+      occ += Math.max(0, (heights[iz2p + ix]! - h) / 28);
+      occ += Math.max(0, (heights[iz2m + ix]! - h) / 28);
       const openness = Math.max(0.18, Math.min(1, 1 - occ * 0.14));
 
       const gDist = Math.hypot(wx - gx, wz - gz);
       const zoneMix = Math.exp(-gDist * 0.025);
 
       const hNorm = Math.max(0, Math.min(1, (h + 56) / 62));
-      const idx = (iz * size + ix) * 4;
+      const idx = (row + ix) * 4;
       data[idx] = Math.round(hNorm * 255);
       data[idx + 1] = Math.round(sand * 255);
       data[idx + 2] = Math.round(openness * 255);
@@ -596,12 +622,12 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     return mix(uSigma, deepSig, clamp(zoneBlend * 0.50, 0.0, 1.0));
   }
 
-  // Beer-Lambert sunlight attenuation through water column (+5% crisp daylight clarity)
+  // Beer-Lambert sunlight attenuation through water column
   vec3 sunEnergy(float y, float zoneBlend) {
     float depth = max(-y, 0.0);
     float pathLen = depth / max(uSunDir.y, 0.28);
-    float columnBoost = mix(0.53, 0.97, smoothstep(0.0, 28.0, depth));
-    return uSunCol * 1.05 * exp(-kdAt(zoneBlend) * pathLen) * columnBoost;
+    float columnBoost = mix(0.54, 1.0, smoothstep(0.0, 28.0, depth));
+    return uSunCol * exp(-kdAt(zoneBlend) * pathLen) * columnBoost;
   }
 
   // Shallow-water refracted wave-Hessian caustics:
@@ -609,14 +635,14 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
   vec3 sampleCausticsRGB(vec3 wp, float dist) {
     float dayMask = 1.0 - smoothstep(0.10, 0.62, uNightMix);
     float depth = max(-wp.y, 0.0);
-    float shallowFade = 1.0 - smoothstep(6.0, 23.0, depth);
-    float distFade = 1.0 - smoothstep(26.0, 72.0, dist);
+    float shallowFade = 1.0 - smoothstep(7.0, 27.0, depth);
+    float distFade = 1.0 - smoothstep(28.0, 76.0, dist);
     float causticWeight = dayMask * shallowFade * distFade;
     if (causticWeight <= 0.002) return vec3(0.0);
 
     vec2 proj = wp.xz - uSunDir.xz * (wp.y / max(uSunDir.y, 0.28));
-    vec2 uvA = proj / 8.5;
-    vec2 uvB = vec2(proj.x * 0.74 - proj.y * 0.67, proj.x * 0.67 + proj.y * 0.74) / 14.2;
+    vec2 uvA = proj / 8.0;
+    vec2 uvB = vec2(proj.x * 0.74 - proj.y * 0.67, proj.x * 0.67 + proj.y * 0.74) / 13.5;
     vec2 disp = vec2(0.0055, -0.0032);
 
     vec3 rgbMain = vec3(
@@ -625,7 +651,7 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
       texture2D(uCausticsTex, uvA - disp).r
     );
     float softSwell = texture2D(uCausticsTex, uvB).r;
-    vec3 ribbons = min((rgbMain * 0.76 + vec3(softSwell * 0.34)) * 1.65, vec3(2.2));
+    vec3 ribbons = min((rgbMain * 0.76 + vec3(softSwell * 0.36)) * 1.95, vec3(2.6));
     return ribbons * causticWeight;
   }
 
@@ -640,22 +666,22 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     float cosSun = clamp(dot(rd, uSunDir), -1.0, 1.0);
     const float HG_G = 0.44;
     float hgPhase = (1.0 - HG_G * HG_G) / pow(max(1.0 + HG_G * HG_G - 2.0 * HG_G * cosSun, 0.08), 1.5);
-    float phaseGain = 0.84 + 0.24 * hgPhase;
+    float phaseGain = 0.94 + 0.26 * hgPhase;
 
     vec3 dayScatter = waterTint(zoneBlend) * ext * exp(-kdCol * roDepth) * opticalInt * phaseGain;
     vec3 nightScatter = mix(vec3(0.018, 0.048, 0.128), vec3(0.042, 0.105, 0.245), sat(rd.y * 0.5 + 0.5));
     return mix(dayScatter, nightScatter * (1.0 - exp(-d * 0.024)) * 0.80, uNightMix * 0.88);
   }
 
-  // Hemispheric underwater sky-to-seabed diffuse fill (deep sapphire shadow contrast, azure zenith)
+  // Hemispheric underwater sky-to-seabed diffuse fill (vibrant azure zenith, deep sapphire shadow bounce)
   vec3 ambientWater(vec3 wp, vec3 n, float skyOpen, float zoneBlend) {
     float depth = max(-wp.y, 0.0);
     float hemi = smoothstep(-0.75, 0.95, n.y);
-    vec3 zenithCol = mix(vec3(0.11, 0.40, 0.80), vec3(0.20, 0.37, 0.84), zoneBlend);
-    vec3 nadirCol = zenithCol * vec3(0.20, 0.28, 0.44);
-    vec3 depthFade = exp(-kdAt(zoneBlend) * depth * 1.12);
-    float openTerm = mix(0.16, 0.92, skyOpen);
-    vec3 dayAmb = mix(nadirCol, zenithCol, hemi) * depthFade * openTerm * (0.54 + 0.42 * sat(depth / 30.0)) + vec3(0.003, 0.009, 0.020);
+    vec3 zenithCol = mix(vec3(0.13, 0.46, 0.88), vec3(0.24, 0.44, 0.92), zoneBlend);
+    vec3 nadirCol = zenithCol * vec3(0.22, 0.30, 0.46);
+    vec3 depthFade = exp(-kdAt(zoneBlend) * depth * 1.10);
+    float openTerm = mix(0.20, 1.0, skyOpen);
+    vec3 dayAmb = mix(nadirCol, zenithCol, hemi) * depthFade * openTerm * (0.58 + 0.42 * sat(depth / 30.0)) + vec3(0.003, 0.010, 0.022);
     vec3 nightAmb = mix(vec3(0.030, 0.072, 0.168), vec3(0.072, 0.162, 0.325), skyOpen * hemi) * (0.58 + 0.42 * sat(1.0 - depth / 40.0));
     return mix(dayAmb, nightAmb, uNightMix);
   }
@@ -1051,18 +1077,18 @@ export function createWorldMaterial(
         float ndl = sat(dot(N, L));
         float creviceAo = smoothstep(0.16, 0.66, reliefVal);
 
-        vec3 indirect = (ambientWater(vWorldPos, N, skyOpen, zoneBlend) + sideWater(vWorldPos, N, skyOpen, zoneBlend)) * vertAo * mix(0.45, 1.0, creviceAo);
-        // Restrict sunlit caustic shimmer to upward-facing shallow stones & ledges (no smeared vertical wall spots)
+        vec3 indirect = (ambientWater(vWorldPos, N, skyOpen, zoneBlend) + sideWater(vWorldPos, N, skyOpen, zoneBlend)) * vertAo * mix(0.46, 1.0, creviceAo);
+        // Full sunlit daylight across all depths + silky shallow-only caustic shimmer on upward stones & ledges
         float topCausticMask = smoothstep(0.30, 0.78, n0.y) * smoothstep(0.16, 0.55, dot(n0, L));
         vec3 causticHit = causticRGB * topCausticMask;
-        vec3 direct = irradiance * ndl * (0.76 + causticHit * 1.45);
+        vec3 direct = irradiance * ndl * (2.20 + causticHit * 2.15);
         float fluExcite = dot(direct + indirect, vec3(0.15, 0.46, 0.42)) + uNightMix * 0.12 * (0.55 + 0.45 * sin(uTime * 1.15 + vSeed * 21.0));
         vec3 color = alb * (direct + indirect) + alb * bioFlu * fluExcite;
 
         // Wet underwater specular highlight & grazing sky-water Fresnel sheen
         vec3 halfVec = normalize(V + L);
         float shininess = mix(12.0, 64.0, specStrength);
-        color += irradiance * (0.26 + causticHit * 0.70) * pow(max(sat(dot(N, halfVec)), 1e-4), shininess) * specStrength * ndl * 1.25;
+        color += irradiance * (0.48 + causticHit * 0.85) * pow(max(sat(dot(N, halfVec)), 1e-4), shininess) * specStrength * ndl * 1.35;
         float fresnel = pow(max(1.0 - sat(dot(N, V)), 1e-4), 3.0);
         color += ambientWater(vWorldPos, reflect(-V, N), skyOpen, zoneBlend) * vertAo * (0.10 + specStrength * 0.8) * 0.52 * fresnel;
         color += applyDiveTorch(vWorldPos, N, alb, V);
@@ -1150,8 +1176,8 @@ export function createWaterSurfaceMaterial(shared: SharedOceanUniforms): THREE.S
         float rippleShad = mix(1.0, cloudShadow(vWorldPos), 0.65);
         float waveSheen = clamp(1.0 + 1.65 * (slope.x * 0.62 - slope.y * 0.78), 0.42, 2.15);
         vec3 daySky = (
-          vec3(0.15, 0.60, 0.94) * 1.06 * waveSheen * rippleShad +
-          uSunCol * 0.76 * (pow(max(sunAlign, 1e-4), 52.0) * 1.05 + pow(max(sunAlign, 1e-4), 320.0) * 7.5)
+          vec3(0.16, 0.66, 0.98) * 1.16 * waveSheen * rippleShad +
+          uSunCol * 0.86 * (pow(max(sunAlign, 1e-4), 50.0) * 1.15 + pow(max(sunAlign, 1e-4), 310.0) * 8.8)
         );
         vec3 nightSky = (
           vec3(0.075, 0.16, 0.30) * clamp(1.0 + 1.45 * (slope.x * 0.62 - slope.y * 0.78), 0.50, 1.85) +
@@ -1418,7 +1444,7 @@ export function createKelpAndFloraMaterial(
           sideWater(vWorldPos, n, skyOpen, zoneBlend) * 0.55
         ) * mix(0.52, 1.0, vUv.y);
 
-        vec3 color = irradiance * (0.54 + causticRGB * 0.95) * (alb * max(ndl, 0.0) + subTint * backScatter) + alb * ambFill;
+        vec3 color = irradiance * (1.28 + causticRGB * 1.25) * (alb * max(ndl, 0.0) + subTint * backScatter) + alb * ambFill;
         vec3 H = normalize(V + L);
         color += irradiance * pow(max(sat(dot(n, H)), 1e-4), 34.0) * (0.40 + opal * vBotanical.z * 1.8);
         color += ambFill * opal * vBotanical.z * pow(max(1.0 - ndv, 1e-4), 2.8) * 1.35;
@@ -1742,7 +1768,7 @@ export function createMantaMaterial(shared: SharedOceanUniforms): THREE.ShaderMa
         vec3 bounceN = vec3(n.x, abs(n.y) * 0.52 + 0.28, n.z);
 
         vec3 color = alb * (
-          irradiance * sat(dot(n, L)) * (0.62 + causticRGB * 0.85) +
+          irradiance * sat(dot(n, L)) * (1.32 + causticRGB * 1.10) +
           ambientWater(vWorldPos, bounceN, 1.0, zoneBlend) * 1.12 +
           sideWater(vWorldPos, n, 1.0, zoneBlend) * 0.75
         );
@@ -1842,7 +1868,7 @@ export function createDolphinMaterial(shared: SharedOceanUniforms): THREE.Shader
 
         vec3 E = sunEnergy(vWorldPos.y, z) * mix(0.45, 1.0, terrainShadow(vWorldPos + n * 0.4));
         float ndl = sat(dot(n, L));
-        vec3 color = alb * (E * ndl * (0.62 + ca * 0.85) + ambientWater(vWorldPos, n, skyOpen, z) * 1.25 + sideWater(vWorldPos, n, skyOpen, z) * 0.7);
+        vec3 color = alb * (E * ndl * (1.32 + ca * 1.10) + ambientWater(vWorldPos, n, skyOpen, z) * 1.25 + sideWater(vWorldPos, n, skyOpen, z) * 0.7);
         color += E * pow(max(sat(dot(n, normalize(V + L))), 1e-4), 48.0) * 1.1 * (0.45 + ca * 0.7);
         color += applyDiveTorch(vWorldPos, n, alb, V);
 
@@ -2339,7 +2365,7 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
           float sweepBand = 0.52 + 0.48 * sin(q.x * 0.046 + q.y * 0.030 + uTime * 0.20);
           float pat = smoothstep(0.28, 0.78, bandA * 0.65 + fineBeam * 0.35) * smoothstep(0.20, 0.76, bandB * 0.72 + sweepBand * 0.28);
 
-          acc += exp(-uSigma * t + uKd * (p.y / max(uSunDir.y, 0.25))) * vis * (0.015 + pat * 4.4) * mist;
+          acc += exp(-uSigma * t + uKd * (p.y / max(uSunDir.y, 0.25))) * vis * (0.018 + pat * 5.0) * mist;
 
           if (uTorchOn > 0.01 && t > 0.8 && t < 50.0) {
             vec3 tp = p - torchOrigin;
@@ -2350,14 +2376,14 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
           }
         }
 
-        // Henyey-Greenstein forward scattering phase for balanced azure Tyndall sun shafts
+        // Henyey-Greenstein forward scattering phase for crisp sunlit azure Tyndall shafts
         float cosSun = clamp(dot(rd, uSunDir), -1.0, 1.0);
         const float SHAFT_G = 0.56;
         float hgShaft = (1.0 - SHAFT_G * SHAFT_G) / pow(max(1.0 + SHAFT_G * SHAFT_G - 2.0 * SHAFT_G * cosSun, 0.09), 1.5);
-        vec3 shaftTint = mix(uWaterCol, vec3(0.28, 0.70, 1.0), 0.34);
-        vec3 rays = acc * dt * uSigma * shaftTint * uSunCol * (0.26 + 0.58 * hgShaft) * 0.44 * uSunStrength * (1.0 - uNightMix * 0.52);
+        vec3 shaftTint = mix(uWaterCol, vec3(0.30, 0.74, 1.02), 0.35);
+        vec3 rays = acc * dt * uSigma * shaftTint * uSunCol * (0.30 + 0.70 * hgShaft) * 0.56 * uSunStrength * (1.0 - uNightMix * 0.52);
         rays += vec3(0.18, 0.44, 0.58) * torchAcc * dt * 0.038 * uTorchOn * mix(0.55, 1.0, uNightMix);
-        gl_FragColor = vec4(min(rays, vec3(12.0)), clamp(zEye / 180.0, 0.0, 1.0));
+        gl_FragColor = vec4(min(rays, vec3(15.0)), clamp(zEye / 180.0, 0.0, 1.0));
       }
     `,
   });
@@ -2482,11 +2508,11 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
         return (a - b) / 255.0;
       }
 
-      // Balanced underwater filmic rational tone curve (deep sapphire shadows, silky highlight roll-off)
+      // Balanced underwater filmic rational tone curve (luminous sunlit daylight, deep sapphire shadows)
       vec3 filmicToneMap(vec3 hdr) {
         vec3 x = max(hdr, vec3(0.0));
-        vec3 num = x * (x * 2.04 + 0.08);
-        vec3 den = x * (x * 2.00 + 0.74) + 0.15;
+        vec3 num = x * (x * 2.15 + 0.10);
+        vec3 den = x * (x * 2.08 + 0.66) + 0.13;
         return clamp(num / den, vec3(0.0), vec3(1.0));
       }
 
@@ -2501,14 +2527,14 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
         vec3 shaftCol = texture2D(uRayTex, lensUv).rgb;
         vec3 haloCol = texture2D(uBloomTex, lensUv).rgb;
 
-        vec3 hdr = sceneCol + shaftCol + haloCol * mix(0.045, 0.09, uNightMix);
-        hdr *= uExposure * mix(0.98, 1.18, uNightMix);
+        vec3 hdr = sceneCol + shaftCol + haloCol * mix(0.075, 0.125, uNightMix);
+        hdr *= uExposure * mix(1.02, 1.24, uNightMix);
 
         // Gentle dive-mask peripheral vignette
-        hdr *= 1.0 - dot(centered, centered) * 0.46;
+        hdr *= 1.0 - dot(centered, centered) * 0.45;
 
         vec3 mapped = filmicToneMap(hdr);
-        // Deep-ocean contrast & vibrant pelagic color saturation
+        // Crisp sunlit contrast & vibrant pelagic color saturation
         float lum = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
         float shapedLum = mix(lum, smoothstep(0.0, 1.0, lum), 0.44);
         mapped *= shapedLum / max(lum, 1e-4);
@@ -2582,9 +2608,9 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
     rayMat.uniforms.uNightMix!.value = shared.uNightMix.value;
     rayMat.uniforms.uTorchOn!.value = shared.uTorchOn.value;
 
-    // Balanced deep-ocean exposure (comfortable shallow daylight -> rich sapphire canyon depth)
+    // Balanced underwater daylight exposure (matching crisp pre-rewrite sunlit canyon balance)
     const depthFrac = Math.max(0, Math.min(1, (-camera.position.y - 8) / 28));
-    compMat.uniforms.uExposure!.value = 0.41 + 0.16 * depthFrac;
+    compMat.uniforms.uExposure!.value = 0.47 + 0.19 * depthFrac;
     compMat.uniforms.uNightMix!.value = shared.uNightMix.value;
     const camAspect = Math.max(0.4, camera.aspect || 1.6);
     const portraitCurve =
@@ -2780,7 +2806,7 @@ export function createCamoArtifactMaterial(
 
         vec3 am = (ambientWater(vWorldPos, N, skyOpen, zDist) + sideWater(vWorldPos, N, skyOpen, zDist)) * objAo;
         float topCatch = smoothstep(0.28, 0.76, N.y) * smoothstep(0.14, 0.52, dot(N, L));
-        vec3 dl = E * ndl * (0.76 + ca * topCatch * 1.30);
+        vec3 dl = E * ndl * (2.05 + ca * topCatch * 1.85);
         vec3 color = alb * (dl + am * 1.18);
 
         // Wet sculpted sheen + subtle water-lit grazing rim separation up close (zero neon glow)

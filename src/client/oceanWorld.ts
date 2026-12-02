@@ -65,7 +65,7 @@ import {
   type OceanPalette,
   type SharedOceanUniforms,
 } from './oceanShaders';
-import { buildCanyonSurfaceNets } from './surfaceNets';
+import { buildCanyonSurfaceNetsAsync, yieldPaintFrame } from './surfaceNets';
 
 export type TargetArtifactVisual = {
   seatIndex: number;
@@ -911,10 +911,12 @@ function computeSolarCycle(
   };
 }
 
-export function buildOceanWorld(
+export async function buildOceanWorldAsync(
   renderer: THREE.WebGLRenderer,
-  dive: DailyDiveSpec
-): BuiltOceanWorld {
+  dive: DailyDiveSpec,
+  warmupCamera?: THREE.PerspectiveCamera,
+  onProgress?: (pct: number, label: string) => void
+): Promise<BuiltOceanWorld> {
   const scene = new THREE.Scene();
   const palette = OCEAN_PALETTES[dive.biome];
   scene.background = new THREE.Color(palette.deepFog);
@@ -925,8 +927,14 @@ export function buildOceanWorld(
     ? new THREE.Vector3(grottoLm.x, grottoLm.y + 4, grottoLm.z)
     : new THREE.Vector3(0, -34, 0);
 
-  // 1. Adaptive 3D Surface Nets Gorge + 5 Arches + 7 Spurs + Non-Flat Sculpted Knolls
-  const terrain = buildCanyonSurfaceNets(dive, mobile);
+  // 1. Adaptive 3D Surface Nets Gorge + 5 Arches + 7 Spurs + Non-Flat Sculpted Knolls (chunked async)
+  onProgress?.(16, 'Sculpting 3D coral canyon…');
+  const terrain = await buildCanyonSurfaceNetsAsync(dive, mobile, (frac) => {
+    onProgress?.(16 + Math.round(frac * 28), 'Sculpting 3D coral canyon…');
+  });
+
+  onProgress?.(46, 'Brewing sunlight & ocean optics…');
+  await yieldPaintFrame();
   const detailRT = generateDetailTexture(renderer);
   const causticsGen = createCausticsGenerator(renderer);
   causticsGen.update(0);
@@ -1150,8 +1158,11 @@ export function buildOceanWorld(
     return { x, y, z, nx: 0, ny: 1, nz: 0, sandMask: 0.1 };
   };
 
-  // 4. Sculpted Gorge Boulders, Cliff Crags & Carpeting Sea Pebbles (~2,200 total, boulders solid-collided!)
+  // 4. Sculpted Gorge Boulders, Cliff Crags & Carpeting Sea Pebbles (boulders solid-collided)
+  onProgress?.(54, 'Growing swaying corals & reef shelves…');
+  await yieldPaintFrame();
   const dummy = new THREE.Object3D();
+  const identityMat = new THREE.Matrix4();
   const upVec = new THREE.Vector3(0, 1, 0);
   const normVec = new THREE.Vector3();
   const alignQuat = new THREE.Quaternion();
@@ -1162,7 +1173,7 @@ export function buildOceanWorld(
   // 4a. Eroded Reef Boulders + Cantilevered High Wall Crags
   for (let vIdx = 0; vIdx < 3; vIdx++) {
     const rGeo = ensureAoAttribute(buildErodedRockGeometry(dive.seed + vIdx * 31, 2), 0.9);
-    const count = mobile ? 140 : 220;
+    const count = mobile ? 120 : 190;
     const rInst = new THREE.InstancedMesh(rGeo, rockMat, count);
     rInst.frustumCulled = false;
 
@@ -1248,7 +1259,7 @@ export function buildOceanWorld(
   // 4b. Carpeting Sea Pebbles along sand margins and rock skirts
   for (let pIdx = 0; pIdx < 2; pIdx++) {
     const pGeo = ensureAoAttribute(buildPebbleGeometry(dive.seed + pIdx * 53 + 17), 0.92);
-    const count = mobile ? 260 : 420;
+    const count = mobile ? 210 : 340;
     const pInst = new THREE.InstancedMesh(pGeo, rockMat, count);
     pInst.frustumCulled = false;
 
@@ -1278,7 +1289,8 @@ export function buildOceanWorld(
   }
 
   // 5. Dense Clustered Corals, Gorgonian Sea Fans & Sponges (swaying gently in the ocean surge)
-  const cScale = mobile ? 0.56 : 0.96;
+  await yieldPaintFrame();
+  const cScale = mobile ? 0.42 : 0.72;
   const coralBatches = [
     { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 101, false), 0.96), count: Math.round(1050 * cScale), fan: false },
     { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 202, true), 0.96), count: Math.round(1150 * cScale), fan: true },
@@ -1360,17 +1372,19 @@ export function buildOceanWorld(
     inst.computeBoundingSphere();
   };
 
-  for (const batch of coralBatches) {
+  for (let bIdx = 0; bIdx < coralBatches.length; bIdx++) {
+    const batch = coralBatches[bIdx]!;
     const cInst = new THREE.InstancedMesh(batch.geo, coralMat, batch.count);
     cInst.frustumCulled = false;
     placeReefClustered(batch.count, cInst, batch.fan, 0.85, 2.55);
     scene.add(cInst);
     disposables.push(batch.geo);
+    if ((bIdx & 1) === 1) await yieldPaintFrame();
   }
 
   const spongeBatches = [
-    { geo: ensureAoAttribute(buildTubeSpongeGeometry(dive.seed + 303), 0.94), count: mobile ? 480 : 800, walls: true },
-    { geo: ensureAoAttribute(buildBarrelSpongeGeometry(dive.seed + 404), 0.94), count: mobile ? 380 : 640, walls: false },
+    { geo: ensureAoAttribute(buildTubeSpongeGeometry(dive.seed + 303), 0.94), count: mobile ? 320 : 540, walls: true },
+    { geo: ensureAoAttribute(buildBarrelSpongeGeometry(dive.seed + 404), 0.94), count: mobile ? 240 : 420, walls: false },
   ] as const;
 
   for (const batch of spongeBatches) {
@@ -1381,18 +1395,16 @@ export function buildOceanWorld(
     disposables.push(batch.geo);
   }
 
-  // 6. Lush Dense Oceanic Vegetation (~54,000 fronds in 1 fast InstancedMesh draw call!)
+  // 6. Lush Dense Oceanic Vegetation (1 fast zero-GC InstancedMesh draw call)
+  onProgress?.(68, 'Weaving kelp cathedrals & flowing wall moss…');
+  await yieldPaintFrame();
   const kelpGeo = buildKelpStripGeometry(5);
   const kelpMat = createKelpAndFloraMaterial(palette, sharedUniforms);
   disposables.push(kelpGeo, kelpMat);
 
   const curveList: number[] = [];
   const propsList: number[] = [];
-  const matrices: THREE.Matrix4[] = [];
-  const mTmp = new THREE.Matrix4();
-  const qTmp = new THREE.Quaternion();
-  const sTmp = new THREE.Vector3();
-  const pTmp = new THREE.Vector3();
+  const floraPosLen: number[] = [];
 
   const glintAnchors: Array<{ x: number; y: number; z: number; baseH: number; hueBias: number }> = [];
 
@@ -1408,10 +1420,7 @@ export function buildOceanWorld(
     typeId: number,
     archK: number
   ): void => {
-    pTmp.set(x, y, z);
-    sTmp.set(1, len, 1);
-    mTmp.compose(pTmp, qTmp, sTmp);
-    matrices.push(mTmp.clone());
+    floraPosLen.push(x, y, z, len);
     curveList.push(yaw, tilt, width, baseH);
     propsList.push(typeId, rng(), rng(), archK);
   };
@@ -1460,7 +1469,7 @@ export function buildOceanWorld(
 
     // Golden-angle phyllotaxis frond spiral with broader sunlit canopy leaves near crown
     const totalFronds = Math.floor(
-      colHeight * (mobile ? (useIridescent ? 15 : 13) : useIridescent ? 20 : 17)
+      colHeight * (mobile ? (useIridescent ? 12 : 10) : useIridescent ? 16 : 14)
     );
     const phase0 = rng() * Math.PI * 2;
     for (let i = 0; i < totalFronds; i++) {
@@ -1558,7 +1567,7 @@ export function buildOceanWorld(
     }
   }
 
-  for (let c = 0; c < (mobile ? 64 : 96); c++) {
+  for (let c = 0; c < (mobile ? 52 : 78); c++) {
     const sample =
       c < 16
         ? pickRandomSample(sightlineFloorVerts, rng)
@@ -1576,10 +1585,12 @@ export function buildOceanWorld(
     spawnKelpTower(kx, ky, kz, inCove || rng() < 0.46);
   }
 
+  await yieldPaintFrame();
+
   // Wall & canyon-corner kelp columns climbing steep shelves, outer alcoves & both canyon end walls
-  for (let c = 0; c < (mobile ? 74 : 112); c++) {
+  for (let c = 0; c < (mobile ? 56 : 86); c++) {
     const sample =
-      (c < (mobile ? 22 : 34) && endWallVerts.length > 0
+      (c < (mobile ? 18 : 28) && endWallVerts.length > 0
         ? pickRandomSample(endWallVerts, rng)
         : rng() < 0.68
           ? pickRandomSample(wallCornerVerts, rng)
@@ -1593,7 +1604,7 @@ export function buildOceanWorld(
   }
 
   // 6b. Cliff Wall & End-Wall Kelp Drapes, Sea Fans, Ribbon Seaweeds & Corner Bushy Flora
-  const wallFloraCount = mobile ? 4200 : 7200;
+  const wallFloraCount = mobile ? 2600 : 4800;
   for (let i = 0; i < wallFloraCount; i++) {
     const sample =
       (i % 4 === 0 && endWallVerts.length > 0
@@ -1624,8 +1635,10 @@ export function buildOceanWorld(
     );
   }
 
+  await yieldPaintFrame();
+
   // 6b2. Lush Flowing Wall Moss Blankets & Short Wave-Swaying Cliff Algae Tufts
-  const wallMossPatchCount = mobile ? 1400 : 2600;
+  const wallMossPatchCount = mobile ? 1050 : 1950;
   for (let i = 0; i < wallMossPatchCount; i++) {
     const sample =
       (i % 5 === 0 && endWallVerts.length > 0
@@ -1664,7 +1677,7 @@ export function buildOceanWorld(
   }
 
   // 6c. Hanging Crimson Cliff Kelp from arches & cliff overhangs
-  const hangingCount = mobile ? 1700 : 3000;
+  const hangingCount = mobile ? 1100 : 2100;
   if (overhangVerts.length > 0) {
     for (let i = 0; i < hangingCount; i++) {
       const ov = pickRandomSample(overhangVerts, rng);
@@ -1686,7 +1699,7 @@ export function buildOceanWorld(
 
   // 6d. Dense Glowing Magenta/Violet Reef Carpet Moss, Rose Fans & Sparse-Sand Seagrass Meadows
   const carpetSamples = [...sightlineShelfVerts, ...rockShelfVerts, ...sandEdgeVerts, ...flatSandVerts];
-  const carpetCount = mobile ? 2300 : 4100;
+  const carpetCount = mobile ? 1500 : 2800;
   for (let i = 0; i < carpetCount; i++) {
     const sample =
       (i < 950 && sightlineFloorVerts.length > 0
@@ -1726,7 +1739,8 @@ export function buildOceanWorld(
     }
   }
 
-  const totalFlora = matrices.length;
+  await yieldPaintFrame();
+  const totalFlora = floraPosLen.length >> 2;
   kelpGeo.setAttribute(
     'aCurve',
     new THREE.InstancedBufferAttribute(new Float32Array(curveList), 4)
@@ -1736,8 +1750,17 @@ export function buildOceanWorld(
     new THREE.InstancedBufferAttribute(new Float32Array(propsList), 4)
   );
   const kelpInst = new THREE.InstancedMesh(kelpGeo, kelpMat, totalFlora);
+  const kelpArr = kelpInst.instanceMatrix.array as Float32Array;
   for (let i = 0; i < totalFlora; i++) {
-    kelpInst.setMatrixAt(i, matrices[i]!);
+    const pOff = i << 2;
+    const mOff = i << 4;
+    kelpArr[mOff] = 1;
+    kelpArr[mOff + 5] = floraPosLen[pOff + 3]!;
+    kelpArr[mOff + 10] = 1;
+    kelpArr[mOff + 12] = floraPosLen[pOff]!;
+    kelpArr[mOff + 13] = floraPosLen[pOff + 1]!;
+    kelpArr[mOff + 14] = floraPosLen[pOff + 2]!;
+    kelpArr[mOff + 15] = 1;
   }
   kelpInst.instanceMatrix.needsUpdate = true;
   kelpInst.frustumCulled = false;
@@ -1745,7 +1768,7 @@ export function buildOceanWorld(
 
   // 6e. Seabed Fan Scallop Shells scattered across sand flats & reef beds
   const shellGeo = buildSeabedShellGeometry(dive.seed + 511);
-  const shellCount = mobile ? 480 : 880;
+  const shellCount = mobile ? 360 : 680;
   const shellInst = new THREE.InstancedMesh(shellGeo, shellMat, shellCount);
   shellInst.frustumCulled = false;
   let shellPlaced = 0;
@@ -1778,7 +1801,7 @@ export function buildOceanWorld(
 
   // 6f. Clustered Spiky Sea Urchins across rocky shelves, cliff ledges & reef boulders
   const urchinGeo = buildSeaUrchinGeometry(dive.seed + 617);
-  const urchinCount = mobile ? 540 : 980;
+  const urchinCount = mobile ? 400 : 760;
   const urchinInst = new THREE.InstancedMesh(urchinGeo, urchinMat, urchinCount);
   urchinInst.frustumCulled = false;
   let urchinCluster: SurfaceSample = pickRockSurface();
@@ -1814,7 +1837,7 @@ export function buildOceanWorld(
   disposables.push(urchinGeo);
 
   // 7. Subtle Luminous Kelp Pearls & Polyp Spore Motes
-  const SPORE_COUNT = mobile ? 460 : 900;
+  const SPORE_COUNT = mobile ? 380 : 740;
   const sporeGeo = new THREE.PlaneGeometry(2, 2);
   const sporeOrigin = new Float32Array(SPORE_COUNT * 4);
   const sporeMeta = new Float32Array(SPORE_COUNT * 4);
@@ -1849,13 +1872,15 @@ export function buildOceanWorld(
   const sporeMat = createSporeGlintMaterial(sharedUniforms);
   const sporeInst = new THREE.InstancedMesh(sporeGeo, sporeMat, SPORE_COUNT);
   for (let i = 0; i < SPORE_COUNT; i++) {
-    sporeInst.setMatrixAt(i, new THREE.Matrix4());
+    sporeInst.setMatrixAt(i, identityMat);
   }
   sporeInst.frustumCulled = false;
   scene.add(sporeInst);
   disposables.push(sporeGeo, sporeMat);
 
   // 8. Primary Landmarks + Pass-Through Ocean Wrecks (Breached Submarine, Anchor & Coral Cathedral)
+  onProgress?.(80, 'Summoning wrecks, manta rays & schooling fish…');
+  await yieldPaintFrame();
   for (const lm of dive.landmarks) {
     addLandmark(
       scene,
@@ -2025,6 +2050,7 @@ export function buildOceanWorld(
   }
 
   // Track dynamic creature orbits for solid Manta Ray & Dolphin collision avoidance
+  await yieldPaintFrame();
   const creatureOrbits: DynamicCreatureOrbit[] = [];
 
   // 9. Anatomical Undulating Manta Rays (6 majestic gliders)
@@ -2076,7 +2102,7 @@ export function buildOceanWorld(
   const mantaMat = createMantaMaterial(sharedUniforms);
   const mantaInst = new THREE.InstancedMesh(mantaGeo, mantaMat, MANTA_COUNT);
   for (let i = 0; i < MANTA_COUNT; i++) {
-    mantaInst.setMatrixAt(i, new THREE.Matrix4());
+    mantaInst.setMatrixAt(i, identityMat);
   }
   mantaInst.frustumCulled = false;
   scene.add(mantaInst);
@@ -2127,7 +2153,7 @@ export function buildOceanWorld(
   const dolphinMat = createDolphinMaterial(sharedUniforms);
   const dolphinInst = new THREE.InstancedMesh(dolphinGeo, dolphinMat, DOLPHIN_COUNT);
   for (let i = 0; i < DOLPHIN_COUNT; i++) {
-    dolphinInst.setMatrixAt(i, new THREE.Matrix4());
+    dolphinInst.setMatrixAt(i, identityMat);
   }
   dolphinInst.frustumCulled = false;
   scene.add(dolphinInst);
@@ -2135,8 +2161,8 @@ export function buildOceanWorld(
 
   // 10. Vibrant Schooling Fish with Double-Sided Tail, Dorsal & Pectoral Fins + GPU Diver Scattering
   const fishGeo = buildFishGeometry();
-  const SCHOOL_COUNT = mobile ? 14 : 18;
-  const FISH_PER_SCHOOL = mobile ? 105 : 180;
+  const SCHOOL_COUNT = mobile ? 12 : 16;
+  const FISH_PER_SCHOOL = mobile ? 95 : 160;
   const TOTAL_FISH = SCHOOL_COUNT * FISH_PER_SCHOOL;
   const fishOrbit = new Float32Array(TOTAL_FISH * 4);
   const fishParam = new Float32Array(TOTAL_FISH * 4);
@@ -2169,14 +2195,14 @@ export function buildOceanWorld(
   const fishMat = createFishMaterial(sharedUniforms);
   const fishInst = new THREE.InstancedMesh(fishGeo, fishMat, TOTAL_FISH);
   for (let i = 0; i < TOTAL_FISH; i++) {
-    fishInst.setMatrixAt(i, new THREE.Matrix4());
+    fishInst.setMatrixAt(i, identityMat);
   }
   fishInst.frustumCulled = false;
   scene.add(fishInst);
   disposables.push(fishGeo, fishMat);
 
   // 10b. Bioluminescent Reef Shrimp Swarms around kelp forests, crevices & shadowed ledges
-  const SHRIMP_CLUSTERS = mobile ? 26 : 42;
+  const SHRIMP_CLUSTERS = mobile ? 22 : 34;
   const SHRIMP_PER_CLUSTER = mobile ? 8 : 10;
   const TOTAL_SHRIMP = SHRIMP_CLUSTERS * SHRIMP_PER_CLUSTER;
   const shrimpGeo = buildBiolumeShrimpGeometry();
@@ -2223,14 +2249,14 @@ export function buildOceanWorld(
   const shrimpMat = createShrimpMaterial(sharedUniforms);
   const shrimpInst = new THREE.InstancedMesh(shrimpGeo, shrimpMat, TOTAL_SHRIMP);
   for (let i = 0; i < TOTAL_SHRIMP; i++) {
-    shrimpInst.setMatrixAt(i, new THREE.Matrix4());
+    shrimpInst.setMatrixAt(i, identityMat);
   }
   shrimpInst.frustumCulled = false;
   scene.add(shrimpInst);
   disposables.push(shrimpGeo, shrimpMat);
 
   // 11. Drifting Marine Snow / Suspended Plankton Motes
-  const SNOW_COUNT = mobile ? 900 : 1800;
+  const SNOW_COUNT = mobile ? 750 : 1500;
   const snowQuadGeo = new THREE.PlaneGeometry(2, 2);
   const snowSeeds = new Float32Array(SNOW_COUNT * 4);
   for (let i = 0; i < SNOW_COUNT; i++) {
@@ -2243,13 +2269,13 @@ export function buildOceanWorld(
   const snowMat = createMarineSnowMaterial(sharedUniforms);
   const snowInst = new THREE.InstancedMesh(snowQuadGeo, snowMat, SNOW_COUNT);
   for (let i = 0; i < SNOW_COUNT; i++) {
-    snowInst.setMatrixAt(i, new THREE.Matrix4());
+    snowInst.setMatrixAt(i, identityMat);
   }
   snowInst.frustumCulled = false;
   scene.add(snowInst);
   disposables.push(snowQuadGeo, snowMat);
 
-  // 12. Rising Ambient Seabed Bubble Streams (36 natural floor plumes)
+  // 12. Rising Ambient Seabed Bubble Streams (natural floor plumes)
   const bubbleStreams: Array<{
     x: number;
     y: number;
@@ -2260,15 +2286,15 @@ export function buildOceanWorld(
     spread: number;
   }> = [];
 
-  for (let f = 0; f < (mobile ? 22 : 34); f++) {
-    const fz = 178 - f * 10 + (rng() - 0.5) * 4;
+  for (let f = 0; f < (mobile ? 18 : 28); f++) {
+    const fz = 178 - f * (340 / (mobile ? 18 : 28)) + (rng() - 0.5) * 4;
     const fx = getChannelCenterX(fz, dive) + (rng() - 0.5) * (getChannelHalfWidth(fz, dive) * 1.15);
     const fy = terrain.sampleFloorY(fx, fz);
     bubbleStreams.push({
       x: fx,
       y: fy + 0.15,
       z: fz,
-      count: 54,
+      count: 48,
       speed: 1.5 + rng() * 1.1,
       height: Math.min(30, SURFACE_Y - 1.0 - fy),
       spread: 0.35 + rng() * 0.35,
@@ -2302,11 +2328,25 @@ export function buildOceanWorld(
   const bubbleMat = createBubbleMaterial(sharedUniforms);
   const bubbleInst = new THREE.InstancedMesh(bubbleGeo, bubbleMat, totalBubbles);
   for (let i = 0; i < totalBubbles; i++) {
-    bubbleInst.setMatrixAt(i, new THREE.Matrix4());
+    bubbleInst.setMatrixAt(i, identityMat);
   }
   bubbleInst.frustumCulled = false;
   scene.add(bubbleInst);
   disposables.push(bubbleGeo, bubbleMat);
+
+  // Pre-compile WebGL shader programs behind the bubble curtain so frame 1 renders with zero stutter
+  onProgress?.(90, 'Warming up underwater optics…');
+  await yieldPaintFrame();
+  if (warmupCamera) {
+    try {
+      warmupCamera.position.set(dive.spawn.x, dive.spawn.y, dive.spawn.z);
+      scene.updateMatrixWorld(true);
+      renderer.compile(scene, warmupCamera);
+    } catch {
+      // Safe fallback if renderer context skips precompile
+    }
+    await yieldPaintFrame();
+  }
 
   // 13. Exact Solid-World Triangle Raycaster + Hide Preview Ghost + Zero-Burial Guarantee
   const ARTIFACT_WORLD_SCALE = 1.85;

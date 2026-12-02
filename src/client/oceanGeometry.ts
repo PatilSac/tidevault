@@ -339,7 +339,7 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
     tier: number,
     maxTier: number
   ): void => {
-    const segs = 4;
+    const segs = tier >= 2 ? 3 : 2;
     const spine: Array<[number, number, number]> = [[basePt[0], basePt[1], basePt[2]]];
     let curPt: [number, number, number] = [basePt[0], basePt[1], basePt[2]];
     let dir: [number, number, number] = normalize3([heading[0], heading[1], heading[2]]);
@@ -350,9 +350,9 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
     for (let k = 1; k <= segs; k++) {
       const t = k / segs;
       dir = normalize3([
-        dir[0] + bendX * 0.28 + (rng() - 0.5) * 0.18,
-        dir[1] + 0.16 * (1 - t * 0.4),
-        dir[2] + bendZ * 0.28 + (rng() - 0.5) * (isFan ? 0.04 : 0.18),
+        dir[0] + bendX * 0.30 + (rng() - 0.5) * 0.18,
+        dir[1] + 0.18 * (1 - t * 0.4),
+        dir[2] + bendZ * 0.30 + (rng() - 0.5) * (isFan ? 0.04 : 0.18),
       ]);
       const step = spanLen / segs;
       curPt = [curPt[0] + dir[0] * step, curPt[1] + dir[1] * step, curPt[2] + dir[2] * step];
@@ -369,6 +369,7 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
     }
 
     const tierFrac = 1 - tier / (maxTier + 1);
+    const radialSides = isFan ? 4 : tier >= 1 ? 5 : 4;
     builder.tube(
       spine,
       (idx) => {
@@ -376,13 +377,13 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
         if (tier === 0 && idx === spine.length - 1) return baseRad * 0.48;
         return baseRad * lerp(1.0, 0.64, f);
       },
-      isFan ? 5 : 6,
+      radialSides,
       true,
       (idx) => clamp(0.28 + 0.72 * (tierFrac * 0.7 + (idx / Math.max(1, spine.length - 1)) * 0.3), 0.2, 1.0)
     );
 
     if (tier > 0) {
-      const forkCount = isFan ? (tier === maxTier ? 3 : 2) : rng() < 0.55 ? 3 : 2;
+      const forkCount = tier === maxTier ? 3 : 2;
       const baseAz = rng() * Math.PI * 2;
       for (let f = 0; f < forkCount; f++) {
         const az = baseAz + f * GOLDEN_ANGLE + (rng() - 0.5) * 0.35;
@@ -400,14 +401,14 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
                 dir[2] + Math.sin(az) * spread,
               ]
         );
-        // Attach secondary twigs slightly below the fork node for natural staghorn junctions
         const attachPt = spine[Math.max(1, segs - (f === 2 ? 1 : 0))]!;
         sprout(attachPt, nextHeading, baseRad * 0.72, spanLen * 0.78, tier - 1, maxTier);
       }
     }
   };
 
-  const rootCount = isFan ? 1 : 2 + (rng() < 0.4 ? 1 : 0);
+  const rootCount = isFan ? 1 : 2;
+  const startTier = isFan ? 3 : 2;
   for (let r = 0; r < rootCount; r++) {
     const rootAng = (r / rootCount) * Math.PI * 2 + rng() * 0.6;
     const offsetR = isFan ? 0 : 0.05 + rng() * 0.05;
@@ -418,10 +419,10 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
         1.0,
         isFan ? 0 : Math.sin(rootAng) * 0.35,
       ]),
-      isFan ? 0.062 : 0.088,
-      isFan ? 0.54 : 0.48,
-      3,
-      3
+      isFan ? 0.062 : 0.092,
+      isFan ? 0.54 : 0.58,
+      startTier,
+      startTier
     );
   }
 
@@ -431,8 +432,8 @@ export function buildCoralBranchGeometry(seed: number, isFan = false): THREE.Buf
 export function buildTubeSpongeGeometry(seed: number): THREE.BufferGeometry {
   const rng = createRng(seed ^ 0x3f91);
   const builder = new OrganicMeshBuilder();
-  const chimneyCount = 7 + Math.floor(rng() * 3);
-  const radialSegs = 12;
+  const chimneyCount = 6 + Math.floor(rng() * 2);
+  const radialSegs = 8;
   const GOLDEN = 2.39996323;
 
   // Clustered organ-pipe chimneys with fluted outer ribs and recessed osculum throats
@@ -442,21 +443,19 @@ export function buildTubeSpongeGeometry(seed: number): THREE.BufferGeometry {
     const height = lerp(0.52, 1.24, c === 0 ? 0.85 : rng());
     const radius = lerp(0.082, 0.135, rng());
     const leanMag = lerp(0.08, 0.28, rng());
-    const fluteCount = 6 + (c % 3);
+    const fluteCount = 5 + (c % 3);
 
     const bx = Math.cos(theta) * clusterR;
     const bz = Math.sin(theta) * clusterR;
     const lx = Math.cos(theta) * leanMag;
     const lz = Math.sin(theta) * leanMag;
 
-    // Profile rings: base -> mid-body -> flared crown -> outer lip -> inner rim -> deep osculum pit
+    // Profile rings: base -> mid-body -> flared crown -> recessed inner lip
     const ringSpecs: ReadonlyArray<readonly [number, number, number, number]> = [
       [0.0, 0.78, 0.32, 0.04],
-      [0.32, 0.92, 0.55, 0.08],
-      [0.68, 1.04, 0.80, 0.10],
-      [0.95, 1.12, 0.96, 0.09],
-      [1.0, 0.94, 0.88, 0.03],
-      [0.86, 0.58, 0.22, 0.0],
+      [0.48, 0.98, 0.68, 0.09],
+      [0.98, 1.10, 0.96, 0.08],
+      [0.86, 0.56, 0.22, 0.0],
     ];
 
     const rings: number[][] = [];
@@ -498,7 +497,7 @@ export function buildTubeSpongeGeometry(seed: number): THREE.BufferGeometry {
 export function buildBarrelSpongeGeometry(seed: number): THREE.BufferGeometry {
   const rng = createRng(seed ^ 0x61a3);
   const builder = new OrganicMeshBuilder();
-  const segs = 18;
+  const segs = 12;
   const buttresses = 9 + Math.floor(rng() * 4);
   const phase = rng() * Math.PI * 2;
   const maxHeight = 0.86 + rng() * 0.18;

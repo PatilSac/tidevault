@@ -94,6 +94,8 @@ bubbleCurtain.plunge(
 );
 const prefetchedSplash3dModule =
   initialModeGuess === 'inline' ? import('./splashScene3d') : null;
+let prefetchedWorldBootModule: Promise<typeof import('./worldBoot')> | null =
+  initialModeGuess === 'expanded' ? import('./worldBoot') : null;
 
 // Splash elements
 const inlineSplash = document.getElementById('inline-splash');
@@ -409,8 +411,11 @@ function showCallout(message: string, durationMs = 2600): void {
   }, durationMs);
 }
 
-function setLoadingProgress(_pct: number, stage: string): void {
+function setLoadingProgress(pct: number, stage: string): void {
   if (loadingStage) loadingStage.textContent = stage;
+  if (!insightsReady && insightsReadyBtn && pct > 0 && pct < 100) {
+    insightsReadyBtn.textContent = `⏳ LOADING REEF · ${Math.round(pct)}%`;
+  }
 }
 
 function ensureOfflineOpenGroups(): void {
@@ -598,6 +603,14 @@ async function bootSplash3D(): Promise<void> {
       splashRafId = requestAnimationFrame(stepSplash3DLoop);
     }
     bubbleCurtain.clear(0.92);
+    // Gently prefetch the full 3D world chunk on idle while the welcome reef animates
+    if (!prefetchedWorldBootModule) {
+      window.setTimeout(() => {
+        if (!prefetchedWorldBootModule && !sim) {
+          prefetchedWorldBootModule = import('./worldBoot');
+        }
+      }, 900);
+    }
   } catch (err) {
     console.warn('3D splash preview unavailable, keeping calm deep-water bubbles:', err);
     bubbleCurtain.keepAmbient('behind-insights');
@@ -822,7 +835,7 @@ function renderSplashIdentityAndHooks(params: {
     if (dailyLeader && dailyLeader.username !== player.username && dailyLeader.username.length <= 14) {
       splashStartLabel.textContent = `🤿 BEAT u/${dailyLeader.username}`;
     } else {
-      splashStartLabel.textContent = '🤿 DIVE IN';
+      splashStartLabel.textContent = '🌊 ENTER THE REEF';
     }
   }
 }
@@ -3044,16 +3057,19 @@ function readSwimInput(): SwimInput {
   };
 }
 
-async function buildWorldSim(): Promise<void> {
+async function buildWorldSim(
+  onProgress?: (pct: number, stage: string) => void
+): Promise<void> {
   if (sim) {
     sim.dispose();
   }
-  const { createOceanEngine } = await import('./worldBoot');
-  engine = createOceanEngine({
+  const { createOceanEngineAsync } = await (prefetchedWorldBootModule ?? import('./worldBoot'));
+  engine = await createOceanEngineAsync({
     canvas,
     ...(sharedWebGlRenderer ? { renderer: sharedWebGlRenderer } : {}),
     dive: activeDive,
     audio,
+    ...(onProgress ? { onProgress } : {}),
     callbacks: {
       onHidePlaced: (submission) => {
         void handleHidePlaced(submission);
@@ -3096,29 +3112,44 @@ async function initGame(): Promise<void> {
   audio.ensureInit();
   renderInsightsArtifacts(null);
 
-  const yieldTick = (): Promise<void> =>
-    new Promise((resolve) => window.setTimeout(resolve, 16));
+  const yieldPaint = (): Promise<void> =>
+    new Promise((resolve) => {
+      let done = false;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const fb = window.setTimeout(finish, 48);
+      requestAnimationFrame(() => {
+        window.clearTimeout(fb);
+        window.setTimeout(finish, 0);
+      });
+    });
 
   try {
-    setLoadingProgress(25, 'Checking 4-hour trench & open squads…');
+    setLoadingProgress(8, 'Checking 4-hour trench & open squads…');
+    // Let the bubble curtain paint cleanly before kicking off network + 3D world build
+    await yieldPaint();
     await fetchTrenchInit();
     renderSnooAvatarInto(plungeDiverAvatar, honorsState.snoovatarUrl, playerState.username);
 
     if (loadingBiomePill) {
       loadingBiomePill.textContent = activeDive.title.toUpperCase();
     }
-    setLoadingProgress(55, 'Sculpting 3D coral canyon & kelp…');
-    await yieldTick();
+    setLoadingProgress(15, 'Sculpting 3D coral canyon…');
+    await yieldPaint();
 
-    await buildWorldSim();
+    await buildWorldSim((pct, stage) => setLoadingProgress(pct, stage));
     renderInsightsArtifacts(activeGroup?.myArtifactKind ?? null);
-    setLoadingProgress(88, 'Hiding relics & calibrating sonar…');
-    await yieldTick();
+    setLoadingProgress(95, 'Hiding relics & calibrating sonar…');
+    await yieldPaint();
 
     if (sim) {
       sim.render();
     }
-    setLoadingProgress(100, 'Reef ready — move, swipe or tap to dive!');
+    await yieldPaint();
+    setLoadingProgress(100, 'Reef ready — tap Start Swimming to dive!');
   } catch (err) {
     console.error('Ocean initialization failed:', err);
     setLoadingProgress(100, 'Ready — tap Start Swimming to dive!');

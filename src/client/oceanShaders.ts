@@ -230,31 +230,18 @@ export function generateDetailTexture(renderer: THREE.WebGLRenderer): THREE.WebG
         return val / max(norm, 1e-4);
       }
 
-      // Periodic cellular micro-pitting for limestone pores & coral grain
-      float periodicCellGrain(vec2 uv, float period) {
-        vec2 p = uv * period;
-        vec2 base = floor(p);
-        vec2 f = fract(p);
-        float best = 2.0;
-        for (int dy = -1; dy <= 1; dy++) {
-          for (int dx = -1; dx <= 1; dx++) {
-            vec2 off = vec2(float(dx), float(dy));
-            vec2 cell = base + off;
-            float rx = periodicHash(cell, period);
-            float ry = periodicHash(cell + vec2(7.0, 13.0), period);
-            vec2 diff = off + vec2(rx, ry) - f;
-            best = min(best, dot(diff, diff));
-          }
-        }
-        return sqrt(best);
-      }
-
+      // Natural fractured limestone heightfield (warped multi-scale FBM + organic crack fissures, zero circular spots)
       float detailHeight(vec2 uv) {
-        float broad = periodicFbm(uv, 4.0);
-        float ridged = 1.0 - abs(periodicFbm(uv + vec2(0.37, 0.61), 6.0) * 2.0 - 1.0);
-        float grain = periodicCellGrain(uv, 14.0);
-        float crevices = smoothstep(0.18, 0.72, grain);
-        return clamp(broad * 0.50 + ridged * ridged * 0.28 + crevices * 0.22, 0.0, 1.0);
+        vec2 warp = 0.06 * vec2(
+          periodicFbm(uv + vec2(0.17, 0.43), 3.0) - 0.5,
+          periodicFbm(uv + vec2(0.61, 0.29), 3.0) - 0.5
+        );
+        vec2 p = uv + warp;
+        float broad = periodicFbm(p, 4.0);
+        float ridged = 1.0 - abs(periodicFbm(p + vec2(0.37, 0.61), 6.0) * 2.0 - 1.0);
+        float fissureA = clamp(abs(periodicFbm(p + vec2(0.71, 0.19), 5.0) * 2.0 - 1.0) * 5.5, 0.0, 1.0);
+        float fissureB = clamp(abs(periodicFbm(p.yx + vec2(0.23, 0.83), 9.0) * 2.0 - 1.0) * 6.5, 0.0, 1.0);
+        return clamp(broad * 0.52 + ridged * ridged * 0.26 + fissureA * fissureB * 0.22, 0.0, 1.0);
       }
 
       void main() {
@@ -314,8 +301,9 @@ export function createCausticsGenerator(renderer: THREE.WebGLRenderer): Caustics
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const timeUniform = { value: 0 };
 
-  // Dual-layer animated tileable Voronoi-edge caustic generator
-  // Produces realistic bright refracted water-lens filaments across two counter-drifting scales
+  // Physical Wave-Hessian Optical Caustic Generator
+  // Computes refracted sunlight flux density via the 2x2 Jacobian determinant of a seamless
+  // 6-wave periodic ocean surface heightfield (silky flowing light ribbons — zero Voronoi spots!)
   const mat = new THREE.ShaderMaterial({
     uniforms: { uTime: timeUniform },
     vertexShader: /* glsl */ `
@@ -329,62 +317,68 @@ export function createCausticsGenerator(renderer: THREE.WebGLRenderer): Caustics
       uniform float uTime;
       varying vec2 vUv;
 
-      vec2 tileJitter(vec2 cell, float period) {
-        vec2 c = mod(cell, period);
-        vec2 a = fract(c * vec2(0.3183099, 0.3678794) + vec2(0.21, 0.37));
-        a += dot(a, a.yx + 23.41);
-        return fract(vec2(a.x * a.y * 17.3, (a.x + a.y) * a.y * 11.9));
-      }
-
-      // Returns sharp glowing ridge intensity along Voronoi cell boundaries
-      float voronoiCausticLayer(vec2 uv, float period, float phaseT) {
-        vec2 p = uv * period;
-        vec2 base = floor(p);
-        vec2 f = fract(p);
-
-        float d1 = 8.0;
-        float d2 = 8.0;
-        for (int dy = -1; dy <= 1; dy++) {
-          for (int dx = -1; dx <= 1; dx++) {
-            vec2 off = vec2(float(dx), float(dy));
-            vec2 seed = tileJitter(base + off, period);
-            vec2 orbit = 0.5 + 0.36 * sin(phaseT + 6.28318 * seed + vec2(0.0, 1.5708));
-            vec2 delta = off + orbit - f;
-            float distSq = dot(delta, delta);
-            if (distSq < d1) {
-              d2 = d1;
-              d1 = distSq;
-            } else if (distSq < d2) {
-              d2 = distSq;
-            }
-          }
-        }
-        float edgeDist = sqrt(d2) - sqrt(d1);
-        return exp(-edgeDist * 4.8) * 0.92 + pow(clamp(1.0 - sqrt(d1) * 1.05, 0.0, 1.0), 3.2) * 0.16;
-      }
-
       void main() {
+        const float TWO_PI = 6.2831853;
         float t = uTime;
-        vec2 driftA = vUv + vec2(t * 0.022, -t * 0.015);
-        vec2 driftB = vUv + vec2(-t * 0.017, t * 0.026);
 
-        float primary = voronoiCausticLayer(driftA, 5.0, t * 1.15);
-        float secondary = voronoiCausticLayer(driftB, 8.0, -t * 0.92 + 2.1);
-        float web = clamp(primary * 0.76 + secondary * 0.64 + primary * secondary * 0.85, 0.0, 1.0);
+        // 6 integer-harmonic non-orthogonal traveling swells (100% seamless periodic tiling)
+        vec4 w0 = vec4( 2.0,  1.0, 0.095,  0.85);
+        vec4 w1 = vec4(-1.0,  3.0, 0.072, -1.12);
+        vec4 w2 = vec4( 3.0, -2.0, 0.056,  1.45);
+        vec4 w3 = vec4(-3.0, -1.0, 0.048, -1.32);
+        vec4 w4 = vec4( 1.0,  4.0, 0.036,  1.78);
+        vec4 w5 = vec4(-4.0,  2.0, 0.030, -1.96);
 
-        // Full-range [0..1] rolling surface wave-light patch field for bold shifting cloud/wave shadows & sun shafts
-        float wA = sin(6.28318 * (vUv.x * 2.0 + vUv.y * 1.0 + t * 0.07)) * cos(6.28318 * (vUv.y * 2.0 - vUv.x * 1.0 - t * 0.05));
-        float wB = sin(6.28318 * (vUv.x * 3.0 - vUv.y * 2.0 - t * 0.09)) * 0.55 + cos(6.28318 * (vUv.x * 1.0 + vUv.y * 3.0 + t * 0.06)) * 0.45;
-        float lightPatch = clamp(0.52 + 0.36 * wA + 0.24 * wB + 0.22 * web, 0.0, 1.0);
-
-        // Smooth organic normal drift stored in BA channels
-        vec2 waveGrad = vec2(
-          cos(6.28318 * (vUv.x * 2.0 + vUv.y + t * 0.14)) * 0.5 +
-            sin(6.28318 * (vUv.x * 3.0 - vUv.y * 2.0 - t * 0.19)) * 0.35,
-          sin(6.28318 * (vUv.y * 2.0 - vUv.x + t * 0.16)) * 0.5 +
-            cos(6.28318 * (vUv.x * 2.0 + vUv.y * 3.0 - t * 0.12)) * 0.35
+        // Domain-warp UV slightly with low-frequency surface swell for fluid organic curvature
+        vec2 warp = 0.028 * vec2(
+          sin(TWO_PI * (vUv.x + vUv.y * 2.0) + t * 0.55),
+          cos(TWO_PI * (vUv.x * 2.0 - vUv.y) - t * 0.48)
         );
-        gl_FragColor = vec4(web, lightPatch, clamp(waveGrad.x * 0.35 + 0.5, 0.0, 1.0), clamp(waveGrad.y * 0.35 + 0.5, 0.0, 1.0));
+        vec2 p = vUv + warp;
+
+        // Accumulate analytic 2nd derivatives (Hessian of wave surface) & 1st derivatives (slope)
+        float hxx = 0.0;
+        float hyy = 0.0;
+        float hxy = 0.0;
+        vec2 slope = vec2(0.0);
+
+        vec4 waves[6];
+        waves[0] = w0;
+        waves[1] = w1;
+        waves[2] = w2;
+        waves[3] = w3;
+        waves[4] = w4;
+        waves[5] = w5;
+
+        for (int i = 0; i < 6; i++) {
+          vec2 k = waves[i].xy;
+          float amp = waves[i].z;
+          float spd = waves[i].w;
+          float ph = TWO_PI * dot(k, p) + t * spd + float(i) * 1.37;
+          float c = cos(ph);
+          float s = sin(ph);
+          // Second derivative of amp * cos(2*pi*(k.p)) scales with -amp * (k_i * k_j)
+          float cur = -amp * c;
+          hxx += cur * k.x * k.x;
+          hyy += cur * k.y * k.y;
+          hxy += cur * k.x * k.y;
+          slope += -amp * s * k;
+        }
+
+        // Optical ray-focusing density: I = 1 / |det(I + alpha * Hessian)|
+        const float FOCUS = 0.62;
+        float detJ = (1.0 + FOCUS * hxx) * (1.0 + FOCUS * hyy) - (FOCUS * hxy) * (FOCUS * hxy);
+        float flux = clamp((1.0 / max(abs(detJ), 0.28) - 0.85) * 0.52, 0.0, 1.0);
+        // Smooth, delicate silky light ribbons (no hard circular polka-dot spots)
+        float web = smoothstep(0.06, 0.92, flux);
+        web = pow(web, 1.35);
+
+        // Rolling broad surface wave-shadow field in .g for smooth shifting sun/shadow bands
+        float bandA = sin(TWO_PI * (vUv.x + vUv.y) + t * 0.36) * cos(TWO_PI * (vUv.x - vUv.y * 2.0) - t * 0.28);
+        float bandB = sin(TWO_PI * (vUv.x * 2.0 - vUv.y) - t * 0.42) * 0.55 + cos(TWO_PI * (vUv.y * 2.0) + t * 0.31) * 0.45;
+        float lightPatch = clamp(0.52 + 0.34 * bandA + 0.24 * bandB, 0.0, 1.0);
+
+        gl_FragColor = vec4(web, lightPatch, clamp(slope.x * 0.45 + 0.5, 0.0, 1.0), clamp(slope.y * 0.45 + 0.5, 0.0, 1.0));
       }
     `,
   });
@@ -563,14 +557,16 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     return sampleTerrainData(xz).r * 62.0 - 56.0;
   }
 
-  // Drifting surface wave/cloud shadow areas moving over canyon terrain & flora
+  // Drifting surface wave/cloud shadow areas (strongest near sunlit upper water, softens deep down, off at night)
   float cloudShadow(vec3 wp) {
+    float dayMask = 1.0 - smoothstep(0.16, 0.72, uNightMix);
+    float depthSoften = 1.0 - smoothstep(14.0, 34.0, max(-wp.y, 0.0)) * 0.58;
     vec2 p = wp.xz - uSunDir.xz * (wp.y / max(uSunDir.y, 0.25));
-    float c1 = texture2D(uCausticsTex, p / 68.0 + vec2(uTime * 0.014, uTime * 0.008)).g;
-    float c2 = texture2D(uCausticsTex, p / 34.0 - vec2(uTime * 0.019, -uTime * 0.011)).g;
-    float sweep = 0.5 + 0.5 * sin(p.x * 0.036 + p.y * 0.024 + uTime * 0.18);
+    float c1 = texture2D(uCausticsTex, p / 72.0 + vec2(uTime * 0.013, uTime * 0.007)).g;
+    float c2 = texture2D(uCausticsTex, p / 38.0 - vec2(uTime * 0.017, -uTime * 0.010)).g;
+    float sweep = 0.5 + 0.5 * sin(p.x * 0.032 + p.y * 0.022 + uTime * 0.16);
     float mask = smoothstep(0.28, 0.74, c1 * 0.52 + c2 * 0.30 + sweep * 0.18);
-    return mix(1.0, mix(0.18, 1.02, mask), 1.0 - uNightMix * 0.82);
+    return mix(1.0, mix(0.28, 1.04, mask), dayMask * depthSoften);
   }
 
   float terrainShadow(vec3 wp) {
@@ -600,30 +596,37 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     return mix(uSigma, deepSig, clamp(zoneBlend * 0.50, 0.0, 1.0));
   }
 
-  // Beer-Lambert sunlight attenuation through water column
+  // Beer-Lambert sunlight attenuation through water column (+5% crisp daylight clarity)
   vec3 sunEnergy(float y, float zoneBlend) {
     float depth = max(-y, 0.0);
     float pathLen = depth / max(uSunDir.y, 0.28);
-    float columnBoost = mix(0.50, 0.92, smoothstep(0.0, 28.0, depth));
-    return uSunCol * exp(-kdAt(zoneBlend) * pathLen) * columnBoost;
+    float columnBoost = mix(0.53, 0.97, smoothstep(0.0, 28.0, depth));
+    return uSunCol * 1.05 * exp(-kdAt(zoneBlend) * pathLen) * columnBoost;
   }
 
-  // Chromatically dispersed Voronoi caustic projection along sun ray
+  // Shallow-water refracted wave-Hessian caustics:
+  // Silky shimmering ribbons near the surface, smoothly dissipating before deep bottom, zero at night!
   vec3 sampleCausticsRGB(vec3 wp, float dist) {
-    vec2 proj = wp.xz - uSunDir.xz * (wp.y / max(uSunDir.y, 0.28));
-    vec2 uvMain = proj / 4.8;
-    vec2 uvCross = vec2(proj.x * 0.72 - proj.y * 0.69, proj.x * 0.69 + proj.y * 0.72) / 8.4;
-    vec2 disp = vec2(0.0065, -0.0038);
+    float dayMask = 1.0 - smoothstep(0.10, 0.62, uNightMix);
+    float depth = max(-wp.y, 0.0);
+    float shallowFade = 1.0 - smoothstep(6.0, 23.0, depth);
+    float distFade = 1.0 - smoothstep(26.0, 72.0, dist);
+    float causticWeight = dayMask * shallowFade * distFade;
+    if (causticWeight <= 0.002) return vec3(0.0);
 
-    vec3 rgbWeb = vec3(
-      texture2D(uCausticsTex, uvMain + disp).r,
-      texture2D(uCausticsTex, uvMain).r,
-      texture2D(uCausticsTex, uvMain - disp).r
+    vec2 proj = wp.xz - uSunDir.xz * (wp.y / max(uSunDir.y, 0.28));
+    vec2 uvA = proj / 8.5;
+    vec2 uvB = vec2(proj.x * 0.74 - proj.y * 0.67, proj.x * 0.67 + proj.y * 0.74) / 14.2;
+    vec2 disp = vec2(0.0055, -0.0032);
+
+    vec3 rgbMain = vec3(
+      texture2D(uCausticsTex, uvA + disp).r,
+      texture2D(uCausticsTex, uvA).r,
+      texture2D(uCausticsTex, uvA - disp).r
     );
-    float crossMod = texture2D(uCausticsTex, uvCross).r;
-    vec3 focused = min(pow(max(rgbWeb, vec3(1e-4)), vec3(1.55)) * 2.55 * (0.54 + crossMod * 1.05), vec3(3.2));
-    focused *= mix(1.0, 0.32, uNightMix);
-    return mix(focused, vec3(0.26 * (1.0 - uNightMix * 0.55)), smoothstep(36.0, 102.0, dist));
+    float softSwell = texture2D(uCausticsTex, uvB).r;
+    vec3 ribbons = min((rgbMain * 0.76 + vec3(softSwell * 0.34)) * 1.65, vec3(2.2));
+    return ribbons * causticWeight;
   }
 
   // Analytical exponential water-column in-scattering with Henyey-Greenstein sun forward glow
@@ -1049,14 +1052,17 @@ export function createWorldMaterial(
         float creviceAo = smoothstep(0.16, 0.66, reliefVal);
 
         vec3 indirect = (ambientWater(vWorldPos, N, skyOpen, zoneBlend) + sideWater(vWorldPos, N, skyOpen, zoneBlend)) * vertAo * mix(0.45, 1.0, creviceAo);
-        vec3 direct = irradiance * ndl * (0.14 + mix(vec3(0.28), causticRGB, smoothstep(0.08, 0.44, dot(n0, L))) * 2.45);
+        // Restrict sunlit caustic shimmer to upward-facing shallow stones & ledges (no smeared vertical wall spots)
+        float topCausticMask = smoothstep(0.30, 0.78, n0.y) * smoothstep(0.16, 0.55, dot(n0, L));
+        vec3 causticHit = causticRGB * topCausticMask;
+        vec3 direct = irradiance * ndl * (0.76 + causticHit * 1.45);
         float fluExcite = dot(direct + indirect, vec3(0.15, 0.46, 0.42)) + uNightMix * 0.12 * (0.55 + 0.45 * sin(uTime * 1.15 + vSeed * 21.0));
         vec3 color = alb * (direct + indirect) + alb * bioFlu * fluExcite;
 
         // Wet underwater specular highlight & grazing sky-water Fresnel sheen
         vec3 halfVec = normalize(V + L);
         float shininess = mix(12.0, 64.0, specStrength);
-        color += irradiance * (0.24 + causticRGB * 0.85) * pow(max(sat(dot(N, halfVec)), 1e-4), shininess) * specStrength * ndl * 1.35;
+        color += irradiance * (0.26 + causticHit * 0.70) * pow(max(sat(dot(N, halfVec)), 1e-4), shininess) * specStrength * ndl * 1.25;
         float fresnel = pow(max(1.0 - sat(dot(N, V)), 1e-4), 3.0);
         color += ambientWater(vWorldPos, reflect(-V, N), skyOpen, zoneBlend) * vertAo * (0.10 + specStrength * 0.8) * 0.52 * fresnel;
         color += applyDiveTorch(vWorldPos, N, alb, V);
@@ -1412,7 +1418,7 @@ export function createKelpAndFloraMaterial(
           sideWater(vWorldPos, n, skyOpen, zoneBlend) * 0.55
         ) * mix(0.52, 1.0, vUv.y);
 
-        vec3 color = irradiance * (0.08 + causticRGB * 1.45) * (alb * max(ndl, 0.0) + subTint * backScatter) + alb * ambFill;
+        vec3 color = irradiance * (0.54 + causticRGB * 0.95) * (alb * max(ndl, 0.0) + subTint * backScatter) + alb * ambFill;
         vec3 H = normalize(V + L);
         color += irradiance * pow(max(sat(dot(n, H)), 1e-4), 34.0) * (0.40 + opal * vBotanical.z * 1.8);
         color += ambFill * opal * vBotanical.z * pow(max(1.0 - ndv, 1e-4), 2.8) * 1.35;
@@ -1736,12 +1742,12 @@ export function createMantaMaterial(shared: SharedOceanUniforms): THREE.ShaderMa
         vec3 bounceN = vec3(n.x, abs(n.y) * 0.52 + 0.28, n.z);
 
         vec3 color = alb * (
-          irradiance * sat(dot(n, L)) * (0.28 + causticRGB) +
+          irradiance * sat(dot(n, L)) * (0.62 + causticRGB * 0.85) +
           ambientWater(vWorldPos, bounceN, 1.0, zoneBlend) * 1.12 +
           sideWater(vWorldPos, n, 1.0, zoneBlend) * 0.75
         );
         color += sheenCol * pow(1.0 - ndv, 2.4) * (0.14 + 0.20 * skinTex.b) * (1.0 - dorsalMask * 0.25);
-        color += irradiance * pow(max(sat(dot(n, normalize(V + L))), 1e-4), 32.0) * 0.48 * (0.3 + causticRGB);
+        color += irradiance * pow(max(sat(dot(n, normalize(V + L))), 1e-4), 32.0) * 0.48 * (0.45 + causticRGB * 0.75);
         color += applyDiveTorch(vWorldPos, n, alb, V);
 
         gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, zoneBlend), 1.0);
@@ -1836,8 +1842,8 @@ export function createDolphinMaterial(shared: SharedOceanUniforms): THREE.Shader
 
         vec3 E = sunEnergy(vWorldPos.y, z) * mix(0.45, 1.0, terrainShadow(vWorldPos + n * 0.4));
         float ndl = sat(dot(n, L));
-        vec3 color = alb * (E * ndl * (0.28 + ca * 1.4) + ambientWater(vWorldPos, n, skyOpen, z) * 1.25 + sideWater(vWorldPos, n, skyOpen, z) * 0.7);
-        color += E * pow(max(sat(dot(n, normalize(V + L))), 1e-4), 48.0) * 1.2 * (0.3 + ca);
+        vec3 color = alb * (E * ndl * (0.62 + ca * 0.85) + ambientWater(vWorldPos, n, skyOpen, z) * 1.25 + sideWater(vWorldPos, n, skyOpen, z) * 0.7);
+        color += E * pow(max(sat(dot(n, normalize(V + L))), 1e-4), 48.0) * 1.1 * (0.45 + ca * 0.7);
         color += applyDiveTorch(vWorldPos, n, alb, V);
 
         gl_FragColor = vec4(applyOceanFogAndSonar(color, vWorldPos, z), 1.0);
@@ -2495,8 +2501,8 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
         vec3 shaftCol = texture2D(uRayTex, lensUv).rgb;
         vec3 haloCol = texture2D(uBloomTex, lensUv).rgb;
 
-        vec3 hdr = sceneCol + shaftCol + haloCol * mix(0.06, 0.11, uNightMix);
-        hdr *= uExposure * mix(0.96, 1.18, uNightMix);
+        vec3 hdr = sceneCol + shaftCol + haloCol * mix(0.045, 0.09, uNightMix);
+        hdr *= uExposure * mix(0.98, 1.18, uNightMix);
 
         // Gentle dive-mask peripheral vignette
         hdr *= 1.0 - dot(centered, centered) * 0.46;
@@ -2773,7 +2779,8 @@ export function createCamoArtifactMaterial(
         float objAo = 0.68 + 0.32 * clamp(on.y * 0.5 + 0.5, 0.0, 1.0);
 
         vec3 am = (ambientWater(vWorldPos, N, skyOpen, zDist) + sideWater(vWorldPos, N, skyOpen, zDist)) * objAo;
-        vec3 dl = E * ndl * (0.16 + mix(vec3(0.36), ca, smoothstep(0.1, 0.45, dot(N, L))) * 2.15);
+        float topCatch = smoothstep(0.28, 0.76, N.y) * smoothstep(0.14, 0.52, dot(N, L));
+        vec3 dl = E * ndl * (0.76 + ca * topCatch * 1.30);
         vec3 color = alb * (dl + am * 1.18);
 
         // Wet sculpted sheen + subtle water-lit grazing rim separation up close (zero neon glow)

@@ -62,6 +62,27 @@ export type BottleMessage = {
   createdAtMs: number;
 };
 
+export type TargetHiderInfo = {
+  seatIndex: number;
+  kind: ArtifactKind;
+  hiderUsername: string | null;
+  source: 'squadmate' | 'trench_pool' | 'bot';
+};
+
+export type CounterHuntOpportunity = {
+  groupId: string;
+  groupName: string;
+  trenchId: string;
+  newHiders: Array<{
+    seatIndex: number;
+    username: string;
+    kind: ArtifactKind;
+    depthMeters: number;
+    zoneHint: string;
+  }>;
+  createdAtMs: number;
+};
+
 export type ActiveGroupSession = {
   trenchId: string;
   groupId: string;
@@ -73,12 +94,15 @@ export type ActiveGroupSession = {
   openSeatsCount: number; // how many of the 4 slots do not yet have a real Redditor
   myPlacement: ArtifactPlacement | null;
   targetPlacements: ArtifactPlacement[]; // 3 opposing placements (same format whether human or bot!)
+  targetHiders?: TargetHiderInfo[]; // clear attribution: squadmate, real trench diver, or reef bot
   foundSeatIndices: number[]; // opposing seats already found by me
   tippedSeatIndices: number[]; // opposing seats thanked/rated as Sneakiest Spot
   bottles: BottleMessage[];
   ghostTrails?: GhostTrailRecord[];
   isBountyChallenge?: boolean;
   bountyTargetUsername?: string | null;
+  isCounterHunt?: boolean; // diving back into a completed squad to hunt newly hidden squadmate relic(s)
+  counterHuntSeats?: number[]; // specific new squadmate seat indices to hunt in this Counter-Hunt
   seekStartedAtMs: number | null;
   sonarPingsUsed: number;
   hideDefenseScore: number;
@@ -153,6 +177,8 @@ export type HuntInviteSummary = {
   rankShifted: boolean;
   rankShiftLabel: string | null;
   isMine: boolean;
+  hostHasHidden?: boolean;
+  hostArtifactKind?: ArtifactKind | null;
 };
 
 export type TrenchInitResponse = {
@@ -167,6 +193,7 @@ export type TrenchInitResponse = {
   bounties?: TrenchBountySpot[];
   closestRivals?: RankedRivalPeer[];
   huntInvites?: HuntInviteSummary[];
+  counterHunts?: CounterHuntOpportunity[];
   trenchLeaderboard: LeaderboardEntry[];
   cumulativeLeaderboard: LeaderboardEntry[];
   weeklyLeaderboard?: LeaderboardEntry[];
@@ -191,6 +218,7 @@ export type JoinGroupResponse = {
   openGroups: OpenGroupSummary[];
   bounties?: TrenchBountySpot[];
   huntInvites?: HuntInviteSummary[];
+  counterHunts?: CounterHuntOpportunity[];
 };
 
 export type CreateHuntInviteRequest = {
@@ -202,12 +230,14 @@ export type CreateHuntInviteRequest = {
 export type CreateHuntInviteResponse = {
   type: 'create-hunt-invite';
   ok: boolean;
+  requiresHideFirst?: boolean;
   message: string;
   commentPosted?: boolean;
   invite: HuntInviteSummary | null;
   activeGroup: ActiveGroupSession | null;
   openGroups: OpenGroupSummary[];
   huntInvites: HuntInviteSummary[];
+  counterHunts?: CounterHuntOpportunity[];
   closestRivals: RankedRivalPeer[];
 };
 
@@ -225,6 +255,21 @@ export type AcceptHuntInviteResponse = {
   openGroups: OpenGroupSummary[];
   bounties?: TrenchBountySpot[];
   huntInvites: HuntInviteSummary[];
+  counterHunts?: CounterHuntOpportunity[];
+};
+
+export type StartCounterHuntRequest = {
+  trenchId: string;
+  groupId: string;
+};
+
+export type StartCounterHuntResponse = {
+  type: 'start-counter-hunt';
+  ok: boolean;
+  message: string;
+  activeGroup: ActiveGroupSession | null;
+  openGroups: OpenGroupSummary[];
+  counterHunts: CounterHuntOpportunity[];
 };
 
 export type SubmitHideRequest = {
@@ -271,6 +316,9 @@ export type ReportFoundResponse = {
   ok: boolean;
   activeGroup: ActiveGroupSession;
   completedMatch: boolean;
+  isCounterHunt?: boolean;
+  counterHuntBonusPts?: number;
+  caughtRivalUsernames?: string[];
   isNewTrenchBest: boolean;
   isNewTrenchCrown: boolean;
   crackedBounty?: boolean;
@@ -286,6 +334,7 @@ export type ReportFoundResponse = {
   bounties?: TrenchBountySpot[];
   closestRivals?: RankedRivalPeer[];
   huntInvites?: HuntInviteSummary[];
+  counterHunts?: CounterHuntOpportunity[];
 };
 
 export type ThreadCommentsResponse = {

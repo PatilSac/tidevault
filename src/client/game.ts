@@ -39,6 +39,7 @@ import type {
   AcceptHuntInviteResponse,
   ActiveGroupSession,
   BottleMessage,
+  CounterHuntOpportunity,
   CreateHuntInviteResponse,
   DiverTrenchStats,
   DropBottleResponse,
@@ -52,6 +53,7 @@ import type {
   RateHideResponse,
   ReportFoundResponse,
   ShareCommentResponse,
+  StartCounterHuntResponse,
   SubmitHideResponse,
   SyncSeekResponse,
   ThreadCommentsResponse,
@@ -192,6 +194,8 @@ const lobbyBountyList = document.getElementById('lobby-bounty-list');
 const rawLobbySearch = document.getElementById('lobby-search-input');
 const lobbySearchInput = rawLobbySearch instanceof HTMLInputElement ? rawLobbySearch : null;
 const lobbySquadList = document.getElementById('lobby-squad-list');
+const lobbyCounterHuntWrap = document.getElementById('lobby-counterhunt-wrap');
+const lobbyCounterHuntList = document.getElementById('lobby-counterhunt-list');
 const lobbyRivalsChips = document.getElementById('lobby-rivals-chips');
 const rawHuntInviteNote = document.getElementById('hunt-invite-note-input');
 const huntInviteNoteInput = rawHuntInviteNote instanceof HTMLInputElement ? rawHuntInviteNote : null;
@@ -257,6 +261,9 @@ const debriefViewSummary = document.getElementById('debrief-view-summary');
 const debriefViewRanks = document.getElementById('debrief-view-ranks');
 const debriefPaneSummary = document.getElementById('debrief-pane-summary');
 const debriefPaneRanks = document.getElementById('debrief-pane-ranks');
+const debriefCounterHuntBanner = document.getElementById('debrief-counterhunt-banner');
+const debriefCounterHuntText = document.getElementById('debrief-counterhunt-text');
+const debriefCounterHuntBtn = document.getElementById('debrief-counterhunt-btn');
 const debriefRivalsChips = document.getElementById('debrief-rivals-chips');
 const debriefTabTrench = document.getElementById('debrief-tab-trench');
 const debriefTabCumul = document.getElementById('debrief-tab-cumul');
@@ -411,6 +418,8 @@ let openGroups: OpenGroupSummary[] = [];
 let trenchBounties: TrenchBountySpot[] = [];
 let closestRivals: RankedRivalPeer[] = [];
 let huntInvites: HuntInviteSummary[] = [];
+let counterHunts: CounterHuntOpportunity[] = [];
+let pendingChallengeAfterHide: { groupId: string; note: string } | null = null;
 let lobbyViewTab: 'squads' | 'invites' | 'ranks' = 'squads';
 let debriefViewTab: 'summary' | 'ranks' = 'summary';
 let lastLobbyRefreshMs = 0;
@@ -777,33 +786,63 @@ function getActionableOpenInvites(): HuntInviteSummary[] {
   );
 }
 
+function getActionableCounterHunts(): CounterHuntOpportunity[] {
+  return counterHunts.filter(
+    (ch) =>
+      ch.newHiders.length > 0 &&
+      !(activeGroup?.isCounterHunt && activeGroup.groupId === ch.groupId)
+  );
+}
+
+function getTargetHiderForSeat(
+  group: ActiveGroupSession | null,
+  seatIndex: number
+): { label: string; isHuman: boolean; source: 'squadmate' | 'trench_pool' | 'bot' } {
+  const h = group?.targetHiders?.find((x) => x.seatIndex === seatIndex);
+  if (h && h.hiderUsername) {
+    return {
+      label: h.source === 'squadmate' ? `squadmate u/${h.hiderUsername}` : `u/${h.hiderUsername}`,
+      isHuman: true,
+      source: h.source,
+    };
+  }
+  return { label: 'Reef Bot', isHuman: false, source: 'bot' };
+}
+
 function syncIncomingInviteBadge(): void {
+  const chCount = getActionableCounterHunts().length;
   const directCount = getActionableDirectInvites().length;
   const anyOpenCount = getActionableOpenInvites().length;
+  const urgentCount = chCount + directCount;
   if (lobbyBtn) {
-    lobbyBtn.classList.toggle('has-invite', directCount > 0);
+    lobbyBtn.classList.toggle('has-invite', urgentCount > 0);
     const icoEl = lobbyBtn.querySelector('.hud-tile-ico');
     const lblEl = lobbyBtn.querySelector('.hud-tile-lbl');
     if (icoEl && lblEl) {
-      if (directCount > 0) {
+      if (chCount > 0) {
+        icoEl.textContent = '⚔️';
+        lblEl.textContent = chCount > 1 ? `HUNT (${chCount})` : 'HUNT!';
+      } else if (directCount > 0) {
         icoEl.textContent = '🤝';
-        lblEl.textContent = directCount > 1 ? `INVITES (${directCount})` : 'INVITE!';
+        lblEl.textContent = directCount > 1 ? `CHAL (${directCount})` : 'CHALLENGE!';
       } else {
         icoEl.textContent = '🏆';
         lblEl.textContent = 'RANKS';
       }
     }
     lobbyBtn.title =
-      directCount > 0
-        ? `${directCount} live hunt invite${directCount === 1 ? '' : 's'} waiting for you!`
-        : anyOpenCount > 0
-          ? `Squads, ${anyOpenCount} Open Hunt Invite${anyOpenCount === 1 ? '' : 's'} & Leaderboards`
-          : 'Squads, Invites & Leaderboards';
+      chCount > 0
+        ? `${chCount} Counter-Hunt${chCount === 1 ? '' : 's'} ready — friends hid back!`
+        : directCount > 0
+          ? `${directCount} live Rival Challenge${directCount === 1 ? '' : 's'} waiting for you!`
+          : anyOpenCount > 0
+            ? `Squads, ${anyOpenCount} Live Challenge${anyOpenCount === 1 ? '' : 's'} & Leaderboards`
+            : 'Squads, Challenges & Leaderboards';
   }
   if (lobbyViewInvites) {
-    const badgeCount = directCount > 0 ? directCount : anyOpenCount;
+    const badgeCount = chCount + (directCount > 0 ? directCount : anyOpenCount);
     lobbyViewInvites.textContent =
-      badgeCount > 0 ? `🤝 INVITES (${badgeCount})` : '🤝 INVITES';
+      badgeCount > 0 ? `🤝 CHALLENGES (${badgeCount})` : '🤝 CHALLENGES';
   }
 }
 
@@ -818,6 +857,7 @@ function applyInitResponse(raw: TrenchInitResponse): void {
   trenchBounties = raw.bounties ?? [];
   closestRivals = raw.closestRivals ?? [];
   huntInvites = raw.huntInvites ?? [];
+  counterHunts = raw.counterHunts ?? [];
   trenchLeaderboard = raw.trenchLeaderboard;
   cumulativeLeaderboard = raw.cumulativeLeaderboard;
   weeklyLeaderboard = raw.weeklyLeaderboard ?? [];
@@ -907,11 +947,66 @@ function renderLobbyInvitesSection(): void {
 
   const meLower = playerState.username.toLowerCase();
 
+  // 1. Living Squad Counter-Hunts (when later friends hid real relics in a squad you already finished!)
+  const activeCounterHunts = getActionableCounterHunts();
+  if (lobbyCounterHuntWrap && lobbyCounterHuntList) {
+    if (activeCounterHunts.length > 0) {
+      lobbyCounterHuntList.innerHTML = '';
+      for (const ch of activeCounterHunts) {
+        const card = document.createElement('div');
+        card.className = 'counterhunt-card';
+
+        const meta = document.createElement('div');
+        meta.className = 'invite-meta';
+
+        const title = document.createElement('div');
+        title.className = 'invite-title';
+        const cnt = ch.newHiders.length;
+        title.textContent = `⚔️ ${ch.groupName} · ${cnt} New Rival Hide${cnt === 1 ? '' : 's'}`;
+
+        const sub = document.createElement('div');
+        sub.className = 'invite-sub';
+        const hiderDesc = ch.newHiders
+          .map((nh) => {
+            const art = ARTIFACT_CATALOG[nh.kind];
+            return `u/${nh.username} hid ${art.emoji} ${art.shortName} (~${nh.depthMeters}m)`;
+          })
+          .join(' · ');
+        sub.textContent = `${hiderDesc} — hunt for +350 bonus!`;
+
+        meta.append(title, sub);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'counterhunt-btn';
+        btn.textContent = cnt > 1 ? `⚔️ HUNT ${cnt} NEW` : '⚔️ HUNT NOW';
+        btn.addEventListener('click', () => {
+          void handleStartCounterHunt(ch.groupId);
+        });
+
+        card.append(meta, btn);
+        lobbyCounterHuntList.appendChild(card);
+      }
+      lobbyCounterHuntWrap.classList.remove('hidden');
+    } else {
+      lobbyCounterHuntWrap.classList.add('hidden');
+    }
+  }
+
+  // 2. Crystal-clear Hide-First CTA label so players always know whether their real hide is already ready!
   if (huntInviteSendBtn) {
     const peersCount = getEffectiveClosestRivals().length;
+    const hasReadyHide = Boolean(
+      (activeGroup && activeGroup.myPlacement !== null && activeGroup.openSeatsCount > 0) ||
+        (!activeGroup && latestDebriefMeta?.groupId)
+    );
     huntInviteSendBtn.disabled = false;
-    huntInviteSendBtn.textContent =
-      peersCount > 0 ? `📣 INVITE ${peersCount} & POST` : '📣 POST INVITE';
+    if (!hasReadyHide) {
+      huntInviteSendBtn.textContent = '📍 HIDE 1ST → CHALLENGE';
+    } else {
+      huntInviteSendBtn.textContent =
+        peersCount > 0 ? `📣 CHALLENGE ${peersCount} & POST` : '📣 POST CHALLENGE';
+    }
   }
 
   if (!lobbyInvitesList) return;
@@ -921,7 +1016,7 @@ function renderLobbyInvitesSection(): void {
     const empty = document.createElement('div');
     empty.className = 'lobby-desc';
     empty.textContent =
-      'No active hunt invites in this 4h trench yet — tap INVITE & POST above to ping your 3 closest ranked divers in the Reddit thread!';
+      'No active rival challenges in this 4h trench yet — hide your relic and tap CHALLENGE above to dare your 3 closest rivals!';
     lobbyInvitesList.appendChild(empty);
     return;
   }
@@ -939,15 +1034,18 @@ function renderLobbyInvitesSection(): void {
     title.className = 'invite-title';
     const hostRankTag =
       inv.inviterRankAtInvite !== null ? ` (#${inv.inviterRankAtInvite})` : '';
-    title.textContent = `u/${inv.inviterUsername}${hostRankTag} · ${inv.groupName}`;
+    const hostArt = inv.hostArtifactKind ? ARTIFACT_CATALOG[inv.hostArtifactKind] : null;
+    const relicTag =
+      inv.hostHasHidden && hostArt ? ` · hid ${hostArt.emoji} ${hostArt.shortName}` : '';
+    title.textContent = `u/${inv.inviterUsername}${hostRankTag}${relicTag}`;
 
     const sub = document.createElement('div');
     sub.className = 'invite-sub';
-    const seatsTxt = `${inv.joinedUsernames.length}/${GROUP_MAX_PLAYERS} divers`;
+    const seatsTxt = `${inv.groupName} (${inv.joinedUsernames.length}/${GROUP_MAX_PLAYERS})`;
     const taggedTxt =
       inv.invitedUsernames.length > 0
         ? `Rivals: ${inv.invitedUsernames.map((u) => `u/${u}`).join(', ')}`
-        : 'Open 4-diver callout';
+        : 'Open 4-diver challenge';
     sub.textContent = inv.note
       ? `"${inv.note}" · ${seatsTxt} · ${taggedTxt}`
       : `${seatsTxt} · ${taggedTxt}`;
@@ -980,11 +1078,11 @@ function renderLobbyInvitesSection(): void {
         if (activeGroup && activeGroup.groupId === inv.groupId) {
           closeAllOverlays();
         } else {
-          void handleAcceptHuntInvite(inv.inviteId);
+          showToast('Your real hide is live — you will get a ⚔️ Counter-Hunt alert as soon as rivals hide back!');
         }
       });
     } else if (inv.status === 'open') {
-      actionBtnEl.textContent = '🤝 JOIN HUNT';
+      actionBtnEl.textContent = '🤝 ACCEPT & HUNT';
       actionBtnEl.addEventListener('click', () => {
         void handleAcceptHuntInvite(inv.inviteId);
       });
@@ -1159,15 +1257,21 @@ function renderSplashIdentityAndHooks(params: {
     playerRank: player.trenchRank,
     playerBest: player.trenchBestScore,
   });
+  const topCounterHunt = getActionableCounterHunts()[0] ?? null;
   const directSplashInvite = getActionableDirectInvites()[0] ?? null;
   const openSplashInvite = directSplashInvite ?? getActionableOpenInvites()[0] ?? null;
-  if (directSplashInvite) {
+  if (topCounterHunt && topCounterHunt.newHiders[0]) {
+    const firstHider = topCounterHunt.newHiders[0];
     splashCalloutLines.unshift(
-      `🤝 u/${directSplashInvite.inviterUsername} invited you to hunt in ${directSplashInvite.groupName}!`
+      `⚔️ u/${firstHider.username} hid back in ${topCounterHunt.groupName} — Counter-Hunt ready!`
+    );
+  } else if (directSplashInvite) {
+    splashCalloutLines.unshift(
+      `🤝 u/${directSplashInvite.inviterUsername} challenged you in ${directSplashInvite.groupName}!`
     );
   } else if (openSplashInvite) {
     splashCalloutLines.unshift(
-      `🤝 u/${openSplashInvite.inviterUsername} started a 4-diver hunt (${openSplashInvite.groupName})!`
+      `🤝 u/${openSplashInvite.inviterUsername} posted a 4-diver hide challenge (${openSplashInvite.groupName})!`
     );
   }
   splashCalloutIdx = 0;
@@ -1178,9 +1282,15 @@ function renderSplashIdentityAndHooks(params: {
   // 4. Explicit Leaderboard (Today / Weekly) + Weekly Highlight bar
   renderSplashRivalsStrip();
 
-  // 5. Crisp Start CTA label (prioritizes direct hunt invites so invitees jump straight in!)
+  // 5. Crisp Start CTA label (prioritizes Counter-Hunts & direct challenges!)
   if (splashStartLabel) {
-    if (directSplashInvite) {
+    if (topCounterHunt && topCounterHunt.newHiders[0]) {
+      const hName =
+        topCounterHunt.newHiders[0].username.length <= 12
+          ? `u/${topCounterHunt.newHiders[0].username}`
+          : 'RIVAL';
+      splashStartLabel.textContent = `⚔️ COUNTER-HUNT ${hName}`;
+    } else if (directSplashInvite) {
       const hostShort =
         directSplashInvite.inviterUsername.length <= 13
           ? `u/${directSplashInvite.inviterUsername}`
@@ -1257,6 +1367,7 @@ async function refreshLobbyLiveFromServer(manual = false): Promise<void> {
         trenchBounties = typed.bounties ?? [];
         closestRivals = typed.closestRivals ?? [];
         huntInvites = typed.huntInvites ?? [];
+        counterHunts = typed.counterHunts ?? [];
         trenchLeaderboard = typed.trenchLeaderboard;
         cumulativeLeaderboard = typed.cumulativeLeaderboard;
         weeklyLeaderboard = typed.weeklyLeaderboard ?? [];
@@ -1374,7 +1485,9 @@ function syncSquadHeaderUI(): void {
     return;
   }
   if (hudSquadPill) {
-    hudSquadPill.textContent = `${activeGroup.groupName} (${activeGroup.humanMembers.length}/4)`;
+    hudSquadPill.textContent = activeGroup.isCounterHunt
+      ? `⚔️ ${activeGroup.groupName}`
+      : `${activeGroup.groupName} (${activeGroup.humanMembers.length}/4)`;
   }
 
   const foundSet = new Set(activeGroup.foundSeatIndices);
@@ -1679,7 +1792,8 @@ async function handleJoinGroup(
 
 async function handleCreateHuntInvite(
   noteOverride?: string,
-  triggerBtn?: HTMLButtonElement | null
+  triggerBtn?: HTMLButtonElement | null,
+  explicitGroupId?: string | null
 ): Promise<void> {
   audio.unlockFromGesture();
   if (document.pointerLockElement === canvas) {
@@ -1688,11 +1802,15 @@ async function handleCreateHuntInvite(
   const rawNote =
     noteOverride !== undefined ? noteOverride : (huntInviteNoteInput?.value ?? '');
   const note = rawNote.replace(/\s+/g, ' ').trim().slice(0, 100);
-  const idleLabel = triggerBtn?.textContent ?? '📣 INVITE & POST';
+  const idleLabel = triggerBtn?.textContent ?? '📣 CHALLENGE & POST';
   if (triggerBtn) {
     triggerBtn.disabled = true;
     triggerBtn.textContent = 'SENDING…';
   }
+  const targetGroupId =
+    explicitGroupId !== undefined
+      ? explicitGroupId
+      : activeGroup?.groupId ?? latestDebriefMeta?.groupId ?? null;
 
   if (!offlineMode) {
     try {
@@ -1701,7 +1819,7 @@ async function handleCreateHuntInvite(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           trenchId: activeDive.trenchId,
-          groupId: activeGroup?.groupId ?? null,
+          groupId: targetGroupId,
           note: note || null,
         }),
       });
@@ -1711,30 +1829,58 @@ async function handleCreateHuntInvite(
         openGroups = data.openGroups;
         huntInvites = data.huntInvites;
         closestRivals = data.closestRivals;
+        if (data.counterHunts) counterHunts = data.counterHunts;
         syncIncomingInviteBadge();
-        if (huntInviteNoteInput) huntInviteNoteInput.value = '';
-        showToast(data.message);
         if (triggerBtn) {
           triggerBtn.disabled = false;
           triggerBtn.textContent = idleLabel;
         }
+        if (data.requiresHideFirst && data.activeGroup) {
+          // Hide-First guarantee: queue auto-post right after player hides their real relic!
+          pendingChallengeAfterHide = {
+            groupId: data.activeGroup.groupId,
+            note,
+          };
+          const sameGroup = activeGroup?.groupId === data.activeGroup.groupId;
+          activeGroup = data.activeGroup;
+          showToast(data.message);
+          startMatchFromActiveGroup(!sameGroup);
+          showCallout(
+            '📍 Hide your relic first — your Rival Challenge posts automatically the instant you hide it!',
+            5200
+          );
+          return;
+        }
+        if (huntInviteNoteInput) huntInviteNoteInput.value = '';
+        showToast(data.message);
         if (data.ok && data.activeGroup) {
           const sameGroup = activeGroup?.groupId === data.activeGroup.groupId;
           activeGroup = data.activeGroup;
-          startMatchFromActiveGroup(!sameGroup);
           if (!sameGroup) {
-            showCallout(
-              `🤝 Squad ${activeGroup.groupName} live — closest rivals invited in the thread!`,
-              4600
-            );
+            startMatchFromActiveGroup(true);
+          } else if (lobbyOverlay && !lobbyOverlay.classList.contains('hidden')) {
+            renderLobbyOverlay('invites', true);
+          }
+          showCallout(
+            `🤝 Challenge posted! You'll get a ⚔️ Counter-Hunt alert as soon as rivals hide back!`,
+            4800
+          );
+        } else if (data.ok) {
+          // Inviter challenged from an already-completed squad (their real hide is already live!)
+          if (debriefInviteRivalsBtn && triggerBtn === debriefInviteRivalsBtn) {
+            debriefInviteRivalsBtn.textContent = '✓ CHALLENGED!';
+            debriefInviteRivalsBtn.disabled = true;
+          }
+          if (lobbyOverlay && !lobbyOverlay.classList.contains('hidden')) {
+            renderLobbyOverlay('invites', true);
           }
         } else {
-          renderLobbyOverlay('invites');
+          renderLobbyOverlay('invites', true);
         }
         return;
       }
     } catch {
-      showToast('Could not send hunt invite online right now.');
+      showToast('Could not send challenge online right now.');
     }
     if (triggerBtn) {
       triggerBtn.disabled = false;
@@ -1770,10 +1916,12 @@ async function handleCreateHuntInvite(
       rankShifted: false,
       rankShiftLabel: null,
       isMine: true,
+      hostHasHidden: Boolean(activeGroup.myPlacement),
+      hostArtifactKind: activeGroup.myArtifactKind,
     };
     huntInvites = [localInvite, ...huntInvites];
     if (huntInviteNoteInput) huntInviteNoteInput.value = '';
-    showToast('📣 Closest-4 hunt invite created (offline preview)!');
+    showToast('📣 Closest-4 rival challenge created (offline preview)!');
   }
   if (triggerBtn) {
     triggerBtn.disabled = false;
@@ -1781,11 +1929,50 @@ async function handleCreateHuntInvite(
   }
 }
 
+async function handleStartCounterHunt(groupId: string): Promise<void> {
+  audio.unlockFromGesture();
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock?.();
+  }
+  pendingChallengeAfterHide = null;
+
+  if (!offlineMode) {
+    try {
+      const res = await fetch('/api/counter-hunt/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trenchId: activeDive.trenchId, groupId }),
+      });
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'start-counter-hunt') {
+        const data = raw as StartCounterHuntResponse;
+        openGroups = data.openGroups;
+        counterHunts = data.counterHunts;
+        showToast(data.message);
+        if (data.ok && data.activeGroup) {
+          activeGroup = data.activeGroup;
+          syncIncomingInviteBadge();
+          startMatchFromActiveGroup(true);
+          return;
+        }
+        syncIncomingInviteBadge();
+        renderLobbyOverlay('invites', true);
+        return;
+      }
+    } catch {
+      showToast('Could not start Counter-Hunt online right now.');
+    }
+    return;
+  }
+  showToast('Counter-Hunt requires live online trench sync.');
+}
+
 async function handleAcceptHuntInvite(inviteId: string): Promise<void> {
   audio.unlockFromGesture();
   if (document.pointerLockElement === canvas) {
     document.exitPointerLock?.();
   }
+  pendingChallengeAfterHide = null;
 
   if (!offlineMode) {
     try {
@@ -1800,6 +1987,7 @@ async function handleAcceptHuntInvite(inviteId: string): Promise<void> {
         openGroups = data.openGroups;
         if (data.bounties) trenchBounties = data.bounties;
         huntInvites = data.huntInvites;
+        if (data.counterHunts) counterHunts = data.counterHunts;
         showToast(data.message);
         if (data.ok && data.activeGroup) {
           const sameGroup = activeGroup?.groupId === data.activeGroup.groupId;
@@ -2088,7 +2276,25 @@ function startMatchFromActiveGroup(resetPosition: boolean): void {
     }
   }
 
-  if (nearMissMate) {
+  if (activeGroup.isCounterHunt) {
+    const targetSeats = activeGroup.counterHuntSeats ?? [];
+    const targetDesc = targetSeats
+      .map((idx) => {
+        const art = getArtifactForSeat(idx);
+        const h = getTargetHiderForSeat(activeGroup, idx);
+        return `${h.label}'s ${art.emoji}`;
+      })
+      .join(' & ');
+    showCallout(
+      `⚔️ COUNTER-HUNT: Find ${targetDesc || 'your rival’s new hide'} in ${activeGroup.groupName} (+350 bonus)!`,
+      5200
+    );
+  } else if (pendingChallengeAfterHide && pendingChallengeAfterHide.groupId === activeGroup.groupId) {
+    showCallout(
+      `📍 STEP 1: Hide your ${entry.emoji} ${entry.shortName} — your Rival Challenge posts automatically!`,
+      5200
+    );
+  } else if (nearMissMate) {
     showCallout(`😂 u/${nearMissMate} swam right past your hidden ${entry.emoji} ${entry.shortName}!`, 4600);
   } else if (activeGroup.isBountyChallenge && activeGroup.bountyTargetUsername) {
     showCallout(
@@ -2101,9 +2307,14 @@ function startMatchFromActiveGroup(resetPosition: boolean): void {
       4400
     );
   } else {
+    const humanHiderNames = (activeGroup.targetHiders ?? [])
+      .filter((h) => h.hiderUsername)
+      .map((h) => `u/${h.hiderUsername}`);
     showCallout(
-      `STEP 2: Find the 3 other squad artifacts! Press F for Sonar & L for Torch.`,
-      4200
+      humanHiderNames.length > 0
+        ? `STEP 2: Find ${humanHiderNames.length}/3 real Redditors' hides (${humanHiderNames.join(', ')})!`
+        : `STEP 2: Find the 3 other squad artifacts! Press F for Sonar & L for Torch.`,
+      4600
     );
   }
 
@@ -2164,10 +2375,25 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
           sim?.syncIncomingTargets(activeGroup.targetPlacements, activeGroup.foundSeatIndices);
           syncSquadHeaderUI();
           triggerMissionFlash(5600);
-          showCallout(
-            `${entry.emoji} ${entry.shortName} hidden (+${activeGroup.myPlacement?.craftScore ?? 0} craft pts)! NOW FIND THE OTHER 3 RELICS!`,
-            4400
-          );
+          if (pendingChallengeAfterHide && pendingChallengeAfterHide.groupId === activeGroup.groupId) {
+            const queuedNote = pendingChallengeAfterHide.note;
+            pendingChallengeAfterHide = null;
+            showCallout(
+              `${entry.emoji} ${entry.shortName} hidden (+${activeGroup.myPlacement?.craftScore ?? 0} craft)! Posting your Rival Challenge now…`,
+              4400
+            );
+            void handleCreateHuntInvite(queuedNote, null, activeGroup.groupId);
+          } else {
+            const realHiders = (activeGroup.targetHiders ?? [])
+              .filter((h) => h.hiderUsername)
+              .map((h) => `u/${h.hiderUsername}`);
+            showCallout(
+              realHiders.length > 0
+                ? `${entry.emoji} hidden (+${activeGroup.myPlacement?.craftScore ?? 0} craft)! Now hunt ${realHiders.join(', ')}!`
+                : `${entry.emoji} ${entry.shortName} hidden (+${activeGroup.myPlacement?.craftScore ?? 0} craft pts)! NOW FIND THE OTHER 3 RELICS!`,
+              4400
+            );
+          }
           return;
         }
       }
@@ -2229,8 +2455,14 @@ async function handleTargetCollected(ev: {
   }
   syncSquadHeaderUI();
 
+  const foundHider = getTargetHiderForSeat(activeGroup, ev.seatIndex);
   if (ev.foundCount < 3) {
-    showCallout(`${entry.emoji} ${entry.shortName} uncovered! (${ev.foundCount}/3 found)`, 2600);
+    showCallout(
+      foundHider.isHuman
+        ? `${entry.emoji} ${entry.shortName} uncovered! (Hidden by ${foundHider.label})`
+        : `${entry.emoji} ${entry.shortName} uncovered! (${ev.foundCount}/3 found)`,
+      3000
+    );
     window.setTimeout(() => {
       if (!sim || sim.getMatchPhase() === 'completed') return;
       const scenic = captureCanvasHighResSnapshot(canvas, () => sim?.render(), {
@@ -2254,7 +2486,12 @@ async function handleTargetCollected(ev: {
     }
   } else {
     hudTipBtn?.classList.add('hidden');
-    showCallout('🎉 ALL 3 ARTIFACTS FOUND! Logging squad score…', 3000);
+    showCallout(
+      activeGroup.isCounterHunt
+        ? `⚔️ COUNTER-HUNT COMPLETE! Caught ${foundHider.label}'s ${entry.emoji}!`
+        : '🎉 ALL 3 ARTIFACTS FOUND! Logging squad score…',
+      3200
+    );
   }
 
   const snapPlacementHint = activeGroup.myPlacement
@@ -2300,6 +2537,7 @@ async function handleTargetCollected(ev: {
           if (data.bounties) trenchBounties = data.bounties;
           if (data.closestRivals) closestRivals = data.closestRivals;
           if (data.huntInvites) huntInvites = data.huntInvites;
+          if (data.counterHunts) counterHunts = data.counterHunts;
           syncIncomingInviteBadge();
 
           if (data.completedMatch && data.breakdown) {
@@ -2328,6 +2566,11 @@ async function handleTargetCollected(ev: {
               isNewTrenchBest: data.isNewTrenchBest,
               isNewTrenchCrown: data.isNewTrenchCrown,
               newlyEarnedHonors: data.newlyEarnedHonors,
+              ...(data.isCounterHunt ? { isCounterHunt: true } : {}),
+              ...(typeof data.counterHuntBonusPts === 'number'
+                ? { counterHuntBonusPts: data.counterHuntBonusPts }
+                : {}),
+              ...(data.caughtRivalUsernames ? { caughtRivalUsernames: data.caughtRivalUsernames } : {}),
             });
           } else {
             sim?.syncIncomingTargets(activeGroup.targetPlacements, activeGroup.foundSeatIndices);
@@ -2399,12 +2642,25 @@ function finishAndShowDebrief(params: {
   isNewTrenchBest: boolean;
   isNewTrenchCrown: boolean;
   newlyEarnedHonors: RedditHonorId[];
+  isCounterHunt?: boolean;
+  counterHuntBonusPts?: number;
+  caughtRivalUsernames?: string[];
 }): void {
-  const { breakdown, shareText, seekTimeSec, isNewTrenchBest, isNewTrenchCrown, newlyEarnedHonors } =
-    params;
+  const {
+    breakdown,
+    shareText,
+    seekTimeSec,
+    isNewTrenchBest,
+    isNewTrenchCrown,
+    newlyEarnedHonors,
+    isCounterHunt,
+    counterHuntBonusPts,
+    caughtRivalUsernames,
+  } = params;
   const finishedGroup = activeGroup;
   latestShareText = shareText;
   latestShareGroupId = finishedGroup?.groupId ?? null;
+  pendingChallengeAfterHide = null;
   unsubscribeGroupChannel();
   activeGroup = null;
   syncIncomingInviteBadge();
@@ -2428,10 +2684,14 @@ function finishAndShowDebrief(params: {
     debriefMedal.className = `medal-badge rank-${breakdown.rank}`;
   }
   if (debriefModeTag) {
-    debriefModeTag.textContent = `${finishedGroup?.groupName.toUpperCase() ?? 'SQUAD'} · TRENCH #${activeDive.trenchNumber}`;
+    debriefModeTag.textContent = isCounterHunt
+      ? `⚔️ COUNTER-HUNT · ${finishedGroup?.groupName.toUpperCase() ?? 'SQUAD'}`
+      : `${finishedGroup?.groupName.toUpperCase() ?? 'SQUAD'} · TRENCH #${activeDive.trenchNumber}`;
   }
   if (debriefTitle) {
-    debriefTitle.textContent = 'ALL 3 SQUAD ARTIFACTS UNCOVERED!';
+    debriefTitle.textContent = isCounterHunt
+      ? '⚔️ RIVAL COUNTER-HUNT COMPLETE!'
+      : 'ALL 3 SQUAD ARTIFACTS UNCOVERED!';
   }
   if (debriefScore) {
     debriefScore.textContent = breakdown.totalScore.toLocaleString();
@@ -2441,8 +2701,34 @@ function finishAndShowDebrief(params: {
     debriefBestTag.textContent = isNewTrenchCrown ? '👑 TRENCH #1 CROWN!' : 'NEW TRENCH BEST!';
   }
   if (debriefTip) {
-    debriefTip.textContent =
-      'Your hidden relic stays live in that squad for the rest of this 4-hour trench — whenever squadmates hunt it, your Live Defense points climb automatically!';
+    if (isCounterHunt) {
+      const names =
+        caughtRivalUsernames && caughtRivalUsernames.length > 0
+          ? caughtRivalUsernames.map((u) => `u/${u}`).join(' & ')
+          : 'your squadmates';
+      const bonusNote = counterHuntBonusPts ? ` (+${counterHuntBonusPts} Counter-Hunt Bonus)` : '';
+      debriefTip.textContent = `You hunted ${names}'s real hiding spots${bonusNote} and boosted their live Defense score!`;
+    } else {
+      const hasOpenSeats = (finishedGroup?.openSeatsCount ?? 0) > 0;
+      debriefTip.textContent = hasOpenSeats
+        ? 'Your hidden relic is live! Tap 🤝 CHALLENGE RIVALS below so your 3 closest rivals hunt YOUR spot — when they hide back, you unlock a ⚔️ Counter-Hunt for theirs!'
+        : 'Your hidden relic stays live in that squad for this 4-hour trench — whenever rivals hunt it, your Live Defense points climb automatically!';
+    }
+  }
+
+  // Show live Counter-Hunt alert banner right on the End Screen if any friend hid back!
+  const nextCounterHunt = getActionableCounterHunts()[0] ?? null;
+  if (debriefCounterHuntBanner && debriefCounterHuntText && debriefCounterHuntBtn) {
+    if (nextCounterHunt && nextCounterHunt.newHiders[0]) {
+      const names = nextCounterHunt.newHiders.map((h) => `u/${h.username}`).join(' & ');
+      debriefCounterHuntText.textContent = `⚔️ ${names} hid back in ${nextCounterHunt.groupName}!`;
+      debriefCounterHuntBtn.onclick = () => {
+        void handleStartCounterHunt(nextCounterHunt.groupId);
+      };
+      debriefCounterHuntBanner.classList.remove('hidden');
+    } else {
+      debriefCounterHuntBanner.classList.add('hidden');
+    }
   }
 
   if (debriefBadges) {
@@ -2468,9 +2754,15 @@ function finishAndShowDebrief(params: {
       const entry = getArtifactForSeat(s);
       const isMine = s === finishedGroup.mySeatIndex;
       const done = isMine || foundSet.has(s);
+      const hider = isMine ? null : getTargetHiderForSeat(finishedGroup, s);
+      const whoLabel = isMine
+        ? 'Hidden by You'
+        : hider && hider.isHuman
+          ? `${hider.label} ✓`
+          : 'Found ✓';
       const item = document.createElement('div');
       item.className = `codex-item ${done ? 'found' : ''}`;
-      item.innerHTML = `<span>${entry.emoji}</span><span class="codex-name">${entry.shortName} · ${isMine ? 'Hidden by You' : 'Found ✓'}</span>`;
+      item.innerHTML = `<span>${entry.emoji}</span><span class="codex-name">${entry.shortName} · ${whoLabel}</span>`;
       debriefCodex.appendChild(item);
     }
   }
@@ -2504,7 +2796,7 @@ function finishAndShowDebrief(params: {
     const rivalsCount = getEffectiveClosestRivals().length;
     debriefInviteRivalsBtn.disabled = false;
     debriefInviteRivalsBtn.textContent =
-      rivalsCount > 0 ? `🤝 INVITE ${rivalsCount} RIVAL${rivalsCount === 1 ? '' : 'S'}` : '🤝 INVITE RIVALS';
+      rivalsCount > 0 ? `🤝 CHALLENGE ${rivalsCount} RIVAL${rivalsCount === 1 ? '' : 'S'}` : '🤝 CHALLENGE RIVALS';
   }
 
   debriefViewTab = 'summary';
@@ -3075,19 +3367,50 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
   }
 
   if (missionStep && missionSub) {
+    const isChallengePrep = Boolean(
+      t.matchPhase === 'hide' &&
+        pendingChallengeAfterHide &&
+        activeGroup &&
+        pendingChallengeAfterHide.groupId === activeGroup.groupId
+    );
+    const isCounterHuntActive = Boolean(t.matchPhase === 'seek' && activeGroup?.isCounterHunt);
+    missionBanner?.classList.toggle('challenge-prep', isChallengePrep);
+    missionBanner?.classList.toggle('counter-hunt-active', isCounterHuntActive);
+
     if (t.matchPhase === 'hide') {
-      missionStep.textContent = `STEP 1 · HIDE YOUR ${myEntry.shortName.toUpperCase()} ${myEntry.emoji}`;
+      missionStep.textContent = isChallengePrep
+        ? `📍 HIDE ${myEntry.shortName.toUpperCase()} ${myEntry.emoji} → CHALLENGE POSTS!`
+        : `STEP 1 · HIDE YOUR ${myEntry.shortName.toUpperCase()} ${myEntry.emoji}`;
       missionSub.textContent = t.canHideAtAim
-        ? `Tap/Click surface to hide (~${t.aimCraftScorePreview} craft pts)`
+        ? isChallengePrep
+          ? `Tap/Click to lock your hide (~${t.aimCraftScorePreview} craft) & challenge rivals!`
+          : `Tap/Click surface to hide (~${t.aimCraftScorePreview} craft pts)`
         : t.hideBlockedReason ?? 'Aim at a seabed, rock, wreck, or coral surface.';
     } else if (t.matchPhase === 'seek') {
-      missionStep.textContent = `STEP 2 · FIND 3 SQUAD ARTIFACTS (${t.foundSeatIndices.length}/3)`;
-      missionSub.textContent = isCompactPhone
-        ? 'Tap 📡 · Listen for clicks · Tap shapes'
-        : 'Press F for Sonar (every 60s), listen for faint clicks nearby, and click each shape to collect.';
+      if (isCounterHuntActive && activeGroup) {
+        const chSeats = activeGroup.counterHuntSeats ?? [];
+        const remainingSeats = chSeats.filter((idx) => !t.foundSeatIndices.includes(idx));
+        const caught = Math.max(0, chSeats.length - remainingSeats.length);
+        missionStep.textContent = `⚔️ COUNTER-HUNT · ${caught}/${chSeats.length} NEW RIVAL HIDE${chSeats.length === 1 ? '' : 'S'}`;
+        const nextNames = remainingSeats
+          .map((idx) => {
+            const art = getArtifactForSeat(idx);
+            const h = getTargetHiderForSeat(activeGroup, idx);
+            return `${h.label}'s ${art.emoji}`;
+          })
+          .join(', ');
+        missionSub.textContent = nextNames
+          ? `Find ${nextNames}!`
+          : 'Tap 📡 Sonar · Track the newly hidden rival relic!';
+      } else {
+        missionStep.textContent = `STEP 2 · FIND 3 SQUAD ARTIFACTS (${t.foundSeatIndices.length}/3)`;
+        missionSub.textContent = isCompactPhone
+          ? 'Tap 📡 · Listen for clicks · Tap shapes'
+          : 'Press F for Sonar (every 60s), listen for faint clicks nearby, and click each shape to collect.';
+      }
     } else {
       missionStep.textContent = 'EXPEDITION COMPLETE';
-      missionSub.textContent = 'All 3 opposing squad artifacts uncovered!';
+      missionSub.textContent = 'All opposing artifacts uncovered!';
     }
   }
 
@@ -3559,8 +3882,9 @@ lobbyBtn?.addEventListener('click', () => {
   if (lobbyOverlay && !lobbyOverlay.classList.contains('hidden')) {
     closeAllOverlays();
   } else {
-    const hasDirectInv = getActionableDirectInvites().length > 0;
-    renderLobbyOverlay(hasDirectInv ? 'invites' : activeGroup ? undefined : 'squads');
+    const hasUrgentChallenge =
+      getActionableCounterHunts().length > 0 || getActionableDirectInvites().length > 0;
+    renderLobbyOverlay(hasUrgentChallenge ? 'invites' : activeGroup ? undefined : 'squads');
   }
 });
 
@@ -3620,7 +3944,7 @@ huntInviteSendBtn?.addEventListener('click', () => {
 });
 
 debriefInviteRivalsBtn?.addEventListener('click', () => {
-  void handleCreateHuntInvite(customQuipText, debriefInviteRivalsBtn);
+  void handleCreateHuntInvite(customQuipText, debriefInviteRivalsBtn, latestDebriefMeta?.groupId ?? null);
 });
 
 helpBtn?.addEventListener('click', () => {
@@ -3856,8 +4180,11 @@ async function buildWorldSim(
     startMatchFromActiveGroup(true);
   } else {
     ensureOfflineOpenGroups();
+    const topCounterHunt = getActionableCounterHunts()[0];
     const directInvite = getActionableDirectInvites()[0];
-    if (directInvite) {
+    if (topCounterHunt) {
+      await handleStartCounterHunt(topCounterHunt.groupId);
+    } else if (directInvite) {
       await handleAcceptHuntInvite(directInvite.inviteId);
     }
     if (!activeGroup && openGroups.length > 0) {
@@ -3999,8 +4326,11 @@ function enterExpandedView(): void {
     startMatchFromActiveGroup(false);
   } else {
     bubbleCurtain.clear(0.7);
+    const topCounterHunt = getActionableCounterHunts()[0];
     const directInvite = getActionableDirectInvites()[0];
-    if (directInvite) {
+    if (topCounterHunt) {
+      void handleStartCounterHunt(topCounterHunt.groupId);
+    } else if (directInvite) {
       void handleAcceptHuntInvite(directInvite.inviteId);
     } else if (openGroups.length > 0) {
       void handleJoinGroup(openGroups[0]!.groupId);

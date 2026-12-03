@@ -2368,7 +2368,81 @@ body.world-loading .hud {
   border-top: 1px solid rgba(56, 189, 248, 0.2);
 }
 
+.mission-banner.challenge-prep {
+  border-color: rgba(250, 204, 21, 0.92);
+  background: linear-gradient(135deg, rgba(113, 63, 18, 0.86), rgba(14, 74, 110, 0.88));
+  box-shadow: 0 8px 24px rgba(250, 204, 21, 0.28);
+}
+
+.mission-banner.counter-hunt-active {
+  border-color: rgba(196, 181, 253, 0.9);
+  background: linear-gradient(135deg, rgba(88, 28, 135, 0.82), rgba(14, 74, 110, 0.86));
+  box-shadow: 0 8px 24px rgba(168, 85, 247, 0.3);
+}
+
 /* Rank-Matched Closest-4 Rivals & Hunt Invites UI */
+.counterhunt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 13px;
+  background: linear-gradient(160deg, rgba(88, 28, 135, 0.42), rgba(14, 44, 68, 0.92));
+  border: 1.5px solid rgba(250, 204, 21, 0.78);
+  box-shadow: 0 0 18px rgba(168, 85, 247, 0.22);
+}
+
+.counterhunt-head {
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  color: #fde047;
+}
+
+.counterhunt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.counterhunt-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: rgba(10, 24, 44, 0.9);
+  border: 1px solid rgba(196, 181, 253, 0.52);
+}
+
+.counterhunt-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 11.5px;
+  font-weight: 900;
+  background: linear-gradient(135deg, #fde047, #c084fc);
+  color: #140826;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.debrief-counterhunt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(88, 28, 135, 0.55), rgba(14, 74, 110, 0.75));
+  border: 1.5px solid rgba(250, 204, 21, 0.75);
+  font-size: 12px;
+  font-weight: 800;
+  color: #fef08a;
+}
+
 .rivals-batch-box {
   display: flex;
   flex-direction: column;

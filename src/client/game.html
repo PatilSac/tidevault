@@ -356,10 +356,10 @@
           </div>
         </div>
 
-        <!-- Compact 3-Section Switcher so Squads, Rank-Matched Invites & Leaderboard never require long scrolling -->
+        <!-- Compact 3-Section Switcher so Squads, Challenges & Leaderboard never require long scrolling -->
         <div class="modal-view-tabs" id="lobby-view-tabs">
           <button class="view-tab-btn active" id="lobby-view-squads" type="button">🤿 SQUADS</button>
-          <button class="view-tab-btn" id="lobby-view-invites" type="button">🤝 INVITES</button>
+          <button class="view-tab-btn" id="lobby-view-invites" type="button">🤝 CHALLENGES</button>
           <button class="view-tab-btn" id="lobby-view-ranks" type="button">🏆 RANKS</button>
         </div>
 
@@ -384,12 +384,17 @@
             <div class="squad-list" id="lobby-squad-list"></div>
           </div>
 
-          <!-- Pane 2: Closest-4 Rank-Matched Rivals Batch & Active Hunt Invites -->
+          <!-- Pane 2: Counter-Hunts + Closest-4 Hide-First Rival Challenges -->
           <div class="modal-pane hidden" id="lobby-pane-invites">
+            <div class="counterhunt-section hidden" id="lobby-counterhunt-wrap">
+              <div class="counterhunt-head">⚔️ COUNTER-HUNTS READY · FRIENDS HID BACK!</div>
+              <div class="counterhunt-list" id="lobby-counterhunt-list"></div>
+            </div>
+
             <div class="rivals-batch-box">
               <div class="rivals-batch-head">
-                <strong>🤝 CLOSEST-4 RANK-MATCHED RIVALS</strong>
-                <span class="rivals-batch-sub">Invite your nearest ranked divers via Reddit comment — valid all 4h trench even if ranks shift!</span>
+                <strong>🤝 CHALLENGE YOUR 3 CLOSEST RIVALS</strong>
+                <span class="rivals-batch-sub">Hide your relic first, then challenge your 3 closest rivals — when they hide back, you unlock a ⚔️ Counter-Hunt for their spots!</span>
               </div>
               <div class="rivals-peer-chips" id="lobby-rivals-chips"></div>
               <div class="invite-compose-row">
@@ -398,17 +403,17 @@
                   id="hunt-invite-note-input"
                   type="text"
                   maxlength="100"
-                  placeholder="Optional hunt callout (e.g. 'Who's diving with me?')"
+                  placeholder="Optional challenge tease (e.g. 'Bet you miss my spot!')"
                 />
                 <button class="mini-btn invite-send-btn" id="hunt-invite-send-btn" type="button">
-                  📣 INVITE &amp; POST
+                  📣 CHALLENGE &amp; POST
                 </button>
               </div>
             </div>
 
             <div class="invites-feed-row">
-              <div class="invites-feed-head">📬 ACTIVE TRENCH HUNT INVITES</div>
-              <button class="mini-btn invites-refresh-btn" id="hunt-invites-refresh-btn" type="button" title="Refresh live invites">
+              <div class="invites-feed-head">📬 LIVE TRENCH CHALLENGES</div>
+              <button class="mini-btn invites-refresh-btn" id="hunt-invites-refresh-btn" type="button" title="Refresh live challenges & counter-hunts">
                 🔄 REFRESH
               </button>
             </div>
@@ -531,6 +536,10 @@
         <div class="panel-scroll-body">
           <!-- End Screen Tab 1: Match Summary & Share -->
           <div class="modal-pane" id="debrief-pane-summary">
+            <div class="debrief-counterhunt-banner hidden" id="debrief-counterhunt-banner">
+              <span id="debrief-counterhunt-text"></span>
+              <button class="mini-btn counterhunt-btn" id="debrief-counterhunt-btn" type="button">⚔️ HUNT NOW</button>
+            </div>
             <p class="debrief-tip" id="debrief-tip"></p>
             <div class="badges-row" id="debrief-badges"></div>
             <div class="passport-strip hidden" id="debrief-passport-row"></div>
@@ -585,7 +594,7 @@
         <div class="modal-pinned-footer debrief-footer-actions">
           <div class="debrief-primary-row">
             <button class="primary-btn" id="next-group-btn" type="button">🌊 JOIN ANOTHER GROUP</button>
-            <button class="primary-btn invite-rivals-cta" id="debrief-invite-rivals-btn" type="button">🤝 INVITE 3 RIVALS</button>
+            <button class="primary-btn invite-rivals-cta" id="debrief-invite-rivals-btn" type="button">🤝 CHALLENGE RIVALS</button>
           </div>
           <div class="debrief-secondary-row">
             <button class="secondary-btn compact-sec" id="comment-btn" type="button">💬 POST</button>

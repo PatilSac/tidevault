@@ -183,3 +183,56 @@ export function evaluateHuntInviteState(params: {
     rankShiftLabel,
   };
 }
+
+export type SeatHideVersionInput = {
+  placementIsHuman: boolean;
+  humanUserKey: string | null;
+  hideSubmittedAtMs: number | null;
+  poolSourceUsername?: string | null;
+};
+
+/**
+ * Produces a deterministic version stamp for the current hiding spot in a seat.
+ * Used to detect when a real squadmate later replaces a bot or pooled hide so earlier
+ * squadmates unlock a Counter-Hunt for ONLY the brand-new human hide(s), with zero farming.
+ */
+export function getSeatHideVersion(seat: SeatHideVersionInput): string {
+  if (seat.placementIsHuman && seat.humanUserKey && seat.hideSubmittedAtMs !== null) {
+    return `human:${seat.humanUserKey}:${seat.hideSubmittedAtMs}`;
+  }
+  if (seat.poolSourceUsername) {
+    return `pool:${seat.poolSourceUsername}`;
+  }
+  return 'bot';
+}
+
+/**
+ * Returns opposing seat indices in a squad that now hold a real squadmate hide
+ * which this player has NOT yet hunted (e.g., Player 2/3/4 joined and hid after Player 1 finished).
+ */
+export function findPendingCounterHuntSeats(params: {
+  mySeatIndex: number;
+  myCompletedAtMs: number | null;
+  myHuntedHideVersionBySeat: Record<string, string> | undefined;
+  seats: ReadonlyArray<
+    SeatHideVersionInput & {
+      seatIndex: number;
+      humanUsername: string | null;
+    }
+  >;
+}): number[] {
+  if (params.myCompletedAtMs === null) return [];
+  const hunted = params.myHuntedHideVersionBySeat ?? {};
+  const pending: number[] = [];
+  for (const seat of params.seats) {
+    if (seat.seatIndex === params.mySeatIndex) continue;
+    if (!seat.placementIsHuman || !seat.humanUserKey || !seat.humanUsername || seat.hideSubmittedAtMs === null) {
+      continue;
+    }
+    const liveVersion = getSeatHideVersion(seat);
+    if (hunted[String(seat.seatIndex)] !== liveVersion) {
+      pending.push(seat.seatIndex);
+    }
+  }
+  return pending;
+}

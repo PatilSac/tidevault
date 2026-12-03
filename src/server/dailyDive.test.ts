@@ -29,7 +29,12 @@ import {
   computeSingleSeekDefenseAward,
 } from '../shared/scoring.ts';
 import { evaluateExceptionalHonors } from '../shared/honors.ts';
-import { evaluateHuntInviteState, selectClosestRankedRivals } from '../shared/huntMatching.ts';
+import {
+  evaluateHuntInviteState,
+  findPendingCounterHuntSeats,
+  getSeatHideVersion,
+  selectClosestRankedRivals,
+} from '../shared/huntMatching.ts';
 
 void test('4-hour trench windows partition days cleanly and build deterministic canyon maps', () => {
   const slotA = getTrenchSlotInfo(Date.UTC(2026, 10, 18, 9, 15));
@@ -313,4 +318,129 @@ void test('closest-4 ranked rival matching and rank-drift / rollover / overflow 
   assert.equal(full.status, 'full');
   assert.equal(full.canAccept, true);
   assert.equal(full.overflowToNewHunt, true);
+});
+
+void test('living squad Counter-Hunt detection unlocks newly hidden squadmates and blocks double-farming', () => {
+  const seat0 = {
+    seatIndex: 0,
+    humanUserKey: 'p1',
+    humanUsername: 'alice',
+    placementIsHuman: true,
+    hideSubmittedAtMs: 1000,
+    poolSourceUsername: null,
+  };
+  const seat1Pool = {
+    seatIndex: 1,
+    humanUserKey: null,
+    humanUsername: null,
+    placementIsHuman: false,
+    hideSubmittedAtMs: null,
+    poolSourceUsername: 'marco',
+  };
+  const seat2Bot = {
+    seatIndex: 2,
+    humanUserKey: null,
+    humanUsername: null,
+    placementIsHuman: false,
+    hideSubmittedAtMs: null,
+    poolSourceUsername: null,
+  };
+  const seat3Bot = {
+    seatIndex: 3,
+    humanUserKey: null,
+    humanUsername: null,
+    placementIsHuman: false,
+    hideSubmittedAtMs: null,
+    poolSourceUsername: null,
+  };
+
+  assert.equal(getSeatHideVersion(seat0), 'human:p1:1000');
+  assert.equal(getSeatHideVersion(seat1Pool), 'pool:marco');
+  assert.equal(getSeatHideVersion(seat2Bot), 'bot');
+
+  const p1Hunted: Record<string, string> = {
+    '1': getSeatHideVersion(seat1Pool),
+    '2': getSeatHideVersion(seat2Bot),
+    '3': getSeatHideVersion(seat3Bot),
+  };
+
+  // Before any real squadmates join, no Counter-Hunt pending
+  assert.deepEqual(
+    findPendingCounterHuntSeats({
+      mySeatIndex: 0,
+      myCompletedAtMs: 5000,
+      myHuntedHideVersionBySeat: p1Hunted,
+      seats: [seat0, seat1Pool, seat2Bot, seat3Bot],
+    }),
+    []
+  );
+
+  // Player 2 (bob) joins Seat 1 and hides a real relic -> Seat 1 unlocks for P1 Counter-Hunt!
+  const seat1Bob = {
+    seatIndex: 1,
+    humanUserKey: 'p2',
+    humanUsername: 'bob',
+    placementIsHuman: true,
+    hideSubmittedAtMs: 9000,
+    poolSourceUsername: null,
+  };
+  assert.deepEqual(
+    findPendingCounterHuntSeats({
+      mySeatIndex: 0,
+      myCompletedAtMs: 5000,
+      myHuntedHideVersionBySeat: p1Hunted,
+      seats: [seat0, seat1Bob, seat2Bot, seat3Bot],
+    }),
+    [1]
+  );
+
+  // If P1 hasn't completed initial run yet, Counter-Hunt waits until completion
+  assert.deepEqual(
+    findPendingCounterHuntSeats({
+      mySeatIndex: 0,
+      myCompletedAtMs: null,
+      myHuntedHideVersionBySeat: p1Hunted,
+      seats: [seat0, seat1Bob, seat2Bot, seat3Bot],
+    }),
+    []
+  );
+
+  // After P1 Counter-Hunts bob's hide, Seat 1 is recorded and cannot be double-farmed
+  p1Hunted['1'] = getSeatHideVersion(seat1Bob);
+  assert.deepEqual(
+    findPendingCounterHuntSeats({
+      mySeatIndex: 0,
+      myCompletedAtMs: 5000,
+      myHuntedHideVersionBySeat: p1Hunted,
+      seats: [seat0, seat1Bob, seat2Bot, seat3Bot],
+    }),
+    []
+  );
+
+  // Later Player 3 (cara) and Player 4 (dan) hide in Seats 2 & 3 -> both unlock for P1!
+  const seat2Cara = {
+    seatIndex: 2,
+    humanUserKey: 'p3',
+    humanUsername: 'cara',
+    placementIsHuman: true,
+    hideSubmittedAtMs: 12000,
+    poolSourceUsername: null,
+  };
+  const seat3Dan = {
+    seatIndex: 3,
+    humanUserKey: 'p4',
+    humanUsername: 'dan',
+    placementIsHuman: true,
+    hideSubmittedAtMs: 15000,
+    poolSourceUsername: null,
+  };
+  assert.deepEqual(
+    findPendingCounterHuntSeats({
+      mySeatIndex: 0,
+      myCompletedAtMs: 5000,
+      myHuntedHideVersionBySeat: p1Hunted,
+      seats: [seat0, seat1Bob, seat2Cara, seat3Dan],
+    }),
+    [2, 3]
+  );
 });

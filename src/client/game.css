@@ -1422,6 +1422,21 @@ body.world-loading .hud {
   border-color: rgba(250, 204, 21, 0.58);
 }
 
+.hud-tile-btn.tile-ranks.has-invite {
+  border-color: rgba(250, 204, 21, 0.96);
+  background: linear-gradient(155deg, rgba(161, 98, 7, 0.92), rgba(13, 148, 136, 0.88));
+  animation: inviteTilePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes inviteTilePulse {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(250, 204, 21, 0.42);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(250, 204, 21, 0.85);
+  }
+}
+
 .hud-tile-btn.tile-guide {
   border-color: rgba(56, 189, 248, 0.62);
 }
@@ -2442,11 +2457,33 @@ body.world-loading .hud {
   color: #04202e;
 }
 
+.invites-feed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .invites-feed-head {
   font-size: 11px;
   font-weight: 900;
   letter-spacing: 0.06em;
   color: #7dd3fc;
+}
+
+.invites-refresh-btn {
+  padding: 4px 9px;
+  font-size: 10.5px;
+}
+
+.squad-section-divider {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #7dd3fc;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(56, 189, 248, 0.22);
 }
 
 .invites-list {

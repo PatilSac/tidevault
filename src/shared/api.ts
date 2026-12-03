@@ -179,6 +179,7 @@ export type JoinGroupRequest = {
   trenchId: string;
   groupId: string;
   huntBounty?: boolean;
+  switchSquad?: boolean;
 };
 
 export type JoinGroupResponse = {

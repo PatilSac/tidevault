@@ -921,8 +921,9 @@ async function listRelevantHuntInvites(params: {
     const alreadyCompleted = Boolean(
       (mySeat && mySeat.completedAtMs !== null) || doneMap[grp.groupId] === '1'
     );
-    const isMine = inv.inviterUserKey === userKey || inv.inviterUsername === username;
-    const isDirectlyInvited = inv.invitedUsernames.includes(username);
+    const isMine = inv.inviterUserKey === userKey || inv.inviterUsername.toLowerCase() === username.toLowerCase();
+    const meLower = username.toLowerCase();
+    const isDirectlyInvited = inv.invitedUsernames.some((u) => u.toLowerCase() === meLower);
 
     // Show invites addressed to me, sent by me, or live open squad hunts with seats available
     if (!isDirectlyInvited && !isMine && (seatsOpen <= 0 || alreadyCompleted)) {
@@ -934,7 +935,12 @@ async function listRelevantHuntInvites(params: {
     const inviterNowClosest = selectClosestRankedRivals(ladder, inv.inviterUsername, 3);
     const stillInClosestBracket = isMine
       ? true
-      : inviterNowClosest.rivals.some((r) => r.username === username);
+      : inviterNowClosest.rivals.some((r) => r.username.toLowerCase() === meLower);
+
+    const inviteeRankAtInvite =
+      inv.invitedRanksAtInvite[username] ??
+      Object.entries(inv.invitedRanksAtInvite).find(([k]) => k.toLowerCase() === meLower)?.[1] ??
+      null;
 
     const evalState = evaluateHuntInviteState({
       inviteTrenchId: inv.trenchId,
@@ -944,7 +950,7 @@ async function listRelevantHuntInvites(params: {
       alreadyCompleted,
       inviterRankAtInvite: inv.inviterRankAtInvite,
       currentInviterRank,
-      inviteeRankAtInvite: inv.invitedRanksAtInvite[username] ?? null,
+      inviteeRankAtInvite,
       currentInviteeRank: currentMyRank,
       stillInClosestBracket,
     });
@@ -975,9 +981,10 @@ async function listRelevantHuntInvites(params: {
   }
 
   // Prioritize invites directly addressed to me first, then newest
+  const meLowerSort = username.toLowerCase();
   summaries.sort((a, b) => {
-    const aDirect = a.invitedUsernames.includes(username) ? 1 : 0;
-    const bDirect = b.invitedUsernames.includes(username) ? 1 : 0;
+    const aDirect = a.invitedUsernames.some((u) => u.toLowerCase() === meLowerSort) ? 1 : 0;
+    const bDirect = b.invitedUsernames.some((u) => u.toLowerCase() === meLowerSort) ? 1 : 0;
     if (aDirect !== bDirect) return bDirect - aDirect;
     return b.createdAtMs - a.createdAtMs;
   });
@@ -1232,6 +1239,47 @@ async function getActiveGroupForUser(
     return { group, seatIndex: parsed.seatIndex };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Releases an unstarted active seat when a diver switches squads or accepts a hunt invite.
+ * If the diver already hid a relic or found targets in the old squad, their progress stays safely intact
+ * while their active-squad pointer moves to the newly joined squad.
+ */
+async function vacateOrSuspendActiveSeat(
+  trenchId: string,
+  userKey: string,
+  existingActive: { group: GroupRecord; seatIndex: number }
+): Promise<void> {
+  const { group, seatIndex } = existingActive;
+  const seat = group.seats[seatIndex];
+  if (!seat || seat.humanUserKey !== userKey || seat.completedAtMs !== null) {
+    return;
+  }
+  if (!seat.placementIsHuman && seat.foundTargetSeats.length === 0) {
+    seat.humanUserKey = null;
+    seat.humanUsername = null;
+    seat.joinedAtMs = null;
+    await saveSeatRecord(group.groupId, seat);
+    await redis.hDel(`tv:seatlock:${group.groupId}`, [String(seatIndex)]);
+    const freshest = (await loadGroup(group.groupId)) ?? group;
+    const remainingHumans = countHumans(freshest);
+    if (!freshest.isBountyChallenge && remainingHumans < GROUP_MAX_PLAYERS) {
+      await redis.zAdd(`tv:open:${trenchId}`, {
+        member: freshest.groupId,
+        score: openSortScore(remainingHumans, freshest.groupSeq),
+      });
+    }
+    void realtime
+      .send(`tv_grp_${freshest.groupId}`, {
+        type: 'roster-update',
+        groupId: freshest.groupId,
+        humanMembers: freshest.seats
+          .map((s) => s.humanUsername)
+          .filter((u): u is string => Boolean(u)),
+      })
+      .catch(() => {});
   }
 }
 
@@ -1508,17 +1556,23 @@ api.post('/group/join', async (c) => {
     const userKey = userId ?? username;
     void recordUsernameToUserId(username, userId);
 
-    // Enforce trench session lock: return active unfinished group if player already has one
+    // Allow seamless switching when player explicitly picks another squad or bounty; otherwise resume active squad
     const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
     if (existingActive) {
-      const openGroups = await ensureAndListOpenGroups(trench.trenchId, dive, userKey);
-      return c.json<JoinGroupResponse>({
-        type: 'join-group',
-        ok: true,
-        message: `Resuming active squad ${existingActive.group.groupName}`,
-        activeGroup: buildActiveGroupSession(existingActive.group, existingActive.seatIndex),
-        openGroups,
-      });
+      if (
+        existingActive.group.groupId === body.groupId ||
+        (!body.switchSquad && !body.huntBounty)
+      ) {
+        const openGroups = await ensureAndListOpenGroups(trench.trenchId, dive, userKey);
+        return c.json<JoinGroupResponse>({
+          type: 'join-group',
+          ok: true,
+          message: `Resuming active squad ${existingActive.group.groupName}`,
+          activeGroup: buildActiveGroupSession(existingActive.group, existingActive.seatIndex),
+          openGroups,
+        });
+      }
+      await vacateOrSuspendActiveSeat(trench.trenchId, userKey, existingActive);
     }
 
     if (body.trenchId !== trench.trenchId) {
@@ -1892,8 +1946,9 @@ async function maybeNotifyHider(params: {
   kindTag: string;
   title: string;
   body: string;
+  directPostLink?: boolean;
 }): Promise<void> {
-  const { postId, groupId, targetUserKey, kindTag, title, body } = params;
+  const { postId, groupId, targetUserKey, kindTag, title, body, directPostLink } = params;
   if (!targetUserKey || !isRedditAccountId(targetUserKey)) return;
   try {
     const opted = await notifications.isOptedIn(targetUserKey);
@@ -1905,9 +1960,9 @@ async function maybeNotifyHider(params: {
     });
     if (lock !== 'OK') return;
 
-    const anchor = parseGroupThreadAnchor(
-      await redis.get(`tv:grpcmt:${postId}:${groupId}`)
-    );
+    const anchor = directPostLink
+      ? null
+      : parseGroupThreadAnchor(await redis.get(`tv:grpcmt:${postId}:${groupId}`));
     await notifications.enqueue({
       title,
       body,
@@ -2910,9 +2965,9 @@ api.post('/hunt-invite/create', async (c) => {
     const rankTag = closestPeerInfo.myRank !== null ? ` (Rank #${closestPeerInfo.myRank})` : '';
     const commentText =
       `🤿 **Rank-Matched Reef Hunt Invite — ${targetGroup.groupName}**\n\n` +
-      `u/${username}${rankTag} is summoning closest ranked rivals ${tagList} to hunt together in **${dive.trenchName}** (${dive.title})!\n\n` +
+      `u/${username}${rankTag} is summoning ${tagList} to hunt together in **${dive.trenchName}** (${dive.title})!\n\n` +
       `> "${customNote}"\n\n` +
-      `Open Tidevault → **🏆 Ranks → 🤝 Invites** to claim a seat in **${targetGroup.groupName}** (valid all 4h trench — even if rankings shift!).`;
+      `**How to join:** Open the Tidevault game post above and tap **🤝 JOIN u/${username}'s HUNT** (or open **🏆 Ranks → 🤝 Invites** anytime — works all 4h trench, even if rankings shift!).`;
 
     let postedCommentId: string | null = null;
     let commentPosted = false;
@@ -2980,7 +3035,8 @@ api.post('/hunt-invite/create', async (c) => {
               targetUserKey: targetUid,
               kindTag: `hunt_inv_${userKey}`,
               title: `🤝 ${username} invited you to hunt in ${targetGroup.groupName}!`,
-              body: `Closest-ranked 4-diver bracket in ${dive.trenchName}: "${customNote}"`,
+              body: `Tap to open Tidevault & join u/${username}'s 4-diver squad in ${dive.trenchName}: "${customNote}"`,
+              directPostLink: true,
             });
           }
         })().catch(() => {});
@@ -3081,21 +3137,8 @@ api.post('/hunt-invite/accept', async (c) => {
           huntInvites,
         });
       }
-      const [openGroups, huntInvites] = await Promise.all([
-        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
-        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
-      ]);
-      return c.json<AcceptHuntInviteResponse>(
-        {
-          type: 'accept-hunt-invite',
-          ok: false,
-          message: `Finish your current squad (${existingActive.group.groupName}) first before joining u/${invite.inviterUsername}'s hunt!`,
-          activeGroup: buildActiveGroupSession(existingActive.group, existingActive.seatIndex),
-          openGroups,
-          huntInvites,
-        },
-        409
-      );
+      // Seamlessly vacate unstarted auto-joined seat or suspend in-progress seat so invitees can ALWAYS join!
+      await vacateOrSuspendActiveSeat(trench.trenchId, userKey, existingActive);
     }
 
     const group = await loadGroup(invite.groupId);
@@ -3142,12 +3185,36 @@ api.post('/hunt-invite/accept', async (c) => {
       );
     }
 
+    if (alreadySeatedIdx >= 0) {
+      const activeRefKey = `tv:uactive:${trench.trenchId}:${userKey}`;
+      await redis.set(
+        activeRefKey,
+        JSON.stringify({ groupId: group.groupId, seatIndex: alreadySeatedIdx }),
+        { expiration: new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000) }
+      );
+      const [openGroups, bounties, huntInvites] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listTopBounties(trench.trenchId, username, userKey),
+        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
+      ]);
+      return c.json<AcceptHuntInviteResponse>({
+        type: 'accept-hunt-invite',
+        ok: true,
+        message: `Switched back to ${group.groupName}!`,
+        activeGroup: buildActiveGroupSession(group, alreadySeatedIdx),
+        openGroups,
+        bounties,
+        huntInvites,
+      });
+    }
+
     // Check whether rankings drifted since invite was created (we STILL honor the invite cleanly!)
     const ladder = await readCombinedRankLadder(trench.trenchId, trench.dateKey, weekKey);
     const inviterNowClosest = selectClosestRankedRivals(ladder, invite.inviterUsername, 3);
+    const meLower = username.toLowerCase();
     const rankShifted =
-      invite.invitedUsernames.includes(username) &&
-      !inviterNowClosest.rivals.some((r) => r.username === username);
+      invite.invitedUsernames.some((u) => u.toLowerCase() === meLower) &&
+      !inviterNowClosest.rivals.some((r) => r.username.toLowerCase() === meLower);
 
     // Attempt atomic seat claim in invited squad
     const seatsLockKey = `tv:seatlock:${group.groupId}`;

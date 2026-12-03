@@ -8,6 +8,7 @@ import {
   WORLD_HALF_Z,
   computeHideCraftScore,
   getArtifactForSeat,
+  getPlaneReefSpot,
   validateArtifactPlacement,
   type ArtifactKind,
   type ArtifactPlacement,
@@ -773,6 +774,24 @@ export class DiveSimulation {
         relativeBearingDeg: Number((-rel).toFixed(1)),
       };
     });
+
+    // Include the Crashed Plane Reef at the far North canyon end on the HUD compass
+    {
+      const ps = getPlaneReefSpot(this.dive);
+      const dx = ps.x - this.pos.x;
+      const dz = ps.z - this.pos.z;
+      const dist = Math.round(Math.hypot(dx, dz));
+      const targetYaw = Math.atan2(-dx, -dz);
+      let rel = ((targetYaw - this.yaw) * 180) / Math.PI;
+      while (rel > 180) rel -= 360;
+      while (rel < -180) rel += 360;
+      compassLandmarks.push({
+        emoji: '✈️',
+        label: 'Plane Reef',
+        distanceMeters: dist,
+        relativeBearingDeg: Number((-rel).toFixed(1)),
+      });
+    }
 
     return {
       matchPhase: this.matchPhase,

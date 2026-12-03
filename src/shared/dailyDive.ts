@@ -515,8 +515,35 @@ export function getChannelHalfWidth(
 ): number {
   const grottoBulge = Math.exp(-Math.pow((z - dive.grottoZ) / 34, 2)) * 14;
   const kelpBulge = Math.exp(-Math.pow((z - dive.kelpCoveZ) / 32, 2)) * 12;
+  // Wide transverse East & West cross-canyon wings in the middle of the map (+ shaped vastness)
+  const crossArmBulge = Math.exp(-Math.pow((z + 4) / 34, 2)) * 56;
   const wave = Math.sin(z * 0.042) * 3.5;
-  return dive.baseHalfWidth + grottoBulge + kelpBulge + wave;
+  return dive.baseHalfWidth + grottoBulge + kelpBulge + crossArmBulge + wave;
+}
+
+/**
+ * Deterministic position for the coral-encrusted Crashed Plane Reef at the far North end of the canyon.
+ */
+export function getPlaneReefSpot(
+  dive: Pick<
+    DailyDiveSpec,
+    | 'curveAmpA'
+    | 'curveFreqA'
+    | 'curvePhaseA'
+    | 'curveAmpB'
+    | 'curvePhaseB'
+    | 'baseHalfWidth'
+    | 'grottoZ'
+    | 'grottoSide'
+    | 'kelpCoveZ'
+    | 'kelpCoveSide'
+    | 'floorBaseDepth'
+  >
+): { x: number; y: number; z: number; yaw: number } {
+  const z = -170;
+  const x = getChannelCenterX(z, dive) + 6.5;
+  const y = getSeabedHeight(x, z, dive) + 2.4;
+  return { x, y, z, yaw: 0.42 };
 }
 
 /**
@@ -572,11 +599,12 @@ export function getSeabedHeight(
       Math.abs(Math.sin(x * 0.042 + z * 0.038)) * 9.2) *
     mountainRamp;
 
-  // Curved natural canyon cove amphitheater end walls (avoids straight flat dam walls)
+  // Curved natural canyon cove amphitheater end walls (N/S ends + E/W cross-arm perimeter cliffs)
   const coveBend = Math.pow(Math.min(1.55, absDx / Math.max(12, hw)), 1.5) * 14;
   const endWallN = smoothstep(-188 + coveBend, -236, z) * 35;
   const endWallS = smoothstep(192 - coveBend, 236, z) * 33;
-  const endWeight = clamp01((endWallN + endWallS) / 14);
+  const endWallEW = smoothstep(144, 186, Math.abs(x)) * 34;
+  const endWeight = clamp01((endWallN + endWallS + endWallEW) / 14);
   const endNoise =
     endWeight *
     (Math.sin(x * 0.085 + z * 0.065 + dive.curvePhaseA) * 5.8 +
@@ -594,6 +622,7 @@ export function getSeabedHeight(
     cliffNoise +
     endWallN +
     endWallS +
+    endWallEW +
     endNoise;
   return Math.min(SURFACE_Y + 4.5, rawHeight);
 }
@@ -625,23 +654,32 @@ export function getSandMask(
   const shiftX = dive.grottoSide * grottoFactor * 12 + dive.kelpCoveSide * kelpFactor * 10;
   const absDx = Math.abs(x - (cx + shiftX));
   const edgeFade = 1 - smoothstep(hw - 6, hw + 9, absDx);
-  const endFade = 1 - smoothstep(184, 218, Math.abs(z));
+  const endFade = (1 - smoothstep(184, 218, Math.abs(z))) * (1 - smoothstep(138, 174, Math.abs(x)));
   return clamp01(edgeFade * endFade);
 }
 
 export function classifyZoneHint(x: number, z: number, dive: DailyDiveSpec): string {
+  const planeSpot = getPlaneReefSpot(dive);
+  if (Math.hypot(x - planeSpot.x, z - planeSpot.z) < 32) {
+    return 'Near Crashed Plane Reef';
+  }
   for (const lm of dive.landmarks) {
     const d = Math.hypot(x - lm.x, z - lm.z);
     if (d < 34) {
       return `Near ${lm.name}`;
     }
   }
+  const cx = getChannelCenterX(z, dive);
+  if (Math.abs(z + 4) < 52) {
+    if (x - cx > 36) return 'East Coral Wing';
+    if (x - cx < -36) return 'West Lagoon Wing';
+  }
   const sand = getSandMask(x, z, dive);
   if (sand < 0.35) {
     return z > 0 ? 'South Cliff Ridge' : 'North Canyon Wall';
   }
   if (z > 90) return 'South Reef Shallows';
-  if (z > -20) return 'Mid Canyon Corridor';
+  if (z > -20) return 'Mid Canyon Crossroads';
   if (z > -120) return 'Northern Deep Shelf';
   return 'Deep North Basin';
 }
@@ -866,6 +904,37 @@ export function generateBotPlacementsForGroup(
           z,
           surfaceType: 'sand',
           slopeNy: 0.94,
+        };
+      },
+    },
+    {
+      // Mid-Canyon East / West Cross-Wing Coral Cove (+ arms)
+      buildPos: () => {
+        const z = -4 + (rng() - 0.5) * 44;
+        const cx = getChannelCenterX(z, dive);
+        const side = rng() < 0.5 ? -1 : 1;
+        const x = cx + side * (42 + rng() * 34);
+        return {
+          x,
+          yOffset: 0.35 + rng() * 0.4,
+          z,
+          surfaceType: 'coral',
+          slopeNy: 0.82,
+        };
+      },
+    },
+    {
+      // Far North Crashed Plane Coral Reef Wreck
+      buildPos: () => {
+        const ps = getPlaneReefSpot(dive);
+        const ang = rng() * Math.PI * 2;
+        const rad = 5 + rng() * 11;
+        return {
+          x: ps.x + Math.cos(ang) * rad,
+          yOffset: 0.4 + rng() * 0.6,
+          z: ps.z + Math.sin(ang) * rad,
+          surfaceType: 'coral',
+          slopeNy: 0.78,
         };
       },
     },

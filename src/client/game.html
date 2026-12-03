@@ -140,48 +140,48 @@
       </aside>
     </section>
 
-    <!-- Icon-First Dive Insights Overlay (Stays rock-steady over bubbling plunge -> live 3D ocean until player moves!) -->
+    <!-- Unified Dive Guide & Loading Overlay (Combines visual relic SVGs + clear 2-step mission guide; reused by ? GUIDE!) -->
     <div class="loading-overlay hidden" id="loading-overlay">
       <div class="insights-card" id="insights-card">
         <div class="insights-head">
           <div class="plunge-diver-ring" id="plunge-diver-avatar"></div>
           <div class="insights-brand">
-            <div class="splash-title">TIDEVAULT</div>
+            <div class="splash-title">TIDEVAULT · DIVE GUIDE</div>
             <span class="splash-logo-sub" id="loading-biome-pill">PREPARING 3D CORAL CANYON</span>
           </div>
         </div>
 
-        <!-- Visual 4-Artifact Silhouettes so players recognize what to hide & seek -->
+        <!-- Visual 4-Artifact + Dive Torch SVG Showcase -->
         <div class="insights-artifacts" id="insights-artifacts"></div>
 
-        <!-- Scannable Icon-First Gameplay Insights -->
+        <!-- Combined Clear 2-Step Mission Guide (Icons from loading screen + clear explanation text from help!) -->
         <div class="insights-grid">
           <div class="insight-tile">
             <span class="insight-ico">📍</span>
             <div class="insight-copy">
-              <strong>HIDE 1 RELIC</strong>
-              <span>Tap rock, coral or wreck</span>
+              <strong>1. HIDE YOUR RELIC</strong>
+              <span>Swim to coral, rocks, or wrecks &amp; tap/click to conceal your relic — it blends into nearby reef textures!</span>
             </div>
           </div>
           <div class="insight-tile">
             <span class="insight-ico">👀</span>
             <div class="insight-copy">
-              <strong>FIND 3 RIVALS</strong>
-              <span>Spot &amp; tap hidden relics</span>
+              <strong>2. FIND 3 RIVAL RELICS</strong>
+              <span>Explore the canyon, East &amp; West wings, and wrecks. Spot &amp; tap the 3 hidden artifacts to score!</span>
             </div>
           </div>
           <div class="insight-tile insight-warn">
             <span class="insight-ico">🔦</span>
             <div class="insight-copy">
-              <strong>GRAB TORCH FIRST</strong>
-              <span>Night &amp; shadows fall soon!</span>
+              <strong>GRAB DIVE TORCH FIRST</strong>
+              <span>Dusk &amp; night fall soon! Find the hidden flashlight early and press <b>L</b> / tap <b>🔦</b> in dark coves.</span>
             </div>
           </div>
           <div class="insight-tile">
             <span class="insight-ico">📡</span>
             <div class="insight-copy">
-              <strong>SONAR + CLICKS</strong>
-              <span>Ping (60s) · Hear clicks near</span>
+              <strong>SONAR (F) + CLICKS</strong>
+              <span>Ping Sonar (60s) to reveal bearings, and follow faster clicking sounds as you swim closer!</span>
             </div>
           </div>
         </div>
@@ -189,11 +189,11 @@
         <div class="insights-controls-strip">
           <span>🕹️ Left: Swim</span>
           <span>↕️ Right: Up / Down</span>
-          <span>👆 Swipe Screen: Look</span>
+          <span>👆 Swipe: Look</span>
         </div>
 
         <div class="insights-footer">
-          <div class="insights-status-row">
+          <div class="insights-status-row" id="insights-status-row">
             <span class="insights-status-dot" id="insights-status-dot"></span>
             <span class="plunge-status" id="loading-stage">Plunging beneath the waves…</span>
           </div>
@@ -213,14 +213,24 @@
     <div class="hud hidden" id="hud">
       <div class="hud-top-stack">
         <header class="hud-top">
-          <div class="hud-group">
+          <div class="hud-group hud-actions-group">
             <span class="pill pill-cyan" id="hud-squad-pill">SELECT SQUAD</span>
-            <button class="pill-btn pill-mode" id="squad-btn" type="button" title="Squad Roster & Thread">
-              👥 SQUAD
+            <button class="hud-tile-btn tile-squad" id="squad-btn" type="button" title="Squad Roster & Thread">
+              <span class="hud-tile-ico" aria-hidden="true">👥</span>
+              <span class="hud-tile-lbl">SQUAD</span>
             </button>
-            <button class="icon-btn" id="lobby-btn" type="button" title="Squads & Leaderboards">🏆</button>
-            <button class="icon-btn" id="help-btn" type="button" title="Mission Briefing &amp; Artifacts">?</button>
-            <button class="icon-btn" id="mute-btn" type="button" title="Toggle Audio (M)">🔊</button>
+            <button class="hud-tile-btn tile-ranks" id="lobby-btn" type="button" title="Squads & Leaderboards">
+              <span class="hud-tile-ico" aria-hidden="true">🏆</span>
+              <span class="hud-tile-lbl">RANKS</span>
+            </button>
+            <button class="hud-tile-btn tile-guide" id="help-btn" type="button" title="Dive Guide & Artifacts">
+              <span class="hud-tile-ico" aria-hidden="true">❓</span>
+              <span class="hud-tile-lbl">GUIDE</span>
+            </button>
+            <button class="hud-tile-btn tile-sound" id="mute-btn" type="button" title="Toggle Audio (M)">
+              <span class="hud-tile-ico" aria-hidden="true">🔊</span>
+              <span class="hud-tile-lbl">SOUND</span>
+            </button>
           </div>
 
           <div class="relic-bar" id="relic-bar" title="4 Group Artifacts & Hidden Dive Torch">
@@ -315,36 +325,7 @@
       </div>
     </div>
 
-    <!-- Pre-Dive Mission Briefing & Artifact Visual Guide -->
-    <div class="overlay hidden" id="briefing-overlay">
-      <div class="panel-card briefing-card">
-        <div class="panel-head">
-          <div>
-            <div class="panel-kicker">2-STEP EXPEDITION GUIDE</div>
-            <h2 class="panel-title" id="briefing-title">HIDE YOUR RELIC · FIND 3 OTHERS</h2>
-          </div>
-        </div>
-
-        <div class="briefing-steps">
-          <div class="briefing-step-row">
-            <span class="step-num">1</span>
-            <span><strong>Hide First:</strong> Swim to coral, rocks, or wrecks &amp; tap/click to conceal your artifact (it blends to nearby textures!).</span>
-          </div>
-          <div class="briefing-step-row">
-            <span class="step-num">2</span>
-            <span><strong>Seek &amp; Dive Torch:</strong> Use <strong>SONAR (F)</strong>, spot bioluminescent pearls/shrimp at dusk &amp; night, and grab the hidden <strong>Flashlight (L)</strong> to search dark coves!</span>
-          </div>
-        </div>
-
-        <div class="briefing-grid" id="briefing-grid"></div>
-
-        <button class="primary-btn briefing-accept-btn" id="briefing-accept-btn" type="button">
-          UNDERSTOOD · START HIDING →
-        </button>
-      </div>
-    </div>
-
-    <!-- 4-Hour Trench Lobby & Open Squad Selector -->
+    <!-- 4-Hour Trench Lobby & Open Squad Selector / Leaderboard -->
     <div class="overlay hidden" id="lobby-overlay">
       <div class="panel-card lobby-card">
         <div class="panel-head">
@@ -352,7 +333,10 @@
             <div class="panel-kicker" id="lobby-trench-kicker">4-HOUR TRENCH · OPEN SQUADS</div>
             <h2 class="panel-title" id="lobby-title">CHOOSE AN EXPEDITION SQUAD</h2>
           </div>
-          <span class="pill pill-cyan" id="lobby-countdown">3h 59m left</span>
+          <div class="panel-head-right">
+            <span class="pill pill-cyan" id="lobby-countdown">3h 59m left</span>
+            <button class="icon-btn modal-close-btn" id="lobby-close-btn" type="button" title="Close">✕</button>
+          </div>
         </div>
 
         <p class="lobby-desc" id="lobby-desc">
@@ -383,6 +367,10 @@
           <button class="tab-btn" id="lobby-tab-weekly" type="button">👑 WEEKLY</button>
         </div>
         <div class="board-list" id="lobby-board-list"></div>
+
+        <button class="insights-ready-btn overlay-dive-btn" id="lobby-dive-btn" type="button">
+          🌊 DIVE IN REEF →
+        </button>
       </div>
     </div>
 
@@ -394,7 +382,7 @@
             <div class="panel-kicker">ACTIVE SQUAD LOG</div>
             <h2 class="panel-title" id="squad-modal-title">SQUAD ROSTER</h2>
           </div>
-          <button class="icon-btn" id="squad-close-btn" type="button">✕</button>
+          <button class="icon-btn modal-close-btn" id="squad-close-btn" type="button" title="Close">✕</button>
         </div>
 
         <div class="squad-meta-box" id="squad-meta-box"></div>
@@ -429,6 +417,10 @@
         </div>
 
         <div class="thread-comments-list" id="thread-comments-list"></div>
+
+        <button class="insights-ready-btn overlay-dive-btn" id="squad-dive-btn" type="button">
+          🌊 DIVE IN REEF →
+        </button>
       </div>
     </div>
 

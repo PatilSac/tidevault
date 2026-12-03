@@ -6,6 +6,7 @@ import {
   WORLD_HALF_Z,
   getChannelCenterX,
   getChannelHalfWidth,
+  getPlaneReefSpot,
   getSandMask,
   getSeabedHeight,
   type DailyDiveSpec,
@@ -158,14 +159,14 @@ export async function buildCanyonSurfaceNetsAsync(
     }
   };
 
-  // 5 Giant sculpted rock bridges spanning directly across the expanded canyon gorge
+  // 5 Giant sculpted rock bridges across main canyon + 2 cross-wing gateway arches framing the East/West (+) arms
   const archZs = [148, 86, 28, -46, -112] as const;
   const arches: RockArchSpec[] = archZs.map((az, idx) => {
     const ax = getChannelCenterX(az, dive) + (idx % 2 === 0 ? -1.5 : 2.5);
     const floorY = getSeabedHeight(ax, az, dive);
     const hw = getChannelHalfWidth(az, dive);
     const yaw = idx % 2 === 0 ? 0.24 : -0.30;
-    const radius = hw * 0.94 + 5.5;
+    const radius = Math.min(34, hw * 0.94 + 5.5);
     const tubeR = 3.3 + (idx % 2) * 0.5;
     return {
       x: ax,
@@ -180,6 +181,28 @@ export async function buildCanyonSurfaceNetsAsync(
     };
   });
 
+  // East & West transverse gateway arches framing the wide (+) middle wings
+  const midCx = getChannelCenterX(-4, dive);
+  for (const side of [-1, 1] as const) {
+    const gx = midCx + side * 48;
+    const gz = -4 + side * 4;
+    const gFloor = getSeabedHeight(gx, gz, dive);
+    const yaw = Math.PI * 0.5 + side * 0.14;
+    const radius = 26.5;
+    const tubeR = 3.5;
+    arches.push({
+      x: gx,
+      y: gFloor - 2.0,
+      z: gz,
+      cosYaw: Math.cos(yaw),
+      sinYaw: Math.sin(yaw),
+      radius,
+      tubeR,
+      yStretch: 1.05,
+      maxBound: radius + tubeR + 4.5,
+    });
+  }
+
   // 7 Dramatic canyon rock spurs & reef plateaus jutting into the corridor margins
   const spurSpecs: Array<{ x: number; yTop: number; z: number; rx: number; rz: number }> =
     CANYON_SPUR_CONFIGS.map((s) => {
@@ -189,10 +212,12 @@ export async function buildCanyonSurfaceNetsAsync(
     });
 
   const shipLm = dive.landmarks.find((l) => l.kind === 'shipwreck');
+  const planeSpot = getPlaneReefSpot(dive);
 
-  // Keep open clear spheres around spawn & landmarks so nothing seals the path
+  // Keep open clear spheres around spawn, landmarks & Crashed Plane Reef so nothing seals the path
   const clearPoints: Array<[number, number, number]> = [
     [dive.spawn.x, dive.spawn.z, 15],
+    [planeSpot.x, planeSpot.z, 15],
     ...dive.landmarks.map((l): [number, number, number] => [l.x, l.z, l.kind === 'shipwreck' ? 10 : 14]),
   ];
 

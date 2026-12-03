@@ -121,6 +121,7 @@ const splashStartLabel = document.getElementById('splash-start-label');
 const loadingOverlay = document.getElementById('loading-overlay');
 const loadingBiomePill = document.getElementById('loading-biome-pill');
 const plungeDiverAvatar = document.getElementById('plunge-diver-avatar');
+const insightsStatusRow = document.getElementById('insights-status-row');
 const loadingStage = document.getElementById('loading-stage');
 const insightsArtifacts = document.getElementById('insights-artifacts');
 const rawInsightsReadyBtn = document.getElementById('insights-ready-btn');
@@ -146,10 +147,6 @@ const compassLandmarksEl = document.getElementById('compass-landmarks');
 const missionBanner = document.getElementById('mission-banner');
 const missionStep = document.getElementById('mission-step');
 const missionSub = document.getElementById('mission-sub');
-const briefingOverlay = document.getElementById('briefing-overlay');
-const briefingTitle = document.getElementById('briefing-title');
-const briefingGrid = document.getElementById('briefing-grid');
-const briefingAcceptBtn = document.getElementById('briefing-accept-btn');
 const sonarStrip = document.getElementById('sonar-strip');
 const hydrophonePill = document.getElementById('hydrophone-pill');
 const calloutEl = document.getElementById('callout');
@@ -186,11 +183,14 @@ const lobbyTabTrench = document.getElementById('lobby-tab-trench');
 const lobbyTabCumul = document.getElementById('lobby-tab-cumul');
 const lobbyTabWeekly = document.getElementById('lobby-tab-weekly');
 const lobbyBoardList = document.getElementById('lobby-board-list');
+const lobbyCloseBtn = document.getElementById('lobby-close-btn');
+const lobbyDiveBtn = document.getElementById('lobby-dive-btn');
 
 // Squad modal elements
 const squadOverlay = document.getElementById('squad-overlay');
 const squadModalTitle = document.getElementById('squad-modal-title');
 const squadCloseBtn = document.getElementById('squad-close-btn');
+const squadDiveBtn = document.getElementById('squad-dive-btn');
 const squadMetaBox = document.getElementById('squad-meta-box');
 const rawBottleInput = document.getElementById('bottle-input');
 const bottleInput = rawBottleInput instanceof HTMLInputElement ? rawBottleInput : null;
@@ -293,7 +293,16 @@ const audio = new OceanAudio();
 
 function syncMuteUi(muted: boolean): void {
   const icon = muted ? '🔇' : '🔊';
-  if (muteBtn) muteBtn.textContent = icon;
+  if (muteBtn) {
+    const icoEl = muteBtn.querySelector('.hud-tile-ico');
+    const lblEl = muteBtn.querySelector('.hud-tile-lbl');
+    if (icoEl && lblEl) {
+      icoEl.textContent = icon;
+      lblEl.textContent = muted ? 'MUTED' : 'SOUND';
+    } else {
+      muteBtn.textContent = icon;
+    }
+  }
   if (splashMuteBtn) splashMuteBtn.textContent = icon;
 }
 syncMuteUi(audio.isMuted());
@@ -354,8 +363,10 @@ let connectedChannel: string | null = null;
 let threadComments: ThreadSquadComment[] = [];
 
 let gameBootStarted = false;
+let worldLoaded = false;
 let insightsReady = false;
 let insightsDismissed = false;
+let loadingFadeTimer: number | null = null;
 let totalLookDragPx = 0;
 let activeWebViewMode: 'inline' | 'expanded' = initialModeGuess;
 let cachedInit: TrenchInitResponse | null = null;
@@ -1100,7 +1111,7 @@ function renderLobbyOverlay(): void {
         <span class="squad-join-pill">RESUME DIVE</span>
       `;
       resumeBtn.addEventListener('click', () => {
-        lobbyOverlay.classList.add('hidden');
+        closeAllOverlays();
       });
       lobbySquadList.appendChild(resumeBtn);
     } else {
@@ -1153,9 +1164,9 @@ function renderLobbyOverlay(): void {
         : weeklyLeaderboard
   );
 
-  debriefOverlay?.classList.add('hidden');
-  squadOverlay?.classList.add('hidden');
+  closeAllOverlays(lobbyOverlay);
   lobbyOverlay.classList.remove('hidden');
+  syncTopHudActiveState();
 }
 
 async function handleJoinGroup(groupId: string, huntBounty = false): Promise<void> {
@@ -1277,9 +1288,43 @@ function getArtifactVisualSvg(kind: ArtifactKind): string {
   }
 }
 
+function syncTopHudActiveState(): void {
+  const guideOpen = Boolean(loadingOverlay && !loadingOverlay.classList.contains('hidden') && worldLoaded);
+  const lobbyOpen = Boolean(lobbyOverlay && !lobbyOverlay.classList.contains('hidden'));
+  const squadOpen = Boolean(squadOverlay && !squadOverlay.classList.contains('hidden'));
+  helpBtn?.classList.toggle('active', guideOpen);
+  lobbyBtn?.classList.toggle('active', lobbyOpen);
+  squadBtn?.classList.toggle('active', squadOpen);
+  document.body.classList.toggle('modal-open', isAnyModalOpen());
+}
+
+function closeAllOverlays(except?: HTMLElement | null): void {
+  if (loadingFadeTimer !== null) {
+    window.clearTimeout(loadingFadeTimer);
+    loadingFadeTimer = null;
+  }
+  if (loadingOverlay && loadingOverlay !== except) {
+    loadingOverlay.classList.add('hidden');
+    loadingOverlay.classList.remove('insights-ready');
+    loadingOverlay.style.opacity = '1';
+    insightsDismissed = true;
+    insightsReady = false;
+  }
+  if (lobbyOverlay && lobbyOverlay !== except) {
+    lobbyOverlay.classList.add('hidden');
+  }
+  if (squadOverlay && squadOverlay !== except) {
+    squadOverlay.classList.add('hidden');
+  }
+  if (debriefOverlay && debriefOverlay !== except) {
+    debriefOverlay.classList.add('hidden');
+  }
+  syncTopHudActiveState();
+}
+
 function isAnyModalOpen(): boolean {
   return Boolean(
-    (briefingOverlay && !briefingOverlay.classList.contains('hidden')) ||
+    (loadingOverlay && !loadingOverlay.classList.contains('hidden')) ||
       (lobbyOverlay && !lobbyOverlay.classList.contains('hidden')) ||
       (squadOverlay && !squadOverlay.classList.contains('hidden')) ||
       (debriefOverlay && !debriefOverlay.classList.contains('hidden'))
@@ -1334,80 +1379,68 @@ function renderInsightsArtifacts(myKind: ArtifactKind | null): void {
 }
 
 function dismissDiveInsights(): void {
-  if (insightsDismissed || !insightsReady) return;
+  if (!worldLoaded) return;
   insightsDismissed = true;
   insightsReady = false;
   audio.unlockFromGesture();
   bubbleCurtain.clear(0.6);
+  if (loadingFadeTimer !== null) {
+    window.clearTimeout(loadingFadeTimer);
+    loadingFadeTimer = null;
+  }
   if (loadingOverlay) {
     loadingOverlay.style.opacity = '0';
-    window.setTimeout(() => {
+    loadingFadeTimer = window.setTimeout(() => {
+      loadingFadeTimer = null;
       loadingOverlay.classList.add('hidden');
       loadingOverlay.classList.remove('insights-ready');
       loadingOverlay.style.opacity = '1';
-    }, 240);
+      syncTopHudActiveState();
+    }, 200);
   }
+  syncTopHudActiveState();
   triggerMissionFlash(5200);
 }
 
-function openBriefingOverlay(): void {
-  if (!briefingOverlay || !activeGroup) return;
+function openDiveGuideOverlay(): void {
+  if (!loadingOverlay) return;
   if (document.pointerLockElement === canvas) {
     document.exitPointerLock?.();
   }
+  closeAllOverlays(loadingOverlay);
+  renderSnooAvatarInto(plungeDiverAvatar, honorsState.snoovatarUrl, playerState.username);
+  renderInsightsArtifacts(activeGroup?.myArtifactKind ?? null);
 
-  const myKind = activeGroup.myArtifactKind;
-  if (briefingTitle) {
-    briefingTitle.textContent =
-      activeGroup.phase === 'hide'
-        ? 'STEP 1: HIDE YOUR RELIC · STEP 2: FIND 3 OTHERS'
-        : `EXPEDITION GUIDE · FIND ${3 - activeGroup.foundSeatIndices.length} MORE`;
+  if (loadingBiomePill) {
+    loadingBiomePill.textContent = activeGroup
+      ? `${activeDive.title.toUpperCase()} · ${activeGroup.phase === 'hide' ? 'STEP 1: HIDE RELIC' : `STEP 2: FIND ${3 - activeGroup.foundSeatIndices.length} MORE`}`
+      : activeDive.title.toUpperCase();
   }
-
-  if (briefingGrid) {
-    briefingGrid.innerHTML = '';
-    const ordered: ArtifactKind[] = [
-      myKind,
-      ...ARTIFACT_SLOTS.filter((k) => k !== myKind),
-    ];
-    for (const kind of ordered) {
-      const def = ARTIFACT_CATALOG[kind];
-      const isMine = kind === myKind;
-      const card = document.createElement('div');
-      card.className = `briefing-item ${isMine ? 'mine' : 'target'}`;
-      card.innerHTML = `
-        <span class="briefing-badge">${isMine ? 'STEP 1 · YOURS TO HIDE' : 'STEP 2 · FIND LATER'}</span>
-        <div class="briefing-svg-wrap">${getArtifactVisualSvg(kind)}</div>
-        <div class="briefing-item-name">${def.emoji} ${def.shortName}</div>
-        <div class="briefing-item-desc">${def.lore}</div>
-      `;
-      briefingGrid.appendChild(card);
-    }
+  if (insightsStatusRow) {
+    insightsStatusRow.classList.add('hidden');
   }
-
-  if (briefingAcceptBtn) {
-    briefingAcceptBtn.textContent =
-      activeGroup.phase === 'hide'
-        ? 'UNDERSTOOD · START HIDING →'
-        : 'UNDERSTOOD · RESUME SEEKING →';
+  if (insightsReadyBtn) {
+    insightsReadyBtn.disabled = false;
+    insightsReadyBtn.classList.remove('loading-pending');
+    insightsReadyBtn.textContent = '🌊 DIVE IN REEF →';
   }
-
-  briefingOverlay.classList.remove('hidden');
-}
-
-function acceptBriefing(): void {
-  if (!briefingOverlay) return;
-  audio.unlockFromGesture();
-  briefingOverlay.classList.add('hidden');
-  triggerMissionFlash(6000);
+  insightsReady = true;
+  insightsDismissed = false;
+  loadingOverlay.style.opacity = '1';
+  loadingOverlay.classList.remove('hidden');
+  loadingOverlay.classList.add('insights-ready');
+  syncTopHudActiveState();
 }
 
 function startMatchFromActiveGroup(resetPosition: boolean): void {
   if (!activeGroup || !sim) return;
-  lobbyOverlay?.classList.add('hidden');
-  debriefOverlay?.classList.add('hidden');
-  squadOverlay?.classList.add('hidden');
-  briefingOverlay?.classList.add('hidden');
+  if (worldLoaded) {
+    closeAllOverlays();
+  } else {
+    lobbyOverlay?.classList.add('hidden');
+    debriefOverlay?.classList.add('hidden');
+    squadOverlay?.classList.add('hidden');
+  }
   hudEl?.classList.remove('hidden');
   controlsToast?.classList.remove('hidden');
 
@@ -1863,7 +1896,9 @@ function finishAndShowDebrief(params: {
   renderDebriefTipRow();
   syncSocialComposerUI();
   renderDebriefBoard();
+  closeAllOverlays(debriefOverlay);
   debriefOverlay?.classList.remove('hidden');
+  syncTopHudActiveState();
 
   const metaSnapshot = latestDebriefMeta;
   const myArt = getArtifactForSeat(metaSnapshot?.mySeatIndex ?? finishedGroup?.mySeatIndex ?? 0);
@@ -2183,7 +2218,9 @@ async function openSquadOverlay(): Promise<void> {
     squadPostBtn.textContent = '💬 POST TO SQUAD';
   }
   syncSocialComposerUI();
+  closeAllOverlays(squadOverlay);
   squadOverlay.classList.remove('hidden');
+  syncTopHudActiveState();
 
   let threadScope: 'squad' | 'post' = activeGroup ? 'squad' : 'post';
   let rootAuthor: string | null = null;
@@ -2560,12 +2597,15 @@ window.addEventListener('keydown', (e) => {
   const code = e.code;
   if (isAnyModalOpen()) {
     if (
-      (code === 'Enter' || code === 'Space') &&
-      briefingOverlay &&
-      !briefingOverlay.classList.contains('hidden')
+      (code === 'Enter' || code === 'Space' || code === 'Escape') &&
+      loadingOverlay &&
+      !loadingOverlay.classList.contains('hidden') &&
+      insightsReady
     ) {
       e.preventDefault();
-      acceptBriefing();
+      dismissDiveInsights();
+    } else if (code === 'Escape' && worldLoaded) {
+      closeAllOverlays();
     }
     return;
   }
@@ -2866,23 +2906,65 @@ splashWeeklyHighlight?.addEventListener('click', (e) => {
 });
 
 squadBtn?.addEventListener('click', () => {
-  void openSquadOverlay();
+  if (!worldLoaded) return;
+  if (squadOverlay && !squadOverlay.classList.contains('hidden')) {
+    closeAllOverlays();
+  } else {
+    void openSquadOverlay();
+  }
 });
 
 squadCloseBtn?.addEventListener('click', () => {
-  squadOverlay?.classList.add('hidden');
+  closeAllOverlays();
+});
+
+squadDiveBtn?.addEventListener('click', () => {
+  audio.unlockFromGesture();
+  closeAllOverlays();
 });
 
 lobbyBtn?.addEventListener('click', () => {
-  renderLobbyOverlay();
+  if (!worldLoaded) return;
+  if (lobbyOverlay && !lobbyOverlay.classList.contains('hidden')) {
+    closeAllOverlays();
+  } else {
+    renderLobbyOverlay();
+  }
+});
+
+lobbyCloseBtn?.addEventListener('click', () => {
+  closeAllOverlays();
+});
+
+lobbyDiveBtn?.addEventListener('click', () => {
+  audio.unlockFromGesture();
+  closeAllOverlays();
 });
 
 helpBtn?.addEventListener('click', () => {
-  openBriefingOverlay();
+  if (!worldLoaded) return;
+  if (loadingOverlay && !loadingOverlay.classList.contains('hidden')) {
+    dismissDiveInsights();
+  } else {
+    openDiveGuideOverlay();
+  }
 });
 
-briefingAcceptBtn?.addEventListener('click', () => {
-  acceptBriefing();
+// Tap dark modal backdrop outside any card to return cleanly to the reef
+loadingOverlay?.addEventListener('click', (e) => {
+  if (e.target === loadingOverlay && insightsReady) {
+    dismissDiveInsights();
+  }
+});
+lobbyOverlay?.addEventListener('click', (e) => {
+  if (e.target === lobbyOverlay && worldLoaded) {
+    closeAllOverlays();
+  }
+});
+squadOverlay?.addEventListener('click', (e) => {
+  if (e.target === squadOverlay && worldLoaded) {
+    closeAllOverlays();
+  }
 });
 
 insightsReadyBtn?.addEventListener('click', (e) => {
@@ -3109,6 +3191,7 @@ lobbySearchInput?.addEventListener('input', () => {
 async function initGame(): Promise<void> {
   if (gameBootStarted) return;
   gameBootStarted = true;
+  document.body.classList.add('world-loading');
   audio.ensureInit();
   renderInsightsArtifacts(null);
 
@@ -3149,14 +3232,16 @@ async function initGame(): Promise<void> {
       sim.render();
     }
     await yieldPaint();
-    setLoadingProgress(100, 'Reef ready — tap Start Swimming to dive!');
+    setLoadingProgress(100, 'Reef ready — tap Dive in Reef to swim!');
   } catch (err) {
     console.error('Ocean initialization failed:', err);
-    setLoadingProgress(100, 'Ready — tap Start Swimming to dive!');
+    setLoadingProgress(100, 'Ready — tap Dive in Reef to swim!');
     showToast('Graphics context reset — tap Lobby to retry if needed.');
   }
 
-  // Part the Dive-Splash Bubble Curtain organically upward to reveal the live 3D coral canyon behind the fixed Insights card!
+  // Part the Dive-Splash Bubble Curtain organically upward to reveal the live 3D coral canyon behind the unified Dive Guide card!
+  worldLoaded = true;
+  document.body.classList.remove('world-loading');
   insightsReady = true;
   insightsDismissed = false;
   bubbleCurtain.clear(1.05);
@@ -3165,8 +3250,9 @@ async function initGame(): Promise<void> {
     if (insightsReadyBtn) {
       insightsReadyBtn.disabled = false;
       insightsReadyBtn.classList.remove('loading-pending');
-      insightsReadyBtn.textContent = '🤿 START SWIMMING →';
+      insightsReadyBtn.textContent = '🌊 DIVE IN REEF →';
     }
+    syncTopHudActiveState();
   }
 
   void telemetry.appReady().catch(() => {});

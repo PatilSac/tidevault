@@ -1243,6 +1243,235 @@ export function buildSubmarineGeometry(): THREE.BufferGeometry {
   return builder.toBufferGeometry('aAo');
 }
 
+export function buildCrashedPlaneReefGeometry(): THREE.BufferGeometry {
+  // Original coral-encrusted sunken vintage twin-prop aircraft (~20m fuselage along X, ~24m wingspan along Z)
+  const builder = new OrganicMeshBuilder();
+  const segs = 14;
+
+  const addTubeSection = (
+    stations: ReadonlyArray<{ x: number; yc: number; rw: number; rh: number; ao: number }>,
+    capStart: boolean,
+    capEnd: boolean
+  ): void => {
+    const rings: number[][] = [];
+    for (const st of stations) {
+      const ring: number[] = [];
+      for (let s = 0; s < segs; s++) {
+        const ang = (s / segs) * Math.PI * 2;
+        const cs = Math.cos(ang);
+        const sn = Math.sin(ang);
+        // Subtle hull weathering dent ripples
+        const dent = 1 + 0.04 * Math.sin(st.x * 1.3 + ang * 3.0);
+        ring.push(builder.v(st.x, st.yc + sn * st.rh * dent, cs * st.rw * dent, st.ao));
+      }
+      rings.push(ring);
+    }
+    for (let i = 0; i < rings.length - 1; i++) {
+      const r0 = rings[i]!;
+      const r1 = rings[i + 1]!;
+      for (let s = 0; s < segs; s++) {
+        const next = (s + 1) % segs;
+        builder.quad(r0[s]!, r1[s]!, r1[next]!, r0[next]!);
+      }
+    }
+    if (capStart && rings.length > 0) {
+      const st = stations[0]!;
+      const cIdx = builder.v(st.x - 0.12, st.yc, 0, st.ao * 0.8);
+      const r = rings[0]!;
+      for (let s = 0; s < segs; s++) {
+        builder.tri(r[s]!, r[(s + 1) % segs]!, cIdx);
+      }
+    }
+    if (capEnd && rings.length > 0) {
+      const st = stations[stations.length - 1]!;
+      const cIdx = builder.v(st.x + 0.14, st.yc, 0, st.ao * 0.9);
+      const r = rings[rings.length - 1]!;
+      for (let s = 0; s < segs; s++) {
+        builder.tri(r[(s + 1) % segs]!, r[s]!, cIdx);
+      }
+    }
+  };
+
+  // 1. Forward cockpit & tapered nose section (+1.4 .. +9.2)
+  addTubeSection(
+    [
+      { x: 1.4, yc: 0.0, rw: 1.75, rh: 1.85, ao: 0.88 },
+      { x: 3.4, yc: 0.05, rw: 1.72, rh: 1.82, ao: 0.92 },
+      { x: 5.4, yc: 0.08, rw: 1.56, rh: 1.58, ao: 0.94 },
+      { x: 7.2, yc: -0.08, rw: 1.18, rh: 1.12, ao: 0.90 },
+      { x: 8.5, yc: -0.22, rw: 0.68, rh: 0.62, ao: 0.86 },
+      { x: 9.2, yc: -0.28, rw: 0.24, rh: 0.22, ao: 0.82 },
+    ],
+    false,
+    true
+  );
+
+  // Open cockpit canopy windscreen framing hoops (lets divers peek into the sunken cockpit!)
+  for (const cx of [3.9, 4.9, 5.9]) {
+    const hoop: Array<[number, number, number]> = [];
+    for (let k = 0; k <= 8; k++) {
+      const a = lerp(0.15, Math.PI - 0.15, k / 8);
+      hoop.push([cx, 1.18 + Math.sin(a) * 0.98, Math.cos(a) * 1.12]);
+    }
+    builder.tube(hoop, 0.11, 6, true);
+  }
+  builder.tube(
+    [
+      [3.6, 2.08, 0],
+      [5.0, 2.16, 0],
+      [6.2, 1.78, 0],
+    ],
+    0.11,
+    6,
+    true
+  );
+
+  // 2. Fractured mid-cabin exposed structural hull ribs (-2.2 .. +1.4) + floor keel plate
+  for (const rx of [-1.5, -0.4, 0.7]) {
+    const rib: Array<[number, number, number]> = [];
+    for (let k = 0; k <= 10; k++) {
+      const a = lerp(-Math.PI * 0.3, Math.PI * 1.15, k / 10);
+      rib.push([rx, Math.sin(a) * 1.78, Math.cos(a) * 1.72]);
+    }
+    builder.tube(rib, 0.16, 6, true);
+  }
+  builder.sweepRect(
+    [
+      [-2.4, -1.55, 0],
+      [-0.4, -1.62, 0],
+      [1.6, -1.55, 0],
+    ],
+    2.4,
+    0.34
+  );
+
+  // 3. Rear tail boom angled slightly upward from impact (-10.6 .. -2.2)
+  addTubeSection(
+    [
+      { x: -10.6, yc: 1.42, rw: 0.34, rh: 0.56, ao: 0.94 },
+      { x: -8.6, yc: 1.05, rw: 0.68, rh: 0.94, ao: 0.92 },
+      { x: -6.2, yc: 0.58, rw: 1.12, rh: 1.32, ao: 0.90 },
+      { x: -4.0, yc: 0.22, rw: 1.48, rh: 1.62, ao: 0.88 },
+      { x: -2.2, yc: 0.04, rw: 1.68, rh: 1.78, ao: 0.86 },
+    ],
+    true,
+    false
+  );
+
+  // 4. Swept Airfoil Wings (port intact +12.4m, starboard fractured at -9.4m with exposed spar ribs!)
+  // Port wing (+Z)
+  builder.sweepRect(
+    [
+      [2.2, -0.35, 1.3],
+      [1.8, -0.15, 4.6],
+      [1.2, 0.15, 8.4],
+      [0.6, 0.48, 12.2],
+    ],
+    (i) => lerp(4.1, 1.65, i / 3),
+    (i) => lerp(0.58, 0.22, i / 3),
+    () => [0, 1, 0]
+  );
+
+  // Starboard wing (-Z, bent downward slightly & snapped outboard)
+  builder.sweepRect(
+    [
+      [2.2, -0.35, -1.3],
+      [1.8, -0.38, -4.6],
+      [1.2, -0.58, -7.8],
+      [0.8, -0.78, -9.5],
+    ],
+    (i) => lerp(4.1, 2.2, i / 3),
+    (i) => lerp(0.58, 0.30, i / 3),
+    () => [0, 1, 0]
+  );
+  // Jagged exposed wing spars protruding from broken starboard wingtip
+  for (const [sx, sy, len] of [
+    [1.45, -0.72, 1.9],
+    [0.75, -0.82, 2.3],
+    [0.05, -0.76, 1.5],
+  ] as const) {
+    builder.tube(
+      [
+        [sx, sy, -9.3],
+        [sx - 0.18, sy - 0.15, -9.3 - len],
+      ],
+      0.13,
+      6,
+      true
+    );
+  }
+
+  // 5. Twin Radial Engine Nacelles & Bent 3-Blade Propellers on both wings
+  for (const side of [-1, 1] as const) {
+    const ez = side * 4.55;
+    const ey = side > 0 ? -0.18 : -0.38;
+    const nacRings: number[][] = [];
+    const nacStations: ReadonlyArray<[number, number]> = [
+      [1.8, 0.52],
+      [3.2, 0.86],
+      [4.7, 0.88],
+      [5.35, 0.62],
+    ];
+    for (const [nx, nr] of nacStations) {
+      const r: number[] = [];
+      for (let s = 0; s < 10; s++) {
+        const a = (s / 10) * Math.PI * 2;
+        r.push(builder.v(nx, ey + Math.sin(a) * nr, ez + Math.cos(a) * nr, 0.90));
+      }
+      nacRings.push(r);
+    }
+    for (let i = 0; i < nacRings.length - 1; i++) {
+      const r0 = nacRings[i]!;
+      const r1 = nacRings[i + 1]!;
+      for (let s = 0; s < 10; s++) {
+        const nxt = (s + 1) % 10;
+        builder.quad(r0[s]!, r1[s]!, r1[nxt]!, r0[nxt]!);
+      }
+    }
+    // Propeller hub & 3 impact-bent blades
+    for (let b = 0; b < 3; b++) {
+      const ang = (b / 3) * Math.PI * 2 + (side > 0 ? 0.35 : 0.95);
+      const bentBack = b === 1 ? -0.58 : -0.14;
+      builder.sweepRect(
+        [
+          [5.4, ey, ez],
+          [5.48 + bentBack * 0.4, ey + Math.sin(ang) * 0.85, ez + Math.cos(ang) * 0.85],
+          [5.42 + bentBack, ey + Math.sin(ang) * 1.62, ez + Math.cos(ang) * 1.62],
+        ],
+        0.24,
+        0.07
+      );
+    }
+  }
+
+  // 6. Iconic Tall Swept Vertical Tail Fin & Twin Horizontal Tailplanes
+  builder.sweepRect(
+    [
+      [-8.6, 1.35, 0],
+      [-9.3, 2.95, 0],
+      [-9.9, 4.65, 0],
+      [-10.3, 5.75, 0],
+    ],
+    (i) => lerp(2.8, 1.25, i / 3),
+    (i) => lerp(0.42, 0.18, i / 3),
+    () => [0, 0, 1]
+  );
+  for (const side of [-1, 1] as const) {
+    builder.sweepRect(
+      [
+        [-9.2, 1.48, side * 0.4],
+        [-9.6, 1.56, side * 2.2],
+        [-10.0, 1.64, side * 4.3],
+      ],
+      (i) => lerp(1.9, 0.95, i / 2),
+      (i) => lerp(0.28, 0.14, i / 2),
+      () => [0, 1, 0]
+    );
+  }
+
+  return builder.toBufferGeometry('aAo');
+}
+
 export function buildAnchorAndChainGeometry(): THREE.BufferGeometry {
   const builder = new OrganicMeshBuilder();
 

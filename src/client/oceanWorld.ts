@@ -7,6 +7,7 @@ import {
   getArtifactForSeat,
   getChannelCenterX,
   getChannelHalfWidth,
+  getPlaneReefSpot,
   getSandMask,
   type ArtifactKind,
   type ArtifactPlacement,
@@ -23,6 +24,7 @@ import {
   buildBiolumeShrimpGeometry,
   buildCoralBranchGeometry,
   buildCoralCathedralGeometry,
+  buildCrashedPlaneReefGeometry,
   buildDolphinGeometry,
   buildErodedRockGeometry,
   buildFishGeometry,
@@ -1558,6 +1560,15 @@ export async function buildOceanWorldAsync(
     [-142, 13.5, true],
     [-158, -13.5, false],
     [-172, 12, true],
+    // East & West (+) mid-canyon wing kelp cathedrals filling horizontal expanse
+    [16, 44, true],
+    [4, 62, false],
+    [-8, 52, true],
+    [-22, 42, false],
+    [12, -46, false],
+    [0, -64, true],
+    [-12, -52, true],
+    [-24, -40, false],
   ];
   for (const [tz, sideOff, irid] of sightlineTowerSpots) {
     const tx = getChannelCenterX(tz, dive) + sideOff;
@@ -2049,6 +2060,136 @@ export async function buildOceanWorldAsync(
     }
   }
 
+  // 8e. Crashed Vintage Twin-Prop Plane Coral Reef (far North end of canyon!)
+  {
+    const ps = getPlaneReefSpot(dive);
+    const planeY = terrain.sampleFloorY(ps.x, ps.z) + 2.35;
+    const planeGeo = ensureAoAttribute(buildCrashedPlaneReefGeometry(), 0.90);
+    const planeMesh = new THREE.Mesh(planeGeo, stoneMat);
+    planeMesh.position.set(ps.x, planeY, ps.z);
+    planeMesh.rotation.set(-0.20, ps.yaw, -0.16);
+    planeMesh.updateMatrixWorld(true);
+    scene.add(planeMesh);
+    registerPickMesh(planeMesh, 'rock');
+    disposables.push(planeGeo);
+
+    const pWorld = (lx: number, ly: number, lz: number): [number, number, number] => {
+      const v = new THREE.Vector3(lx, ly, lz).applyMatrix4(planeMesh.matrixWorld);
+      return [v.x, v.y, v.z];
+    };
+
+    // Solid airframe colliders: fuselage, port wing, starboard wing, vertical tailfin
+    const fA = pWorld(1.6, 0, 0);
+    const fB = pWorld(8.6, -0.1, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: fA[0],
+      ay: fA[1],
+      az: fA[2],
+      bx: fB[0],
+      by: fB[1],
+      bz: fB[2],
+      r: 1.75,
+    });
+    const tA = pWorld(-10.2, 1.3, 0);
+    const tB = pWorld(-2.4, 0.1, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: tA[0],
+      ay: tA[1],
+      az: tA[2],
+      bx: tB[0],
+      by: tB[1],
+      bz: tB[2],
+      r: 1.45,
+    });
+    const pwA = pWorld(2.0, -0.2, 1.6);
+    const pwB = pWorld(0.7, 0.45, 11.8);
+    registerCollider({
+      kind: 'capsule',
+      ax: pwA[0],
+      ay: pwA[1],
+      az: pwA[2],
+      bx: pwB[0],
+      by: pwB[1],
+      bz: pwB[2],
+      r: 1.25,
+    });
+    const swA = pWorld(2.0, -0.3, -1.6);
+    const swB = pWorld(0.9, -0.75, -9.4);
+    registerCollider({
+      kind: 'capsule',
+      ax: swA[0],
+      ay: swA[1],
+      az: swA[2],
+      bx: swB[0],
+      by: swB[1],
+      bz: swB[2],
+      r: 1.25,
+    });
+    const finA = pWorld(-9.0, 1.6, 0);
+    const finB = pWorld(-10.1, 5.5, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: finA[0],
+      ay: finA[1],
+      az: finA[2],
+      bx: finB[0],
+      by: finB[1],
+      bz: finB[2],
+      r: 0.95,
+    });
+
+    // Living reef overgrowth: thriving colorful corals & tube sponges encrusting the crashed plane's wings, engines & tail!
+    const planeCoralGeo = ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 777, false), 0.95);
+    const planeSpongeGeo = ensureAoAttribute(buildTubeSpongeGeometry(dive.seed + 789), 0.94);
+    const reefSpots: ReadonlyArray<[number, number, number, number, boolean]> = [
+      [2.1, 0.15, 2.8, 1.65, false],
+      [1.6, 0.30, 6.2, 1.85, true],
+      [1.0, 0.55, 9.8, 1.45, false],
+      [1.9, -0.05, -3.1, 1.70, true],
+      [1.3, -0.25, -6.8, 1.55, false],
+      [4.2, 0.72, 4.5, 1.35, true],
+      [4.2, 0.52, -4.5, 1.30, false],
+      [6.4, 1.25, 0.4, 1.40, true],
+      [2.8, 1.75, -0.5, 1.25, false],
+      [-0.5, -1.35, 0.2, 1.45, true],
+      [-3.8, 1.65, 0.3, 1.50, false],
+      [-6.8, 1.75, -0.2, 1.40, true],
+      [-9.2, 2.95, 0.15, 1.15, false],
+      [-9.6, 1.75, 2.6, 1.25, true],
+      [-9.6, 1.75, -2.5, 1.20, false],
+    ];
+    const coralOnly = reefSpots.filter((s) => !s[4]);
+    const spongeOnly = reefSpots.filter((s) => s[4]);
+    const pcInst = new THREE.InstancedMesh(planeCoralGeo, coralMat, coralOnly.length);
+    const psInst = new THREE.InstancedMesh(planeSpongeGeo, spongeMat, spongeOnly.length);
+    pcInst.frustumCulled = false;
+    psInst.frustumCulled = false;
+
+    const placeOnPlane = (
+      inst: THREE.InstancedMesh,
+      list: ReadonlyArray<[number, number, number, number, boolean]>
+    ): void => {
+      for (let i = 0; i < list.length; i++) {
+        const [lx, ly, lz, sc] = list[i]!;
+        const [wx, wy, wz] = pWorld(lx, ly, lz);
+        dummy.position.set(wx, wy, wz);
+        dummy.rotation.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35);
+        dummy.scale.set(sc, sc * (0.9 + rng() * 0.3), sc);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+        registerPickInstance(inst, i, dummy.matrix, sc * 1.2, 'coral');
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      scene.add(inst);
+    };
+    placeOnPlane(pcInst, coralOnly);
+    placeOnPlane(psInst, spongeOnly);
+    disposables.push(planeCoralGeo, planeSpongeGeo);
+  }
+
   // Track dynamic creature orbits for solid Manta Ray & Dolphin collision avoidance
   await yieldPaintFrame();
   const creatureOrbits: DynamicCreatureOrbit[] = [];
@@ -2168,9 +2309,20 @@ export async function buildOceanWorldAsync(
   const fishParam = new Float32Array(TOTAL_FISH * 4);
 
   for (let s = 0; s < SCHOOL_COUNT; s++) {
-    const bz = 176 - s * (348 / Math.max(1, SCHOOL_COUNT - 1)) + (rng() - 0.5) * 5;
-    const cx = getChannelCenterX(bz, dive);
-    const bx = cx + (rng() - 0.5) * 11;
+    // Route 4 schools into the wide East & West (+) mid-canyon wings so horizontal wings feel alive!
+    let bz: number;
+    let bx: number;
+    if (s >= SCHOOL_COUNT - 4) {
+      const wingIdx = s - (SCHOOL_COUNT - 4);
+      const wingSide = wingIdx % 2 === 0 ? 1 : -1;
+      bz = -4 + (wingIdx < 2 ? -14 : 14) + (rng() - 0.5) * 10;
+      bx = getChannelCenterX(bz, dive) + wingSide * (46 + rng() * 24);
+    } else {
+      const mainCount = Math.max(2, SCHOOL_COUNT - 4);
+      bz = 176 - s * (348 / Math.max(1, mainCount - 1)) + (rng() - 0.5) * 5;
+      const cx = getChannelCenterX(bz, dive);
+      bx = cx + (rng() - 0.5) * 11;
+    }
     const floorHere = terrain.sampleFloorY(bx, bz);
     const by = Math.min(SURFACE_Y - 6.0, Math.max(floorHere + 4.5, -20.0 - (s % 4) * 3.8));
     const rad = 8 + rng() * 10;

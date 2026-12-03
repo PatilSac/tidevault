@@ -36,9 +36,10 @@ export class OceanAudio {
   })();
   private musicMuted = (() => {
     try {
-      return typeof localStorage !== 'undefined' && localStorage.getItem('tv_music_muted') === '1';
+      // Music starts muted by default; only unmuted when the player explicitly turns it on
+      return typeof localStorage === 'undefined' || localStorage.getItem('tv_music_muted') !== '0';
     } catch {
-      return false;
+      return true;
     }
   })();
   private musicEl: HTMLAudioElement | null = null;

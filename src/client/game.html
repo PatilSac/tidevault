@@ -18,16 +18,27 @@
     <!-- Glass-Wall Live 3D Ocean Startup Showcase -->
     <section class="inline-splash hidden" id="inline-splash">
 
-      <!-- Top-Right Sound / Mute Toggle directly on top of the startup screen -->
-      <button
-        class="splash-mute-btn"
-        id="splash-mute-btn"
-        type="button"
-        title="Toggle Sound (M)"
-        aria-label="Toggle Sound"
-      >
-        🔊
-      </button>
+      <!-- Top-Right Music & Sound Audio Controls directly on top of the startup screen -->
+      <div class="splash-audio-bar">
+        <button
+          class="splash-mute-btn"
+          id="splash-music-btn"
+          type="button"
+          title="Toggle Ocean Music (B)"
+          aria-label="Toggle Ocean Music"
+        >
+          🎵
+        </button>
+        <button
+          class="splash-mute-btn"
+          id="splash-mute-btn"
+          type="button"
+          title="Toggle All Sound (M)"
+          aria-label="Toggle Sound"
+        >
+          🔊
+        </button>
+      </div>
 
       <!-- Crystal-Clear Aquarium Glass Wall Overlay over the Open 3D Ocean -->
       <div class="glass-wall-frame" aria-hidden="true">
@@ -140,7 +151,7 @@
       </aside>
     </section>
 
-    <!-- Unified Dive Guide & Loading Overlay (Combines visual relic SVGs + clear 2-step mission guide; reused by ? GUIDE!) -->
+    <!-- Unified Dive Guide & Loading Overlay (Viewport-locked with pinned Dive in Reef button — zero iPhone scroll!) -->
     <div class="loading-overlay hidden" id="loading-overlay">
       <div class="insights-card" id="insights-card">
         <div class="insights-head">
@@ -151,45 +162,47 @@
           </div>
         </div>
 
-        <!-- Visual 4-Artifact + Dive Torch SVG Showcase -->
-        <div class="insights-artifacts" id="insights-artifacts"></div>
+        <div class="insights-body">
+          <!-- Visual 4-Artifact + Dive Torch SVG Showcase -->
+          <div class="insights-artifacts" id="insights-artifacts"></div>
 
-        <!-- Combined Clear 2-Step Mission Guide (Icons from loading screen + clear explanation text from help!) -->
-        <div class="insights-grid">
-          <div class="insight-tile">
-            <span class="insight-ico">📍</span>
-            <div class="insight-copy">
-              <strong>1. HIDE YOUR RELIC</strong>
-              <span>Swim to coral, rocks, or wrecks &amp; tap/click to conceal your relic — it blends into nearby reef textures!</span>
+          <!-- Combined Clear 2x2 Mission Guide (Visual icons + crystal-clear instructions, fits iPhone with zero scroll!) -->
+          <div class="insights-grid">
+            <div class="insight-tile">
+              <span class="insight-ico">📍</span>
+              <div class="insight-copy">
+                <strong>1. HIDE RELIC</strong>
+                <span>Tap rock, coral or wreck — it blends into the reef!</span>
+              </div>
+            </div>
+            <div class="insight-tile">
+              <span class="insight-ico">👀</span>
+              <div class="insight-copy">
+                <strong>2. FIND 3 RIVALS</strong>
+                <span>Explore canyon, + wings &amp; wrecks to spot all 3.</span>
+              </div>
+            </div>
+            <div class="insight-tile insight-warn">
+              <span class="insight-ico">🔦</span>
+              <div class="insight-copy">
+                <strong>GRAB TORCH 1ST</strong>
+                <span>Night falls soon! Grab early &amp; tap <b>🔦</b> in dark coves.</span>
+              </div>
+            </div>
+            <div class="insight-tile">
+              <span class="insight-ico">📡</span>
+              <div class="insight-copy">
+                <strong>SONAR + CLICKS</strong>
+                <span>Ping Sonar (60s) &amp; follow faster clicks nearby!</span>
+              </div>
             </div>
           </div>
-          <div class="insight-tile">
-            <span class="insight-ico">👀</span>
-            <div class="insight-copy">
-              <strong>2. FIND 3 RIVAL RELICS</strong>
-              <span>Explore the canyon, East &amp; West wings, and wrecks. Spot &amp; tap the 3 hidden artifacts to score!</span>
-            </div>
-          </div>
-          <div class="insight-tile insight-warn">
-            <span class="insight-ico">🔦</span>
-            <div class="insight-copy">
-              <strong>GRAB DIVE TORCH FIRST</strong>
-              <span>Dusk &amp; night fall soon! Find the hidden flashlight early and press <b>L</b> / tap <b>🔦</b> in dark coves.</span>
-            </div>
-          </div>
-          <div class="insight-tile">
-            <span class="insight-ico">📡</span>
-            <div class="insight-copy">
-              <strong>SONAR (F) + CLICKS</strong>
-              <span>Ping Sonar (60s) to reveal bearings, and follow faster clicking sounds as you swim closer!</span>
-            </div>
-          </div>
-        </div>
 
-        <div class="insights-controls-strip">
-          <span>🕹️ Left: Swim</span>
-          <span>↕️ Right: Up / Down</span>
-          <span>👆 Swipe: Look</span>
+          <div class="insights-controls-strip">
+            <span>🕹️ Swim</span>
+            <span>↕️ Up / Down</span>
+            <span>👆 Swipe: Look</span>
+          </div>
         </div>
 
         <div class="insights-footer">
@@ -219,7 +232,7 @@
               <span class="hud-tile-ico" aria-hidden="true">👥</span>
               <span class="hud-tile-lbl">SQUAD</span>
             </button>
-            <button class="hud-tile-btn tile-ranks" id="lobby-btn" type="button" title="Squads & Leaderboards">
+            <button class="hud-tile-btn tile-ranks" id="lobby-btn" type="button" title="Squads, Invites & Leaderboards">
               <span class="hud-tile-ico" aria-hidden="true">🏆</span>
               <span class="hud-tile-lbl">RANKS</span>
             </button>
@@ -227,7 +240,11 @@
               <span class="hud-tile-ico" aria-hidden="true">❓</span>
               <span class="hud-tile-lbl">GUIDE</span>
             </button>
-            <button class="hud-tile-btn tile-sound" id="mute-btn" type="button" title="Toggle Audio (M)">
+            <button class="hud-tile-btn tile-music" id="music-btn" type="button" title="Toggle Ocean Music (B)">
+              <span class="hud-tile-ico" aria-hidden="true">🎵</span>
+              <span class="hud-tile-lbl">MUSIC</span>
+            </button>
+            <button class="hud-tile-btn tile-sound" id="mute-btn" type="button" title="Toggle All Sound (M)">
               <span class="hud-tile-ico" aria-hidden="true">🔊</span>
               <span class="hud-tile-lbl">SOUND</span>
             </button>
@@ -249,7 +266,7 @@
             </button>
           </div>
 
-          <div class="hud-group">
+          <div class="hud-group hud-telemetry-group">
             <span class="pill pill-cyan" id="hud-light-pill">☀️ SUNLIT</span>
             <span class="pill pill-slate" id="hud-depth">⚓ 18m</span>
             <span class="pill pill-amber" id="hud-time">0.0s</span>
@@ -325,7 +342,7 @@
       </div>
     </div>
 
-    <!-- 4-Hour Trench Lobby & Open Squad Selector / Leaderboard -->
+    <!-- 4-Hour Trench Lobby: Viewport-Locked Tabbed Squads / Rank-Matched Invites / Leaderboard -->
     <div class="overlay hidden" id="lobby-overlay">
       <div class="panel-card lobby-card">
         <div class="panel-head">
@@ -339,42 +356,80 @@
           </div>
         </div>
 
-        <p class="lobby-desc" id="lobby-desc">
-          Pick any open squad (max 4 divers; full squads are hidden automatically).
-          First hide your assigned relic, then uncover the 3 others hidden across the canyon!
-        </p>
-
-        <div class="passport-strip hidden" id="lobby-passport-bar"></div>
-
-        <div class="bounty-section hidden" id="lobby-bounty-wrap">
-          <div class="bounty-head">💀 UNSOLVED TRENCH BOUNTIES (+400 BONUS)</div>
-          <div class="bounty-list" id="lobby-bounty-list"></div>
+        <!-- Compact 3-Section Switcher so Squads, Rank-Matched Invites & Leaderboard never require long scrolling -->
+        <div class="modal-view-tabs" id="lobby-view-tabs">
+          <button class="view-tab-btn active" id="lobby-view-squads" type="button">🤿 SQUADS</button>
+          <button class="view-tab-btn" id="lobby-view-invites" type="button">🤝 INVITES</button>
+          <button class="view-tab-btn" id="lobby-view-ranks" type="button">🏆 RANKS</button>
         </div>
 
-        <input
-          class="lobby-search"
-          id="lobby-search-input"
-          type="search"
-          maxlength="48"
-          placeholder="Search squad name or u/username…"
-        />
+        <div class="panel-scroll-body">
+          <!-- Pane 1: Open Squads & Active Unplayed Bounties -->
+          <div class="modal-pane" id="lobby-pane-squads">
+            <p class="lobby-desc" id="lobby-desc">
+              Pick any open squad (max 4 divers). Hide your relic, then find the 3 others!
+            </p>
+            <div class="passport-strip hidden" id="lobby-passport-bar"></div>
+            <div class="bounty-section hidden" id="lobby-bounty-wrap">
+              <div class="bounty-head">💀 LIVE UNSOLVED BOUNTIES (+400 BONUS)</div>
+              <div class="bounty-list" id="lobby-bounty-list"></div>
+            </div>
+            <input
+              class="lobby-search"
+              id="lobby-search-input"
+              type="search"
+              maxlength="48"
+              placeholder="Search squad name or u/username…"
+            />
+            <div class="squad-list" id="lobby-squad-list"></div>
+          </div>
 
-        <div class="squad-list" id="lobby-squad-list"></div>
+          <!-- Pane 2: Closest-4 Rank-Matched Rivals Batch & Active Hunt Invites -->
+          <div class="modal-pane hidden" id="lobby-pane-invites">
+            <div class="rivals-batch-box">
+              <div class="rivals-batch-head">
+                <strong>🤝 CLOSEST-4 RANK-MATCHED RIVALS</strong>
+                <span class="rivals-batch-sub">Invite your nearest ranked divers via Reddit comment — valid all 4h trench even if ranks shift!</span>
+              </div>
+              <div class="rivals-peer-chips" id="lobby-rivals-chips"></div>
+              <div class="invite-compose-row">
+                <input
+                  class="social-input"
+                  id="hunt-invite-note-input"
+                  type="text"
+                  maxlength="100"
+                  placeholder="Optional hunt callout (e.g. 'Who's diving with me?')"
+                />
+                <button class="mini-btn invite-send-btn" id="hunt-invite-send-btn" type="button">
+                  📣 INVITE &amp; POST
+                </button>
+              </div>
+            </div>
 
-        <div class="board-tabs">
-          <button class="tab-btn active" id="lobby-tab-trench" type="button">🏆 4H TRENCH</button>
-          <button class="tab-btn" id="lobby-tab-cumul" type="button">📈 TODAY</button>
-          <button class="tab-btn" id="lobby-tab-weekly" type="button">👑 WEEKLY</button>
+            <div class="invites-feed-head">📬 ACTIVE TRENCH HUNT INVITES</div>
+            <div class="invites-list" id="lobby-invites-list"></div>
+          </div>
+
+          <!-- Pane 3: Leaderboards -->
+          <div class="modal-pane hidden" id="lobby-pane-ranks">
+            <div class="board-tabs">
+              <button class="tab-btn active" id="lobby-tab-trench" type="button">🏆 4H TRENCH</button>
+              <button class="tab-btn" id="lobby-tab-cumul" type="button">📈 TODAY</button>
+              <button class="tab-btn" id="lobby-tab-weekly" type="button">👑 WEEKLY</button>
+            </div>
+            <div class="board-list" id="lobby-board-list"></div>
+          </div>
         </div>
-        <div class="board-list" id="lobby-board-list"></div>
 
-        <button class="insights-ready-btn overlay-dive-btn" id="lobby-dive-btn" type="button">
-          🌊 DIVE IN REEF →
-        </button>
+        <div class="modal-pinned-footer">
+          <button class="insights-ready-btn overlay-dive-btn" id="lobby-dive-btn" type="button">
+            🌊 DIVE IN REEF →
+          </button>
+        </div>
       </div>
     </div>
 
-    <!-- Squad Roster & Reddit Thread Identification Modal -->
+    <!-- Squad Roster & Reddit Thread Identification Modal (Pinned Header + Pinned Dive Button) -->
     <div class="overlay hidden" id="squad-overlay">
       <div class="panel-card squad-card">
         <div class="panel-head">
@@ -385,46 +440,50 @@
           <button class="icon-btn modal-close-btn" id="squad-close-btn" type="button" title="Close">✕</button>
         </div>
 
-        <div class="squad-meta-box" id="squad-meta-box"></div>
+        <div class="panel-scroll-body">
+          <div class="squad-meta-box" id="squad-meta-box"></div>
 
-        <div class="bottle-bar">
-          <input
-            class="social-input"
-            id="bottle-input"
-            type="text"
-            maxlength="120"
-            placeholder="Drop a floating 3D bottle tease at your spot…"
-          />
-          <button class="mini-btn" id="bottle-drop-btn" type="button">🍾 DROP BOTTLE</button>
-        </div>
-
-        <div class="social-composer">
-          <div class="composer-input-row">
+          <div class="bottle-bar">
             <input
               class="social-input"
-              id="squad-quip-input"
+              id="bottle-input"
               type="text"
               maxlength="120"
-              placeholder="Optional custom note or tease for your squad…"
+              placeholder="Drop a floating 3D bottle tease at your spot…"
             />
-            <img class="composer-thumb hidden" id="squad-media-preview" alt="Auto-attached reef preview" />
+            <button class="mini-btn" id="bottle-drop-btn" type="button">🍾 DROP</button>
           </div>
+
+          <div class="social-composer">
+            <div class="composer-input-row">
+              <input
+                class="social-input"
+                id="squad-quip-input"
+                type="text"
+                maxlength="120"
+                placeholder="Optional custom note or tease for your squad…"
+              />
+              <img class="composer-thumb hidden" id="squad-media-preview" alt="Auto-attached reef preview" />
+            </div>
+          </div>
+
+          <div class="thread-head-row">
+            <span class="panel-kicker" id="thread-scope-label">SQUAD THREAD · REPLIES LINK TOGETHER</span>
+            <button class="mini-btn" id="squad-post-btn" type="button">💬 POST TO SQUAD</button>
+          </div>
+
+          <div class="thread-comments-list" id="thread-comments-list"></div>
         </div>
 
-        <div class="thread-head-row">
-          <span class="panel-kicker" id="thread-scope-label">SQUAD THREAD · REPLIES LINK TOGETHER</span>
-          <button class="mini-btn" id="squad-post-btn" type="button">💬 POST TO SQUAD</button>
+        <div class="modal-pinned-footer">
+          <button class="insights-ready-btn overlay-dive-btn" id="squad-dive-btn" type="button">
+            🌊 DIVE IN REEF →
+          </button>
         </div>
-
-        <div class="thread-comments-list" id="thread-comments-list"></div>
-
-        <button class="insights-ready-btn overlay-dive-btn" id="squad-dive-btn" type="button">
-          🌊 DIVE IN REEF →
-        </button>
       </div>
     </div>
 
-    <!-- Post-Match Scoreboard & Replay Hub -->
+    <!-- Post-Match End Screen (Viewport-Locked Tabbed Summary + Pinned Join/Invite Actions — Zero iPhone Scroll!) -->
     <div class="overlay hidden" id="debrief-overlay">
       <div class="panel-card debrief-card">
         <div class="debrief-hero">
@@ -440,72 +499,94 @@
           </div>
         </div>
 
-        <p class="debrief-tip" id="debrief-tip"></p>
-        <div class="badges-row" id="debrief-badges"></div>
-        <div class="passport-strip hidden" id="debrief-passport-row"></div>
-
         <div class="stats-grid">
           <div class="stat-tile">
-            <span class="stat-k">SEEK PTS</span>
+            <span class="stat-k">SEEK</span>
             <span class="stat-v" id="d-seek">3,420</span>
           </div>
           <div class="stat-tile">
-            <span class="stat-k">HIDE CRAFT</span>
+            <span class="stat-k">CRAFT</span>
             <span class="stat-v" id="d-craft">1,120</span>
           </div>
           <div class="stat-tile">
-            <span class="stat-k">LIVE DEFENSE</span>
+            <span class="stat-k">DEFENSE</span>
             <span class="stat-v" id="d-defense">0</span>
           </div>
           <div class="stat-tile">
-            <span class="stat-k">SEEK TIME</span>
+            <span class="stat-k">TIME</span>
             <span class="stat-v" id="d-time">64.2s</span>
           </div>
         </div>
 
-        <div class="codex-grid four-cols" id="debrief-codex"></div>
-
-        <div class="tip-row-wrap hidden" id="debrief-tip-wrap">
-          <span class="composer-lbl">🎭 RATE SNEAKIEST HIDES (+150 PTS TO SQUADMATE):</span>
-          <div class="tip-chips-row" id="debrief-tip-row"></div>
+        <div class="modal-view-tabs" id="debrief-view-tabs">
+          <button class="view-tab-btn active" id="debrief-view-summary" type="button">🎯 SUMMARY</button>
+          <button class="view-tab-btn" id="debrief-view-ranks" type="button">🏆 RANKS &amp; RIVALS</button>
         </div>
 
-        <div class="social-composer">
-          <div class="composer-input-row">
-            <input
-              class="social-input"
-              id="debrief-quip-input"
-              type="text"
-              maxlength="120"
-              placeholder="Optional cheeky message for the thread (we’ll tease your squadmates too)…"
-            />
-            <img class="composer-thumb hidden" id="debrief-media-preview" alt="High-res dive postcard preview" />
+        <div class="panel-scroll-body">
+          <!-- End Screen Tab 1: Match Summary & Share -->
+          <div class="modal-pane" id="debrief-pane-summary">
+            <p class="debrief-tip" id="debrief-tip"></p>
+            <div class="badges-row" id="debrief-badges"></div>
+            <div class="passport-strip hidden" id="debrief-passport-row"></div>
+            <div class="codex-grid four-cols" id="debrief-codex"></div>
+            <div class="tip-row-wrap hidden" id="debrief-tip-wrap">
+              <span class="composer-lbl">🎭 RATE SNEAKIEST HIDES (+150 PTS TO SQUADMATE):</span>
+              <div class="tip-chips-row" id="debrief-tip-row"></div>
+            </div>
+            <div class="social-composer">
+              <div class="composer-input-row">
+                <input
+                  class="social-input"
+                  id="debrief-quip-input"
+                  type="text"
+                  maxlength="120"
+                  placeholder="Optional cheeky note for the Reddit thread…"
+                />
+                <img class="composer-thumb hidden" id="debrief-media-preview" alt="High-res dive postcard preview" />
+              </div>
+            </div>
+            <div class="honor-banner hidden" id="honor-banner">
+              <span id="honor-text"></span>
+              <button class="mini-btn" id="honor-claim-btn" type="button">EQUIP FLAIR</button>
+            </div>
+          </div>
+
+          <!-- End Screen Tab 2: Live Ranks & Closest-4 Rivals -->
+          <div class="modal-pane hidden" id="debrief-pane-ranks">
+            <div class="rivals-batch-box compact">
+              <div class="rivals-batch-head">
+                <strong>🤝 CLOSEST-4 RANK-MATCHED RIVALS</strong>
+                <span class="rivals-batch-sub">Challenge your nearest ranked divers together!</span>
+              </div>
+              <div class="rivals-peer-chips" id="debrief-rivals-chips"></div>
+            </div>
+            <div class="board-section">
+              <div class="board-tabs">
+                <button class="tab-btn active" id="debrief-tab-trench" type="button">🏆 4H TRENCH</button>
+                <button class="tab-btn" id="debrief-tab-cumul" type="button">📈 TODAY</button>
+                <button class="tab-btn" id="debrief-tab-weekly" type="button">👑 WEEKLY</button>
+              </div>
+              <div class="board-head">
+                <span id="board-title">4-HOUR TRENCH LEADERS</span>
+                <span id="board-rank">—</span>
+              </div>
+              <div class="board-list" id="board-list"></div>
+            </div>
           </div>
         </div>
 
-        <div class="honor-banner hidden" id="honor-banner">
-          <span id="honor-text"></span>
-          <button class="mini-btn" id="honor-claim-btn" type="button">EQUIP FLAIR</button>
-        </div>
-
-        <div class="board-section">
-          <div class="board-tabs">
-            <button class="tab-btn active" id="debrief-tab-trench" type="button">🏆 4H TRENCH</button>
-            <button class="tab-btn" id="debrief-tab-cumul" type="button">📈 TODAY</button>
-            <button class="tab-btn" id="debrief-tab-weekly" type="button">👑 WEEKLY</button>
+        <!-- ALWAYS-PINNED END SCREEN ACTION BAR (Zero scrolling required on iPhone!) -->
+        <div class="modal-pinned-footer debrief-footer-actions">
+          <div class="debrief-primary-row">
+            <button class="primary-btn" id="next-group-btn" type="button">🌊 JOIN ANOTHER GROUP</button>
+            <button class="primary-btn invite-rivals-cta" id="debrief-invite-rivals-btn" type="button">🤝 INVITE 3 RIVALS</button>
           </div>
-          <div class="board-head">
-            <span id="board-title">4-HOUR TRENCH LEADERS</span>
-            <span id="board-rank">—</span>
+          <div class="debrief-secondary-row">
+            <button class="secondary-btn compact-sec" id="comment-btn" type="button">💬 POST</button>
+            <button class="secondary-btn compact-sec" id="crown-alert-btn" type="button">🔔 ALERTS</button>
+            <button class="secondary-btn compact-sec" id="copy-btn" type="button">📋 COPY</button>
           </div>
-          <div class="board-list" id="board-list"></div>
-        </div>
-
-        <div class="debrief-actions">
-          <button class="primary-btn" id="next-group-btn" type="button">🌊 JOIN ANOTHER GROUP</button>
-          <button class="secondary-btn" id="comment-btn" type="button">💬 POST TO THREAD</button>
-          <button class="secondary-btn" id="crown-alert-btn" type="button">🔔 CROWN ALERTS</button>
-          <button class="secondary-btn" id="copy-btn" type="button">📋 COPY LOG</button>
         </div>
       </div>
     </div>

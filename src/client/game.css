@@ -74,18 +74,24 @@ body {
   background: radial-gradient(circle at 68% 12%, #0e7490 0%, #073347 50%, #031522 100%);
 }
 
-/* Top-Right Sound / Mute Toggle directly on top of the startup screen */
-.splash-mute-btn {
+/* Top-Right Music & Sound Audio Bar directly on top of the startup screen */
+.splash-audio-bar {
   position: fixed;
   top: 14px;
   right: 14px;
   z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   pointer-events: auto;
+}
+
+.splash-mute-btn {
   width: 38px;
   height: 38px;
   border-radius: 50%;
   border: 1.5px solid rgba(186, 230, 253, 0.52);
-  background: rgba(3, 18, 32, 0.58);
+  background: rgba(3, 18, 32, 0.62);
   color: #f0f9ff;
   font-size: 16px;
   display: inline-flex;
@@ -93,7 +99,12 @@ body {
   justify-content: center;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
-  transition: transform 0.12s ease, background 0.15s ease;
+  transition: transform 0.12s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.splash-mute-btn.is-off {
+  opacity: 0.56;
+  border-color: rgba(148, 163, 184, 0.42);
 }
 
 .splash-mute-btn:hover {
@@ -901,11 +912,12 @@ body {
 .loading-overlay {
   position: fixed;
   inset: 0;
+  height: 100dvh;
   z-index: 70;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
+  padding: max(12px, env(safe-area-inset-top, 12px)) 10px max(12px, env(safe-area-inset-bottom, 12px));
   background: transparent;
   transition: opacity 0.24s ease, background 0.35s ease;
   overflow: hidden;
@@ -914,8 +926,8 @@ body {
 .loading-overlay.insights-ready {
   z-index: 45;
   align-items: flex-start;
-  padding: clamp(72px, 11vh, 96px) 12px 14px;
-  background: rgba(2, 14, 26, 0.52);
+  padding: clamp(64px, 9.5dvh, 84px) 10px max(10px, env(safe-area-inset-bottom, 10px));
+  background: rgba(2, 14, 26, 0.54);
   backdrop-filter: blur(5px);
   pointer-events: auto;
 }
@@ -932,32 +944,51 @@ body {
   position: relative;
   z-index: 2;
   pointer-events: auto;
-  width: min(536px, 95vw);
-  max-height: calc(100vh - 110px);
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(103, 232, 249, 0.35) transparent;
+  width: min(532px, 95vw);
+  max-height: 100%;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 16px 18px;
+  gap: 9px;
+  padding: 14px 16px;
   border-radius: 20px;
-  background: linear-gradient(168deg, rgba(4, 24, 42, 0.94) 0%, rgba(2, 14, 28, 0.97) 100%);
+  background: linear-gradient(168deg, rgba(4, 24, 42, 0.95) 0%, rgba(2, 14, 28, 0.98) 100%);
   border: 1.5px solid rgba(103, 232, 249, 0.52);
   box-shadow: 0 22px 52px rgba(0, 0, 0, 0.65);
   animation: insightsFadeIn 0.24s ease-out both;
 }
 
-@keyframes insightsFadeIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
 .insights-head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.insights-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(103, 232, 249, 0.35) transparent;
+}
+
+.insights-footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding-top: 4px;
+}
+
+@keyframes insightsFadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .plunge-diver-ring {
@@ -1122,13 +1153,6 @@ body {
   color: #f0f9ff;
 }
 
-.insights-footer {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-
 .insights-status-row {
   display: flex;
   align-items: center;
@@ -1215,9 +1239,12 @@ body {
     inset: 6px;
     border-radius: 15px;
   }
-  .splash-mute-btn {
+  .splash-audio-bar {
     top: 10px;
     right: 10px;
+    gap: 6px;
+  }
+  .splash-mute-btn {
     width: 34px;
     height: 34px;
     font-size: 14px;
@@ -1309,8 +1336,10 @@ body.modal-open .hydrophone-pill,
 body.modal-open .controls-toast,
 body.modal-open .swipe-look-cue,
 body.modal-open .crosshair,
-body.modal-open .reticle-prompt {
-  opacity: 0;
+body.modal-open .reticle-prompt,
+body.modal-open .relic-bar,
+body.modal-open .hud-telemetry-group {
+  display: none;
   pointer-events: none;
 }
 
@@ -1395,6 +1424,15 @@ body.world-loading .hud {
 
 .hud-tile-btn.tile-guide {
   border-color: rgba(56, 189, 248, 0.62);
+}
+
+.hud-tile-btn.tile-music {
+  border-color: rgba(192, 132, 252, 0.62);
+}
+
+.hud-tile-btn.is-off {
+  opacity: 0.62;
+  border-color: rgba(148, 163, 184, 0.38);
 }
 
 .hud-tile-ico {
@@ -2221,15 +2259,16 @@ body.world-loading .hud {
   grid-template-columns: repeat(2, 1fr);
 }
 
-/* Overlays (Positioned cleanly below top HUD bar so screens never overlap each other or block HUD switcher buttons!) */
+/* Overlays: viewport-locked 100dvh flex cards with pinned headers & pinned bottom action buttons (zero iPhone scrolling to reach CTAs!) */
 .overlay {
   position: fixed;
   inset: 0;
+  height: 100dvh;
   z-index: 45;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: clamp(72px, 11vh, 96px) 12px 14px;
+  padding: clamp(64px, 9.5dvh, 84px) 10px max(10px, env(safe-area-inset-bottom, 10px));
   background: rgba(3, 14, 24, 0.74);
   backdrop-filter: blur(7px);
 }
@@ -2237,18 +2276,15 @@ body.world-loading .hud {
 .panel-card {
   width: 100%;
   max-width: 536px;
-  max-height: calc(100vh - 110px);
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(103, 232, 249, 0.35) transparent;
-  background: rgba(6, 26, 44, 0.96);
+  max-height: 100%;
+  overflow: hidden;
+  background: rgba(6, 26, 44, 0.97);
   border: 1.5px solid rgba(56, 189, 248, 0.44);
   border-radius: 20px;
-  padding: 18px 20px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 10px;
   box-shadow: 0 24px 55px rgba(0, 0, 0, 0.72);
 }
 
@@ -2257,6 +2293,254 @@ body.world-loading .hud {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.panel-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(103, 232, 249, 0.35) transparent;
+}
+
+.modal-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.modal-view-tabs {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.view-tab-btn {
+  flex: 1;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1.5px solid rgba(56, 189, 248, 0.32);
+  background: rgba(10, 32, 50, 0.8);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  padding: 6px 8px;
+  border-radius: 11px;
+  cursor: pointer;
+}
+
+.view-tab-btn.active {
+  border-color: #fde047;
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.65), rgba(13, 148, 136, 0.55));
+  color: #ffffff;
+}
+
+.modal-pinned-footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+/* Rank-Matched Closest-4 Rivals & Hunt Invites UI */
+.rivals-batch-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 13px;
+  background: linear-gradient(160deg, rgba(14, 44, 68, 0.88), rgba(10, 28, 48, 0.92));
+  border: 1.5px solid rgba(45, 212, 191, 0.44);
+}
+
+.rivals-batch-box.compact {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.rivals-batch-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rivals-batch-head strong {
+  font-size: 12.5px;
+  font-weight: 900;
+  color: #5eead4;
+  letter-spacing: 0.04em;
+}
+
+.rivals-batch-sub {
+  font-size: 11.5px;
+  color: #bae6fd;
+  line-height: 1.32;
+}
+
+.rivals-peer-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.rival-peer-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 5px;
+  border-radius: 10px;
+  background: rgba(6, 24, 40, 0.86);
+  border: 1px solid rgba(103, 232, 249, 0.34);
+  text-align: center;
+  min-width: 0;
+}
+
+.rival-peer-rank {
+  font-size: 10px;
+  font-weight: 900;
+  color: #fde047;
+}
+
+.rival-peer-name {
+  font-size: 11px;
+  font-weight: 800;
+  color: #f8fafc;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rival-peer-score {
+  font-size: 10px;
+  color: #7dd3fc;
+}
+
+.invite-compose-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.invite-send-btn {
+  white-space: nowrap;
+  padding: 9px 12px;
+  font-size: 11.5px;
+  background: linear-gradient(135deg, #fde047, #5eead4);
+  color: #04202e;
+}
+
+.invites-feed-head {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #7dd3fc;
+}
+
+.invites-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.invite-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: rgba(11, 34, 54, 0.88);
+  border: 1.5px solid rgba(56, 189, 248, 0.36);
+}
+
+.invite-card.direct-to-me {
+  border-color: rgba(250, 204, 21, 0.72);
+  background: linear-gradient(160deg, rgba(16, 52, 74, 0.92), rgba(11, 32, 52, 0.94));
+}
+
+.invite-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.invite-title {
+  font-size: 13px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.invite-sub {
+  font-size: 11.5px;
+  color: #bae6fd;
+  line-height: 1.3;
+}
+
+.invite-drift-pill {
+  display: inline-flex;
+  align-self: flex-start;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.18);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  color: #fef08a;
+}
+
+.invite-accept-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 11.5px;
+  font-weight: 900;
+  background: linear-gradient(135deg, #22d3ee, #2dd4bf);
+  color: #04202e;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.invite-accept-btn.overflow-btn {
+  background: linear-gradient(135deg, #fbbf24, #fb923c);
+}
+
+.debrief-primary-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.debrief-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.invite-rivals-cta {
+  background: linear-gradient(135deg, #fde047, #5eead4);
+  color: #04202e;
+}
+
+.secondary-btn.compact-sec {
+  min-height: 36px;
+  padding: 7px 8px;
+  font-size: 12px;
 }
 
 .panel-kicker {
@@ -2628,15 +2912,15 @@ body.world-loading .hud {
     flex-direction: column;
     gap: 2px;
     min-height: 44px;
-    padding: 5px 6px;
+    padding: 5px 4px;
     border-radius: 12px;
   }
   .hud-tile-ico {
-    font-size: 18px;
+    font-size: 17px;
   }
   .hud-tile-lbl {
-    font-size: 9.5px;
-    letter-spacing: 0.04em;
+    font-size: 9px;
+    letter-spacing: 0.03em;
   }
   .pill,
   .pill-btn {
@@ -2644,9 +2928,9 @@ body.world-loading .hud {
     padding: 4px 8px;
   }
   .icon-btn {
-    width: 38px;
-    height: 38px;
-    font-size: 18px;
+    width: 36px;
+    height: 36px;
+    font-size: 17px;
   }
   .relic-bar {
     padding: 4px 9px;
@@ -2658,46 +2942,96 @@ body.world-loading .hud {
   }
   .overlay,
   .loading-overlay.insights-ready {
-    padding: 96px 8px 12px;
+    padding: 60px 8px max(10px, env(safe-area-inset-bottom, 10px));
   }
   .panel-card,
   .insights-card {
-    max-height: calc(100vh - 108px);
-    padding: 13px 13px;
-    gap: 9px;
+    max-height: 100%;
+    padding: 11px 12px;
+    gap: 7px;
+    border-radius: 17px;
   }
   .panel-title {
-    font-size: 17.5px;
+    font-size: 16.5px;
+  }
+  .plunge-diver-ring {
+    width: 40px;
+    height: 40px;
   }
   .insights-artifacts {
-    gap: 5px;
+    gap: 4px;
+  }
+  .insight-art-chip {
+    padding: 5px 2px 4px;
+    gap: 2px;
+  }
+  .insight-art-tag {
+    font-size: 7.5px;
+    padding: 1px 4px;
   }
   .insight-art-svg {
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
   }
   .insight-art-name {
-    font-size: 9.5px;
+    font-size: 9px;
   }
+  /* Keep crisp 2x2 grid on iPhone so ALL 4 guide tiles + Dive in Reef button fit with ZERO scroll! */
   .insights-grid {
-    grid-template-columns: 1fr;
-    gap: 7px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
   }
   .insight-tile {
-    padding: 9px 10px;
+    padding: 7px 8px;
+    gap: 6px;
   }
   .insight-ico {
-    font-size: 23px;
+    font-size: 19px;
   }
   .insight-copy strong {
-    font-size: 13px;
+    font-size: 11px;
   }
   .insight-copy span {
-    font-size: 12.5px;
+    font-size: 10.5px;
+    line-height: 1.25;
   }
   .insights-controls-strip {
-    font-size: 11.5px;
-    padding: 7px 10px;
+    font-size: 11px;
+    padding: 6px 8px;
+  }
+  .insights-ready-btn {
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 14px;
+  }
+  .debrief-hero {
+    gap: 10px;
+  }
+  .medal-badge {
+    width: 46px;
+    height: 46px;
+    font-size: 22px;
+  }
+  .debrief-title {
+    font-size: 15px;
+  }
+  .debrief-score {
+    font-size: 20px;
+  }
+  .stats-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+  }
+  .stat-tile {
+    padding: 5px 6px;
+  }
+  .stat-v {
+    font-size: 13px;
+  }
+  .primary-btn {
+    min-height: 42px;
+    padding: 9px 10px;
+    font-size: 12.5px;
   }
   .mission-banner {
     padding: 4px 10px;
@@ -2775,9 +3109,6 @@ body.world-loading .hud {
 }
 
 @media (max-width: 560px) {
-  .stats-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
   .codex-grid {
     grid-template-columns: repeat(2, 1fr);
   }

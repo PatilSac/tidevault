@@ -36,15 +36,19 @@ import {
   type RedditHonorId,
 } from '../shared/honors';
 import type {
+  AcceptHuntInviteResponse,
   ActiveGroupSession,
   BottleMessage,
+  CreateHuntInviteResponse,
   DiverTrenchStats,
   DropBottleResponse,
   EquipFlairResponse,
+  HuntInviteSummary,
   JoinGroupResponse,
   LeaderboardEntry,
   OpenGroupSummary,
   OptInNotificationsResponse,
+  RankedRivalPeer,
   RateHideResponse,
   ReportFoundResponse,
   ShareCommentResponse,
@@ -55,6 +59,7 @@ import type {
   TrenchBountySpot,
   TrenchInitResponse,
 } from '../shared/api';
+import { selectClosestRankedRivals } from '../shared/huntMatching';
 import { OceanAudio } from './oceanAudio';
 import { createBubblePlungeCurtain } from './bubbleCurtain';
 import type {
@@ -99,6 +104,7 @@ let prefetchedWorldBootModule: Promise<typeof import('./worldBoot')> | null =
 
 // Splash elements
 const inlineSplash = document.getElementById('inline-splash');
+const splashMusicBtn = document.getElementById('splash-music-btn');
 const splashMuteBtn = document.getElementById('splash-mute-btn');
 const splashDiverAvatar = document.getElementById('splash-diver-avatar');
 const splashDiverNametag = document.getElementById('splash-diver-nametag');
@@ -136,6 +142,7 @@ const hudSquadPill = document.getElementById('hud-squad-pill');
 const squadBtn = document.getElementById('squad-btn');
 const lobbyBtn = document.getElementById('lobby-btn');
 const helpBtn = document.getElementById('help-btn');
+const musicBtn = document.getElementById('music-btn');
 const muteBtn = document.getElementById('mute-btn');
 const relicSlots = Array.from(document.querySelectorAll<HTMLElement>('.relic-slot'));
 const hudDepth = document.getElementById('hud-depth');
@@ -172,6 +179,12 @@ const lobbyOverlay = document.getElementById('lobby-overlay');
 const lobbyTrenchKicker = document.getElementById('lobby-trench-kicker');
 const lobbyTitle = document.getElementById('lobby-title');
 const lobbyCountdown = document.getElementById('lobby-countdown');
+const lobbyViewSquads = document.getElementById('lobby-view-squads');
+const lobbyViewInvites = document.getElementById('lobby-view-invites');
+const lobbyViewRanks = document.getElementById('lobby-view-ranks');
+const lobbyPaneSquads = document.getElementById('lobby-pane-squads');
+const lobbyPaneInvites = document.getElementById('lobby-pane-invites');
+const lobbyPaneRanks = document.getElementById('lobby-pane-ranks');
 const lobbyDesc = document.getElementById('lobby-desc');
 const lobbyPassportBar = document.getElementById('lobby-passport-bar');
 const lobbyBountyWrap = document.getElementById('lobby-bounty-wrap');
@@ -179,6 +192,13 @@ const lobbyBountyList = document.getElementById('lobby-bounty-list');
 const rawLobbySearch = document.getElementById('lobby-search-input');
 const lobbySearchInput = rawLobbySearch instanceof HTMLInputElement ? rawLobbySearch : null;
 const lobbySquadList = document.getElementById('lobby-squad-list');
+const lobbyRivalsChips = document.getElementById('lobby-rivals-chips');
+const rawHuntInviteNote = document.getElementById('hunt-invite-note-input');
+const huntInviteNoteInput = rawHuntInviteNote instanceof HTMLInputElement ? rawHuntInviteNote : null;
+const rawHuntInviteSendBtn = document.getElementById('hunt-invite-send-btn');
+const huntInviteSendBtn =
+  rawHuntInviteSendBtn instanceof HTMLButtonElement ? rawHuntInviteSendBtn : null;
+const lobbyInvitesList = document.getElementById('lobby-invites-list');
 const lobbyTabTrench = document.getElementById('lobby-tab-trench');
 const lobbyTabCumul = document.getElementById('lobby-tab-cumul');
 const lobbyTabWeekly = document.getElementById('lobby-tab-weekly');
@@ -230,6 +250,11 @@ const honorBanner = document.getElementById('honor-banner');
 const honorText = document.getElementById('honor-text');
 const rawHonorClaim = document.getElementById('honor-claim-btn');
 const honorClaimBtn = rawHonorClaim instanceof HTMLButtonElement ? rawHonorClaim : null;
+const debriefViewSummary = document.getElementById('debrief-view-summary');
+const debriefViewRanks = document.getElementById('debrief-view-ranks');
+const debriefPaneSummary = document.getElementById('debrief-pane-summary');
+const debriefPaneRanks = document.getElementById('debrief-pane-ranks');
+const debriefRivalsChips = document.getElementById('debrief-rivals-chips');
 const debriefTabTrench = document.getElementById('debrief-tab-trench');
 const debriefTabCumul = document.getElementById('debrief-tab-cumul');
 const debriefTabWeekly = document.getElementById('debrief-tab-weekly');
@@ -237,6 +262,9 @@ const boardTitle = document.getElementById('board-title');
 const boardRank = document.getElementById('board-rank');
 const boardList = document.getElementById('board-list');
 const nextGroupBtn = document.getElementById('next-group-btn');
+const rawDebriefInviteRivalsBtn = document.getElementById('debrief-invite-rivals-btn');
+const debriefInviteRivalsBtn =
+  rawDebriefInviteRivalsBtn instanceof HTMLButtonElement ? rawDebriefInviteRivalsBtn : null;
 const commentBtn = document.getElementById('comment-btn');
 const crownAlertBtn = document.getElementById('crown-alert-btn');
 const copyBtn = document.getElementById('copy-btn');
@@ -278,6 +306,7 @@ canvas.addEventListener('webglcontextlost', (e) => {
 });
 
 document.addEventListener('visibilitychange', () => {
+  audio.setPageHidden(document.hidden);
   if (document.hidden) {
     if (splashRafId !== null) {
       cancelAnimationFrame(splashRafId);
@@ -291,21 +320,74 @@ document.addEventListener('visibilitychange', () => {
 
 const audio = new OceanAudio();
 
-function syncMuteUi(muted: boolean): void {
-  const icon = muted ? '🔇' : '🔊';
+function syncAudioUi(): void {
+  const soundMuted = audio.isMuted();
+  const musicMuted = audio.isMusicMuted();
+  const musicEffectiveOff = audio.isMusicEffectivelyMuted();
+
+  const soundIcon = soundMuted ? '🔇' : '🔊';
   if (muteBtn) {
+    muteBtn.classList.toggle('is-off', soundMuted);
+    muteBtn.title = soundMuted
+      ? 'All Sound Muted — tap to unmute ocean & music (M)'
+      : 'Mute All Sound & Music (M)';
     const icoEl = muteBtn.querySelector('.hud-tile-ico');
     const lblEl = muteBtn.querySelector('.hud-tile-lbl');
     if (icoEl && lblEl) {
-      icoEl.textContent = icon;
-      lblEl.textContent = muted ? 'MUTED' : 'SOUND';
+      icoEl.textContent = soundIcon;
+      lblEl.textContent = soundMuted ? 'MUTED' : 'SOUND';
     } else {
-      muteBtn.textContent = icon;
+      muteBtn.textContent = soundIcon;
     }
   }
-  if (splashMuteBtn) splashMuteBtn.textContent = icon;
+  if (splashMuteBtn) {
+    splashMuteBtn.textContent = soundIcon;
+    splashMuteBtn.classList.toggle('is-off', soundMuted);
+  }
+
+  if (musicBtn) {
+    musicBtn.classList.toggle('is-off', musicEffectiveOff);
+    musicBtn.title = soundMuted
+      ? 'Sound is muted — tap SOUND (M) to hear ocean & music'
+      : musicMuted
+        ? 'Ocean Music Muted — tap to turn music on (B)'
+        : 'Mute Ocean Music only (B)';
+    const icoEl = musicBtn.querySelector('.hud-tile-ico');
+    const lblEl = musicBtn.querySelector('.hud-tile-lbl');
+    if (icoEl && lblEl) {
+      icoEl.textContent = soundMuted ? '🔇' : '🎵';
+      lblEl.textContent = soundMuted ? 'MUTED' : musicMuted ? 'OFF' : 'MUSIC';
+    } else {
+      musicBtn.textContent = musicEffectiveOff ? '🔇' : '🎵';
+    }
+  }
+  if (splashMusicBtn) {
+    splashMusicBtn.textContent = '🎵';
+    splashMusicBtn.classList.toggle('is-off', musicEffectiveOff);
+    splashMusicBtn.title = soundMuted
+      ? 'Sound is muted — tap 🔊 to hear ocean & music'
+      : musicMuted
+        ? 'Unmute Ocean Music (B)'
+        : 'Mute Ocean Music (B)';
+  }
 }
-syncMuteUi(audio.isMuted());
+
+function handleToggleSound(): void {
+  audio.unlockFromGesture();
+  audio.toggleMuted();
+  syncAudioUi();
+}
+
+function handleToggleMusic(): void {
+  audio.unlockFromGesture();
+  const nowMusicMuted = audio.toggleMusicMuted();
+  syncAudioUi();
+  if (!nowMusicMuted && audio.isMuted()) {
+    showToast('Sound is muted — tap 🔊 SOUND to hear ocean & music.');
+  }
+}
+
+syncAudioUi();
 
 let activeDive: DailyDiveSpec = buildDailyDive(getTrenchSlotInfo().trenchId);
 let serverClockOffsetMs = 0;
@@ -324,6 +406,10 @@ let displayHonorId: RedditHonorId | null = null;
 let activeGroup: ActiveGroupSession | null = null;
 let openGroups: OpenGroupSummary[] = [];
 let trenchBounties: TrenchBountySpot[] = [];
+let closestRivals: RankedRivalPeer[] = [];
+let huntInvites: HuntInviteSummary[] = [];
+let lobbyViewTab: 'squads' | 'invites' | 'ranks' = 'squads';
+let debriefViewTab: 'summary' | 'ranks' = 'summary';
 let lobbySearchQuery = '';
 let splashDioramaActive = false;
 let splashRivalsTab: 'day' | 'week' = 'day';
@@ -675,9 +761,202 @@ function applyInitResponse(raw: TrenchInitResponse): void {
   activeGroup = raw.activeGroup;
   openGroups = raw.openGroups;
   trenchBounties = raw.bounties ?? [];
+  closestRivals = raw.closestRivals ?? [];
+  huntInvites = raw.huntInvites ?? [];
   trenchLeaderboard = raw.trenchLeaderboard;
   cumulativeLeaderboard = raw.cumulativeLeaderboard;
   weeklyLeaderboard = raw.weeklyLeaderboard ?? [];
+}
+
+function getEffectiveClosestRivals(): RankedRivalPeer[] {
+  if (closestRivals.length > 0) return closestRivals;
+  const fallbackLadder =
+    trenchLeaderboard.length > 0
+      ? trenchLeaderboard
+      : cumulativeLeaderboard.length > 0
+        ? cumulativeLeaderboard
+        : weeklyLeaderboard;
+  if (fallbackLadder.length === 0) return [];
+  return selectClosestRankedRivals(
+    fallbackLadder.map((e) => ({
+      username: e.username,
+      score: e.score,
+      medal: e.medal,
+      snoovatarUrl: e.snoovatarUrl ?? null,
+    })),
+    playerState.username,
+    3
+  ).rivals;
+}
+
+function renderClosestRivalsInto(container: HTMLElement | null): void {
+  if (!container) return;
+  const peers = getEffectiveClosestRivals();
+  container.innerHTML = '';
+  if (peers.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'rival-peer-chip';
+    empty.style.gridColumn = '1 / -1';
+    empty.innerHTML =
+      '<span class="rival-peer-rank">4-DIVER MATCHING</span><span class="rival-peer-score">More divers are joining this 4h trench — you can still post an open squad invite!</span>';
+    container.appendChild(empty);
+    return;
+  }
+  for (const peer of peers) {
+    const chip = document.createElement('div');
+    chip.className = 'rival-peer-chip';
+    const deltaLabel =
+      peer.rankDelta === 0
+        ? 'SAME TIER'
+        : peer.rankDelta > 0
+          ? `▲ ${peer.rankDelta} ABOVE`
+          : `▼ ${Math.abs(peer.rankDelta)} BELOW`;
+    const rankEl = document.createElement('span');
+    rankEl.className = 'rival-peer-rank';
+    rankEl.textContent = `#${peer.rank} · ${deltaLabel}`;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'rival-peer-name';
+    nameEl.textContent = `u/${peer.username}`;
+    const scoreEl = document.createElement('span');
+    scoreEl.className = 'rival-peer-score';
+    scoreEl.textContent = `${peer.medal} · ${peer.score.toLocaleString()}`;
+    chip.append(rankEl, nameEl, scoreEl);
+    container.appendChild(chip);
+  }
+}
+
+function syncLobbyViewTabs(): void {
+  lobbyViewSquads?.classList.toggle('active', lobbyViewTab === 'squads');
+  lobbyViewInvites?.classList.toggle('active', lobbyViewTab === 'invites');
+  lobbyViewRanks?.classList.toggle('active', lobbyViewTab === 'ranks');
+  lobbyPaneSquads?.classList.toggle('hidden', lobbyViewTab !== 'squads');
+  lobbyPaneInvites?.classList.toggle('hidden', lobbyViewTab !== 'invites');
+  lobbyPaneRanks?.classList.toggle('hidden', lobbyViewTab !== 'ranks');
+  const scrollBody = lobbyOverlay?.querySelector<HTMLElement>('.panel-scroll-body');
+  if (scrollBody) scrollBody.scrollTop = 0;
+}
+
+function syncDebriefViewTabs(): void {
+  debriefViewSummary?.classList.toggle('active', debriefViewTab === 'summary');
+  debriefViewRanks?.classList.toggle('active', debriefViewTab === 'ranks');
+  debriefPaneSummary?.classList.toggle('hidden', debriefViewTab !== 'summary');
+  debriefPaneRanks?.classList.toggle('hidden', debriefViewTab !== 'ranks');
+  const scrollBody = debriefOverlay?.querySelector<HTMLElement>('.panel-scroll-body');
+  if (scrollBody) scrollBody.scrollTop = 0;
+}
+
+function renderLobbyInvitesSection(): void {
+  renderClosestRivalsInto(lobbyRivalsChips);
+
+  const meLower = playerState.username.toLowerCase();
+  const actionableIncomingCount = huntInvites.filter(
+    (inv) =>
+      !inv.isMine &&
+      (inv.status === 'open' || inv.status === 'full') &&
+      inv.invitedUsernames.some((u) => u.toLowerCase() === meLower)
+  ).length;
+  if (lobbyViewInvites) {
+    lobbyViewInvites.textContent =
+      actionableIncomingCount > 0 ? `🤝 INVITES (${actionableIncomingCount})` : '🤝 INVITES';
+  }
+
+  if (huntInviteSendBtn) {
+    const peersCount = getEffectiveClosestRivals().length;
+    huntInviteSendBtn.disabled = false;
+    huntInviteSendBtn.textContent =
+      peersCount > 0 ? `📣 INVITE ${peersCount} & POST` : '📣 POST INVITE';
+  }
+
+  if (!lobbyInvitesList) return;
+  lobbyInvitesList.innerHTML = '';
+
+  if (huntInvites.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'lobby-desc';
+    empty.textContent =
+      'No active hunt invites in this 4h trench yet — tap INVITE & POST above to ping your 3 closest ranked divers in the Reddit thread!';
+    lobbyInvitesList.appendChild(empty);
+    return;
+  }
+
+  for (const inv of huntInvites) {
+    const isDirectToMe =
+      !inv.isMine && inv.invitedUsernames.some((u) => u.toLowerCase() === meLower);
+    const card = document.createElement('div');
+    card.className = `invite-card${isDirectToMe ? ' direct-to-me' : ''}`;
+
+    const meta = document.createElement('div');
+    meta.className = 'invite-meta';
+
+    const title = document.createElement('div');
+    title.className = 'invite-title';
+    const hostRankTag =
+      inv.inviterRankAtInvite !== null ? ` (#${inv.inviterRankAtInvite})` : '';
+    title.textContent = `u/${inv.inviterUsername}${hostRankTag} · ${inv.groupName}`;
+
+    const sub = document.createElement('div');
+    sub.className = 'invite-sub';
+    const seatsTxt = `${inv.joinedUsernames.length}/${GROUP_MAX_PLAYERS} divers`;
+    const taggedTxt =
+      inv.invitedUsernames.length > 0
+        ? `Rivals: ${inv.invitedUsernames.map((u) => `u/${u}`).join(', ')}`
+        : 'Open 4-diver callout';
+    sub.textContent = inv.note
+      ? `"${inv.note}" · ${seatsTxt} · ${taggedTxt}`
+      : `${seatsTxt} · ${taggedTxt}`;
+
+    meta.append(title, sub);
+
+    if (inv.rankShifted && inv.rankShiftLabel) {
+      const drift = document.createElement('span');
+      drift.className = 'invite-drift-pill';
+      drift.textContent = `↕ ${inv.rankShiftLabel}`;
+      meta.appendChild(drift);
+    }
+
+    const actionBtnEl = document.createElement('button');
+    actionBtnEl.type = 'button';
+    actionBtnEl.className = 'invite-accept-btn';
+
+    if (inv.status === 'joined') {
+      actionBtnEl.textContent = '▶ RESUME';
+      actionBtnEl.addEventListener('click', () => {
+        if (activeGroup && activeGroup.groupId === inv.groupId) {
+          closeAllOverlays();
+        } else {
+          void handleAcceptHuntInvite(inv.inviteId);
+        }
+      });
+    } else if (inv.isMine && inv.status === 'open') {
+      actionBtnEl.textContent = `✓ LIVE (${inv.seatsOpen} OPEN)`;
+      actionBtnEl.addEventListener('click', () => {
+        if (activeGroup && activeGroup.groupId === inv.groupId) {
+          closeAllOverlays();
+        } else {
+          void handleAcceptHuntInvite(inv.inviteId);
+        }
+      });
+    } else if (inv.status === 'open') {
+      actionBtnEl.textContent = '🤝 JOIN HUNT';
+      actionBtnEl.addEventListener('click', () => {
+        void handleAcceptHuntInvite(inv.inviteId);
+      });
+    } else if (inv.status === 'full') {
+      actionBtnEl.classList.add('overflow-btn');
+      actionBtnEl.textContent = '⚡ REMATCH';
+      actionBtnEl.title =
+        'Original 4/4 squad filled — launches an instant fresh rematch hunt against the host!';
+      actionBtnEl.addEventListener('click', () => {
+        void handleAcceptHuntInvite(inv.inviteId);
+      });
+    } else {
+      actionBtnEl.disabled = true;
+      actionBtnEl.textContent = inv.status === 'completed' ? '✓ DONE' : '⏳ ENDED';
+    }
+
+    card.append(meta, actionBtnEl);
+    lobbyInvitesList.appendChild(card);
+  }
 }
 
 function buildPersonalizedRagebaitHooks(params: {
@@ -1042,8 +1321,11 @@ function renderBoardListInto(
   }
 }
 
-function renderLobbyOverlay(): void {
+function renderLobbyOverlay(preferredTab?: 'squads' | 'invites' | 'ranks'): void {
   if (!lobbyOverlay) return;
+  if (preferredTab) {
+    lobbyViewTab = preferredTab;
+  }
   if (lobbyTrenchKicker) {
     lobbyTrenchKicker.textContent = `4-HOUR TRENCH #${activeDive.trenchNumber} · ${activeDive.trenchName.toUpperCase()} · ${activeDive.modifier.badge}`;
   }
@@ -1054,12 +1336,16 @@ function renderLobbyOverlay(): void {
   if (lobbyTitle) {
     lobbyTitle.textContent = activeGroup
       ? `ACTIVE SQUAD: ${activeGroup.groupName.toUpperCase()}`
-      : 'OPEN SQUADS & BOUNTIES';
+      : 'OPEN SQUADS & HUNT INVITES';
   }
   if (lobbyDesc) {
     lobbyDesc.textContent = activeGroup
       ? `Active modifier: ${activeDive.modifier.description}`
-      : `${activeDive.modifier.description} Pick any squad or search by friend's u/username.`;
+      : `${activeDive.modifier.description} Pick any squad, hunt a live bounty, or invite your 3 closest rivals.`;
+  }
+
+  if (lobbyDiveBtn) {
+    lobbyDiveBtn.textContent = activeGroup ? '🌊 RESUME DIVE →' : '🌊 QUICK-DIVE NEXT SQUAD →';
   }
 
   renderPassportInto(lobbyPassportBar);
@@ -1152,6 +1438,8 @@ function renderLobbyOverlay(): void {
     }
   }
 
+  renderLobbyInvitesSection();
+
   lobbyTabTrench?.classList.toggle('active', activeBoardTab === 'trench');
   lobbyTabCumul?.classList.toggle('active', activeBoardTab === 'cumulative');
   lobbyTabWeekly?.classList.toggle('active', activeBoardTab === 'weekly');
@@ -1164,6 +1452,7 @@ function renderLobbyOverlay(): void {
         : weeklyLeaderboard
   );
 
+  syncLobbyViewTabs();
   closeAllOverlays(lobbyOverlay);
   lobbyOverlay.classList.remove('hidden');
   syncTopHudActiveState();
@@ -1186,12 +1475,24 @@ async function handleJoinGroup(groupId: string, huntBounty = false): Promise<voi
       if (isRecordObj(raw) && raw.type === 'join-group') {
         const data = raw as JoinGroupResponse;
         openGroups = data.openGroups;
+        if (data.bounties) trenchBounties = data.bounties;
+        if (data.huntInvites) huntInvites = data.huntInvites;
+        if (data.trenchRolledOver) {
+          cachedInit = null;
+          await fetchTrenchInit();
+          showToast(data.message ?? 'New 4-hour trench started! Pick a fresh squad.');
+          renderLobbyOverlay('squads');
+          return;
+        }
         if (!data.ok || !data.activeGroup) {
-          showToast(data.message ?? 'Squad just filled — pick another.');
-          renderLobbyOverlay();
+          showToast(data.message ?? 'Squad unavailable — pick another open squad.');
+          renderLobbyOverlay('squads');
           return;
         }
         activeGroup = data.activeGroup;
+        if (data.message) {
+          showToast(data.message);
+        }
         startMatchFromActiveGroup(true);
         return;
       }
@@ -1201,8 +1502,12 @@ async function handleJoinGroup(groupId: string, huntBounty = false): Promise<voi
   }
 
   // Offline local fallback
+  ensureOfflineOpenGroups();
   const chosen = openGroups.find((g) => g.groupId === groupId) ?? openGroups[0];
   if (!chosen) return;
+  if (huntBounty) {
+    trenchBounties = trenchBounties.filter((b) => b.groupId !== groupId);
+  }
   const placements =
     offlineBotPlacementsByGroup.get(chosen.groupId) ??
     generateBotPlacementsForGroup(activeDive, activeDive.seed + 7);
@@ -1230,6 +1535,162 @@ async function handleJoinGroup(groupId: string, huntBounty = false): Promise<voi
   openGroups = openGroups.filter((g) => g.groupId !== chosen.groupId);
   ensureOfflineOpenGroups();
   startMatchFromActiveGroup(true);
+}
+
+async function handleCreateHuntInvite(
+  noteOverride?: string,
+  triggerBtn?: HTMLButtonElement | null
+): Promise<void> {
+  audio.unlockFromGesture();
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock?.();
+  }
+  const rawNote =
+    noteOverride !== undefined ? noteOverride : (huntInviteNoteInput?.value ?? '');
+  const note = rawNote.replace(/\s+/g, ' ').trim().slice(0, 100);
+  const idleLabel = triggerBtn?.textContent ?? '📣 INVITE & POST';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'SENDING…';
+  }
+
+  if (!offlineMode) {
+    try {
+      const res = await fetch('/api/hunt-invite/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trenchId: activeDive.trenchId,
+          groupId: activeGroup?.groupId ?? null,
+          note: note || null,
+        }),
+      });
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'create-hunt-invite') {
+        const data = raw as CreateHuntInviteResponse;
+        openGroups = data.openGroups;
+        huntInvites = data.huntInvites;
+        closestRivals = data.closestRivals;
+        if (huntInviteNoteInput) huntInviteNoteInput.value = '';
+        showToast(data.message);
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = idleLabel;
+        }
+        if (data.ok && data.activeGroup) {
+          const sameGroup = activeGroup?.groupId === data.activeGroup.groupId;
+          activeGroup = data.activeGroup;
+          startMatchFromActiveGroup(!sameGroup);
+          if (!sameGroup) {
+            showCallout(
+              `🤝 Squad ${activeGroup.groupName} live — closest rivals invited in the thread!`,
+              4600
+            );
+          }
+        } else {
+          renderLobbyOverlay('invites');
+        }
+        return;
+      }
+    } catch {
+      showToast('Could not send hunt invite online right now.');
+    }
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = idleLabel;
+    }
+    return;
+  }
+
+  // Offline preview fallback
+  if (!activeGroup) {
+    ensureOfflineOpenGroups();
+    if (openGroups[0]) {
+      await handleJoinGroup(openGroups[0].groupId);
+    }
+  }
+  if (activeGroup) {
+    const peers = getEffectiveClosestRivals();
+    const localInvite: HuntInviteSummary = {
+      inviteId: `local-inv-${Date.now()}`,
+      trenchId: activeDive.trenchId,
+      groupId: activeGroup.groupId,
+      groupName: activeGroup.groupName,
+      inviterUsername: playerState.username,
+      inviterSnoovatarUrl: honorsState.snoovatarUrl ?? null,
+      inviterRankAtInvite: playerState.trenchRank,
+      currentInviterRank: playerState.trenchRank,
+      invitedUsernames: peers.map((p) => p.username),
+      joinedUsernames: [...activeGroup.humanMembers],
+      seatsOpen: activeGroup.openSeatsCount,
+      note,
+      createdAtMs: Date.now(),
+      status: 'open',
+      rankShifted: false,
+      rankShiftLabel: null,
+      isMine: true,
+    };
+    huntInvites = [localInvite, ...huntInvites];
+    if (huntInviteNoteInput) huntInviteNoteInput.value = '';
+    showToast('📣 Closest-4 hunt invite created (offline preview)!');
+  }
+  if (triggerBtn) {
+    triggerBtn.disabled = false;
+    triggerBtn.textContent = idleLabel;
+  }
+}
+
+async function handleAcceptHuntInvite(inviteId: string): Promise<void> {
+  audio.unlockFromGesture();
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock?.();
+  }
+
+  if (!offlineMode) {
+    try {
+      const res = await fetch('/api/hunt-invite/accept', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ inviteId }),
+      });
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'accept-hunt-invite') {
+        const data = raw as AcceptHuntInviteResponse;
+        openGroups = data.openGroups;
+        if (data.bounties) trenchBounties = data.bounties;
+        huntInvites = data.huntInvites;
+        showToast(data.message);
+        if (data.ok && data.activeGroup) {
+          const sameGroup = activeGroup?.groupId === data.activeGroup.groupId;
+          activeGroup = data.activeGroup;
+          startMatchFromActiveGroup(!sameGroup);
+          if (data.overflowedToNewHunt) {
+            showCallout('⚡ Original squad filled — launched a fresh rematch hunt!', 4400);
+          } else if (data.rankShifted) {
+            showCallout('🤝 Rank shifted since invite, but your trench seat was honored!', 4200);
+          }
+          return;
+        }
+        if (data.message.toLowerCase().includes('new 4-hour trench')) {
+          cachedInit = null;
+          await fetchTrenchInit();
+          renderLobbyOverlay('squads');
+          return;
+        }
+        renderLobbyOverlay('invites');
+        return;
+      }
+    } catch {
+      showToast('Could not accept invite online right now.');
+    }
+    return;
+  }
+
+  // Offline fallback
+  const inv = huntInvites.find((i) => i.inviteId === inviteId);
+  if (inv) {
+    await handleJoinGroup(inv.groupId);
+  }
 }
 
 function triggerMissionFlash(durationMs = 5600): void {
@@ -1694,6 +2155,8 @@ async function handleTargetCollected(ev: {
           if (data.weeklyLeaderboard) weeklyLeaderboard = data.weeklyLeaderboard;
           openGroups = data.openGroups;
           if (data.bounties) trenchBounties = data.bounties;
+          if (data.closestRivals) closestRivals = data.closestRivals;
+          if (data.huntInvites) huntInvites = data.huntInvites;
 
           if (data.completedMatch && data.breakdown) {
             latestDebriefMeta = {
@@ -1888,11 +2351,20 @@ function finishAndShowDebrief(params: {
   }
 
   if (crownAlertBtn) {
-    crownAlertBtn.textContent = honorsState.notificationsOptedIn ? '🔔 ALERTS ON ✓' : '🔔 CROWN ALERTS';
+    crownAlertBtn.textContent = honorsState.notificationsOptedIn ? '🔔 ON ✓' : '🔔 ALERTS';
   }
-  if (commentBtn) commentBtn.textContent = '💬 POST TO THREAD';
-  if (copyBtn) copyBtn.textContent = '📋 COPY LOG';
+  if (commentBtn) commentBtn.textContent = '💬 POST';
+  if (copyBtn) copyBtn.textContent = '📋 COPY';
+  if (debriefInviteRivalsBtn) {
+    const rivalsCount = getEffectiveClosestRivals().length;
+    debriefInviteRivalsBtn.disabled = false;
+    debriefInviteRivalsBtn.textContent =
+      rivalsCount > 0 ? `🤝 INVITE ${rivalsCount} RIVAL${rivalsCount === 1 ? '' : 'S'}` : '🤝 INVITE RIVALS';
+  }
 
+  debriefViewTab = 'summary';
+  syncDebriefViewTabs();
+  renderClosestRivalsInto(debriefRivalsChips);
   renderDebriefTipRow();
   syncSocialComposerUI();
   renderDebriefBoard();
@@ -2595,6 +3067,14 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   const code = e.code;
+  if (code === 'KeyM') {
+    handleToggleSound();
+    return;
+  }
+  if (code === 'KeyB') {
+    handleToggleMusic();
+    return;
+  }
   if (isAnyModalOpen()) {
     if (
       (code === 'Enter' || code === 'Space' || code === 'Escape') &&
@@ -2636,9 +3116,6 @@ window.addEventListener('keydown', (e) => {
   }
   if (code === 'Enter') {
     sim?.tryPrimaryAction(0, 0);
-  }
-  if (code === 'KeyM') {
-    syncMuteUi(audio.toggleMuted());
   }
   if (
     code === 'Space' ||
@@ -2890,13 +3367,22 @@ sonarBtn?.addEventListener('click', (e) => {
 
 muteBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
-  syncMuteUi(audio.toggleMuted());
+  handleToggleSound();
+});
+
+musicBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  handleToggleMusic();
 });
 
 splashMuteBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
-  audio.unlockFromGesture();
-  syncMuteUi(audio.toggleMuted());
+  handleToggleSound();
+});
+
+splashMusicBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  handleToggleMusic();
 });
 
 splashWeeklyHighlight?.addEventListener('click', (e) => {
@@ -2928,7 +3414,7 @@ lobbyBtn?.addEventListener('click', () => {
   if (lobbyOverlay && !lobbyOverlay.classList.contains('hidden')) {
     closeAllOverlays();
   } else {
-    renderLobbyOverlay();
+    renderLobbyOverlay(activeGroup ? undefined : 'squads');
   }
 });
 
@@ -2938,7 +3424,52 @@ lobbyCloseBtn?.addEventListener('click', () => {
 
 lobbyDiveBtn?.addEventListener('click', () => {
   audio.unlockFromGesture();
-  closeAllOverlays();
+  if (activeGroup) {
+    closeAllOverlays();
+    return;
+  }
+  ensureOfflineOpenGroups();
+  if (openGroups.length > 0) {
+    void handleJoinGroup(openGroups[0]!.groupId);
+  } else {
+    closeAllOverlays();
+  }
+});
+
+lobbyViewSquads?.addEventListener('click', () => {
+  lobbyViewTab = 'squads';
+  syncLobbyViewTabs();
+});
+
+lobbyViewInvites?.addEventListener('click', () => {
+  lobbyViewTab = 'invites';
+  renderLobbyInvitesSection();
+  syncLobbyViewTabs();
+});
+
+lobbyViewRanks?.addEventListener('click', () => {
+  lobbyViewTab = 'ranks';
+  syncLobbyViewTabs();
+});
+
+debriefViewSummary?.addEventListener('click', () => {
+  debriefViewTab = 'summary';
+  syncDebriefViewTabs();
+});
+
+debriefViewRanks?.addEventListener('click', () => {
+  debriefViewTab = 'ranks';
+  renderClosestRivalsInto(debriefRivalsChips);
+  renderDebriefBoard();
+  syncDebriefViewTabs();
+});
+
+huntInviteSendBtn?.addEventListener('click', () => {
+  void handleCreateHuntInvite(undefined, huntInviteSendBtn);
+});
+
+debriefInviteRivalsBtn?.addEventListener('click', () => {
+  void handleCreateHuntInvite(customQuipText, debriefInviteRivalsBtn);
 });
 
 helpBtn?.addEventListener('click', () => {
@@ -3015,7 +3546,7 @@ splashTabWeek?.addEventListener('click', () => {
 nextGroupBtn?.addEventListener('click', () => {
   audio.unlockFromGesture();
   ensureOfflineOpenGroups();
-  renderLobbyOverlay();
+  renderLobbyOverlay('squads');
 });
 
 bindQuipInput(squadQuipInput);
@@ -3092,7 +3623,7 @@ crownAlertBtn?.addEventListener('click', async () => {
     if (isRecordObj(raw) && raw.type === 'optin-notifications') {
       const typed = raw as OptInNotificationsResponse;
       honorsState.notificationsOptedIn = typed.optedIn;
-      crownAlertBtn.textContent = typed.optedIn ? '🔔 ALERTS ON ✓' : '🔔 CROWN ALERTS';
+      crownAlertBtn.textContent = typed.optedIn ? '🔔 ON ✓' : '🔔 ALERTS';
       showToast(typed.message);
     }
   } catch {

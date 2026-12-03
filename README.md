@@ -6,10 +6,10 @@ Dive into a sunlit coral canyon with shifting shadow rays, dynamic dusk & night 
 
 ## Gameplay & Features
 
-- **100% Procedural 3D Underwater World (Zero External Media Assets)**:
-  - Adaptive 3D Surface Nets coral canyon terrain with curved rocky coves, overhead stone arches, shipwrecks, submarine hull, anchor chain, coral cathedral, and dense kelp cathedrals.
+- **100% Procedural 3D Underwater World & Atmospheric Audio**:
+  - Adaptive 3D Surface Nets coral canyon terrain with curved rocky coves, East/West mid-canyon wings, overhead stone arches, crashed plane reef, shipwrecks, submarine hull, anchor chain, coral cathedral, flowing reef moss, and dense kelp forests.
   - Custom GLSL underwater lighting: dynamic day → shifting shadow rays → dusk → night cycle, organic fluid wavy water canopy (Snell's window + refraction), animated caustics, volumetric dive flashlight beam, bioluminescent kelp pearls & shrimp, and camouflaged 3D artifact shaders.
-  - Synthesized Web Audio API underwater soundscape (depth-filtered ocean ambience, distant whale calls, gentle bubble pops, sonar echo pings, hydrophone relic clicks, and harmonic chimes) with persistent mute control.
+  - Synthesized Web Audio API underwater soundscape (depth-filtered ocean ambience, distant whale calls, gentle bubble pops, sonar echo pings, hydrophone relic clicks, and harmonic chimes) layered with a royalty-free ambient ocean soundtrack, featuring independent Music mute (`B`) plus Master Sound mute (`M`) that silences both audio & music.
 - **4-Hour Rotating Ocean Trenches & Multi-Player Hide & Seek**:
   - Rotates across 6 deterministic ocean biomes (`Sunlit Coral Canyon`, `Emerald Kelp Cathedral`, `Twilight Sapphire Trench`, `Violet Biolume Grotto`, `Sunken Galleon Shoal`, `Thermal Vent Rift`) with rotating trench modifiers and unsolved spot bounties (`+400` bonus).
   - **Squads & Leaderboards**: 4-player squads with automatic backfill, **4-Hour Trench**, **Today**, and **Weekly** Redis leaderboards with Reddit Snoovatars, live realtime squad updates, and in-world message bottles.
@@ -33,7 +33,8 @@ Dive into a sunlit coral canyon with shifting shadow rays, dynamic dusk & night 
 | `L` | Toggle Dive Flashlight (once found) |
 | `F` | Pulse Sonar (locates hidden Dive Flashlight or squad artifacts) |
 | `Click` / `Enter` | Hide artifact / Collect artifact / Grab Dive Flashlight |
-| `M` | Toggle audio mute |
+| `M` | Toggle master audio mute (mutes ocean SFX & music) |
+| `B` | Toggle ocean music independently |
 | Touch (Mobile) | Left swim joystick (wide outer boost ring), right vertical `UP`/`DN` slider, swipe screen to look, compact circular `🔦` / `📡` / `⚡` icons |
 
 ## Devvit Permissions, Privacy & Compliance
@@ -81,3 +82,4 @@ Original game code, procedural 3D geometry, GLSL shaders, SVG artwork, and Web A
 - **Reddit Devvit Web SDK** (`@devvit/web`, `@devvit/start`, `@devvit/analytics`, `devvit`) — BSD-3-Clause
 - **Three.js** (`three`) — MIT License
 - **Hono** (`hono`, `@hono/node-server`) — MIT License
+- **Ambient Ocean Soundtrack**: `"Wondrous Waters"` (`src/client/assets/wondrous-waters.mp3`), royalty-free audio licensed under the **Pixabay Content License**

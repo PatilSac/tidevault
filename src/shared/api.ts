@@ -125,6 +125,36 @@ export type ThreadSquadComment = {
   isSquadReply?: boolean;
 };
 
+export type RankedRivalPeer = {
+  username: string;
+  rank: number;
+  score: number;
+  medal: MedalRank;
+  snoovatarUrl?: string | null;
+  rankDelta: number;
+};
+
+export type HuntInviteSummary = {
+  inviteId: string;
+  trenchId: string;
+  groupId: string;
+  groupName: string;
+  inviterUsername: string;
+  inviterSnoovatarUrl?: string | null;
+  inviterRankAtInvite: number | null;
+  currentInviterRank: number | null;
+  invitedUsernames: string[];
+  joinedUsernames: string[];
+  seatsOpen: number;
+  note: string;
+  createdAtMs: number;
+  commentId?: string | null;
+  status: 'open' | 'full' | 'expired' | 'completed' | 'joined';
+  rankShifted: boolean;
+  rankShiftLabel: string | null;
+  isMine: boolean;
+};
+
 export type TrenchInitResponse = {
   type: 'trench-init';
   postId: string;
@@ -135,6 +165,8 @@ export type TrenchInitResponse = {
   activeGroup: ActiveGroupSession | null;
   openGroups: OpenGroupSummary[];
   bounties?: TrenchBountySpot[];
+  closestRivals?: RankedRivalPeer[];
+  huntInvites?: HuntInviteSummary[];
   trenchLeaderboard: LeaderboardEntry[];
   cumulativeLeaderboard: LeaderboardEntry[];
   weeklyLeaderboard?: LeaderboardEntry[];
@@ -153,8 +185,45 @@ export type JoinGroupResponse = {
   type: 'join-group';
   ok: boolean;
   message?: string;
+  trenchRolledOver?: boolean;
   activeGroup: ActiveGroupSession | null;
   openGroups: OpenGroupSummary[];
+  bounties?: TrenchBountySpot[];
+  huntInvites?: HuntInviteSummary[];
+};
+
+export type CreateHuntInviteRequest = {
+  trenchId: string;
+  groupId?: string | null;
+  note?: string | null;
+};
+
+export type CreateHuntInviteResponse = {
+  type: 'create-hunt-invite';
+  ok: boolean;
+  message: string;
+  commentPosted?: boolean;
+  invite: HuntInviteSummary | null;
+  activeGroup: ActiveGroupSession | null;
+  openGroups: OpenGroupSummary[];
+  huntInvites: HuntInviteSummary[];
+  closestRivals: RankedRivalPeer[];
+};
+
+export type AcceptHuntInviteRequest = {
+  inviteId: string;
+};
+
+export type AcceptHuntInviteResponse = {
+  type: 'accept-hunt-invite';
+  ok: boolean;
+  message: string;
+  overflowedToNewHunt?: boolean;
+  rankShifted?: boolean;
+  activeGroup: ActiveGroupSession | null;
+  openGroups: OpenGroupSummary[];
+  bounties?: TrenchBountySpot[];
+  huntInvites: HuntInviteSummary[];
 };
 
 export type SubmitHideRequest = {
@@ -214,6 +283,8 @@ export type ReportFoundResponse = {
   weeklyLeaderboard?: LeaderboardEntry[];
   openGroups: OpenGroupSummary[];
   bounties?: TrenchBountySpot[];
+  closestRivals?: RankedRivalPeer[];
+  huntInvites?: HuntInviteSummary[];
 };
 
 export type ThreadCommentsResponse = {

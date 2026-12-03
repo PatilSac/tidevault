@@ -41,20 +41,31 @@ import {
   computeSingleSeekDefenseAward,
   type MedalRank,
 } from '../../shared/scoring';
+import {
+  evaluateHuntInviteState,
+  selectClosestRankedRivals,
+  type RankedPeerInput,
+} from '../../shared/huntMatching';
 import type {
+  AcceptHuntInviteRequest,
+  AcceptHuntInviteResponse,
   ActiveGroupSession,
   BottleMessage,
+  CreateHuntInviteRequest,
+  CreateHuntInviteResponse,
   DiverTrenchStats,
   DropBottleRequest,
   DropBottleResponse,
   EquipFlairRequest,
   EquipFlairResponse,
   GhostTrailRecord,
+  HuntInviteSummary,
   JoinGroupRequest,
   JoinGroupResponse,
   LeaderboardEntry,
   OpenGroupSummary,
   OptInNotificationsResponse,
+  RankedRivalPeer,
   RateHideRequest,
   RateHideResponse,
   ReportFoundRequest,
@@ -108,6 +119,22 @@ type GroupMeta = {
   createdAtMs: number;
   isBountyChallenge?: boolean;
   bountyTargetUsername?: string | null;
+  sourceGroupId?: string | null;
+};
+
+type HuntInviteRecord = {
+  inviteId: string;
+  trenchId: string;
+  groupId: string;
+  groupName: string;
+  inviterUserKey: string;
+  inviterUsername: string;
+  inviterRankAtInvite: number | null;
+  invitedUsernames: string[];
+  invitedRanksAtInvite: Record<string, number | null>;
+  note: string;
+  createdAtMs: number;
+  commentId: string | null;
 };
 
 type GroupRecord = GroupMeta & {
@@ -383,6 +410,9 @@ async function loadGroup(groupId: string): Promise<GroupRecord | null> {
         : {}),
       ...(typeof parsedMeta.bountyTargetUsername === 'string'
         ? { bountyTargetUsername: parsedMeta.bountyTargetUsername }
+        : {}),
+      ...(typeof parsedMeta.sourceGroupId === 'string'
+        ? { sourceGroupId: parsedMeta.sourceGroupId }
         : {}),
       seats,
       bottles,
@@ -687,14 +717,18 @@ async function upsertBountySpot(
 
 async function listTopBounties(
   trenchId: string,
-  excludeUsername?: string
+  excludeUsername?: string,
+  excludeUserKey?: string
 ): Promise<TrenchBountySpot[]> {
-  const [bountyMap, openIds] = await Promise.all([
+  const [bountyMap, openIds, doneMap] = await Promise.all([
     redis.hGetAll(`tv:bounties:${trenchId}`),
-    redis.zRange(`tv:open:${trenchId}`, 0, 20, { by: 'rank' }),
+    redis.zRange(`tv:open:${trenchId}`, 0, 24, { by: 'rank' }),
+    excludeUserKey
+      ? redis.hGetAll(`tv:ubdone:${trenchId}:${excludeUserKey}`)
+      : Promise.resolve({} as Record<string, string>),
   ]);
   const openSet = new Set(openIds.map((e) => e.member));
-  const spots: TrenchBountySpot[] = [];
+  const candidates: TrenchBountySpot[] = [];
 
   for (const raw of Object.values(bountyMap)) {
     try {
@@ -703,7 +737,8 @@ async function listTopBounties(
         continue;
       }
       if (excludeUsername && parsed.hiderUsername === excludeUsername) continue;
-      spots.push({
+      if (doneMap[parsed.groupId] === '1') continue;
+      candidates.push({
         ...parsed,
         isOpenGroup: openSet.has(parsed.groupId),
       });
@@ -712,17 +747,246 @@ async function listTopBounties(
     }
   }
 
-  spots.sort((a, b) => {
+  candidates.sort((a, b) => {
     const scoreA = a.defenseScore * 2 + a.craftScore - a.findsCount * 35;
     const scoreB = b.defenseScore * 2 + b.craftScore - b.findsCount * 35;
     return scoreB - scoreA;
   });
 
-  const top = spots.slice(0, 3);
-  const avatars = await Promise.all(top.map((s) => getCachedSnoovatar(s.hiderUsername)));
-  return top.map((s, i) => ({
+  // Verify live group state so completed squads, past-trench squads, and already-seated squads NEVER appear as broken hunts!
+  const probeList = candidates.slice(0, 12);
+  const loadedGroups = await Promise.all(probeList.map((s) => loadGroup(s.groupId)));
+  const verified: TrenchBountySpot[] = [];
+  for (let i = 0; i < probeList.length && verified.length < 3; i++) {
+    const spot = probeList[i]!;
+    const grp = loadedGroups[i];
+    if (!grp || grp.trenchId !== trenchId) continue;
+    if (
+      excludeUserKey &&
+      grp.seats.some((s) => s.humanUserKey === excludeUserKey)
+    ) {
+      continue;
+    }
+    if (
+      excludeUsername &&
+      grp.seats.some((s) => s.humanUsername === excludeUsername)
+    ) {
+      continue;
+    }
+    verified.push({
+      ...spot,
+      isOpenGroup: countHumans(grp) < GROUP_MAX_PLAYERS,
+    });
+  }
+
+  const avatars = await Promise.all(verified.map((s) => getCachedSnoovatar(s.hiderUsername)));
+  return verified.map((s, i) => ({
     ...s,
     hiderSnoovatarUrl: avatars[i] ?? null,
+  }));
+}
+
+async function readCombinedRankLadder(
+  trenchId: string,
+  dateKey: string,
+  weekKey: string
+): Promise<RankedPeerInput[]> {
+  const [trenchTop, trenchMeta, dayTop, dayMeta, weekTop, weekMeta] = await Promise.all([
+    redis.zRange(`tv:trench_lb:${trenchId}`, 0, 79, { by: 'rank', reverse: true }),
+    redis.hGetAll(`tv:trench_meta:${trenchId}`),
+    redis.zRange(`tv:cumul_lb:${dateKey}`, 0, 59, { by: 'rank', reverse: true }),
+    redis.hGetAll(`tv:cumul_meta:${dateKey}`),
+    redis.zRange(`tv:week_lb:${weekKey}`, 0, 59, { by: 'rank', reverse: true }),
+    redis.hGetAll(`tv:week_meta:${weekKey}`),
+  ]);
+
+  const parseMedal = (raw: string | undefined): MedalRank => {
+    if (!raw) return 'C';
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isRecord(parsed) && typeof parsed.medal === 'string') {
+        return parseMedalRank(parsed.medal) ?? 'C';
+      }
+    } catch {
+      // Ignore malformed meta
+    }
+    return 'C';
+  };
+
+  // Prefer current 4h trench rankings; supplement with today & weekly ladders so small trenches still batch cleanly
+  const seen = new Set<string>();
+  const rows: RankedPeerInput[] = [];
+  const pushFrom = (
+    list: Array<{ member: string; score: number }>,
+    meta: Record<string, string>
+  ): void => {
+    for (const e of list) {
+      if (!e.member || e.member === 'diver' || seen.has(e.member)) continue;
+      seen.add(e.member);
+      rows.push({
+        username: e.member,
+        score: Math.round(e.score),
+        medal: parseMedal(meta[e.member]),
+      });
+    }
+  };
+  pushFrom(trenchTop, trenchMeta);
+  if (rows.length < 8) pushFrom(dayTop, dayMeta);
+  if (rows.length < 8) pushFrom(weekTop, weekMeta);
+  return rows;
+}
+
+async function getClosestRankedPeersForUser(
+  trenchId: string,
+  dateKey: string,
+  weekKey: string,
+  username: string
+): Promise<{
+  myRank: number | null;
+  myScore: number;
+  rivals: RankedRivalPeer[];
+  ladder: RankedPeerInput[];
+}> {
+  const ladder = await readCombinedRankLadder(trenchId, dateKey, weekKey);
+  const matched = selectClosestRankedRivals(ladder, username, 3);
+  const avatars = await Promise.all(matched.rivals.map((r) => getCachedSnoovatar(r.username)));
+  return {
+    myRank: matched.myRank,
+    myScore: matched.myScore,
+    ladder,
+    rivals: matched.rivals.map((r, idx) => ({
+      ...r,
+      snoovatarUrl: avatars[idx] ?? null,
+    })),
+  };
+}
+
+async function loadHuntInvite(inviteId: string): Promise<HuntInviteRecord | null> {
+  const raw = await redis.get(`tv:hinv:${inviteId}`);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      isRecord(parsed) &&
+      typeof parsed.inviteId === 'string' &&
+      typeof parsed.trenchId === 'string' &&
+      typeof parsed.groupId === 'string' &&
+      typeof parsed.inviterUsername === 'string' &&
+      Array.isArray(parsed.invitedUsernames)
+    ) {
+      return parsed as HuntInviteRecord;
+    }
+  } catch {
+    // Ignore malformed invite
+  }
+  return null;
+}
+
+async function listRelevantHuntInvites(params: {
+  trenchId: string;
+  dateKey: string;
+  weekKey: string;
+  username: string;
+  userKey: string;
+  preloadedLadder?: RankedPeerInput[];
+}): Promise<HuntInviteSummary[]> {
+  const { trenchId, dateKey, weekKey, username, userKey, preloadedLadder } = params;
+  const [rawIds, doneMap, ladder] = await Promise.all([
+    redis.zRange(`tv:trench_invs:${trenchId}`, 0, 15, { by: 'rank', reverse: true }),
+    redis.hGetAll(`tv:ubdone:${trenchId}:${userKey}`),
+    preloadedLadder ? Promise.resolve(preloadedLadder) : readCombinedRankLadder(trenchId, dateKey, weekKey),
+  ]);
+
+  if (rawIds.length === 0) return [];
+  const records = await Promise.all(rawIds.map((e) => loadHuntInvite(e.member)));
+  const validRecords = records.filter((r): r is HuntInviteRecord => r !== null && r.trenchId === trenchId);
+  if (validRecords.length === 0) return [];
+
+  const groups = await Promise.all(validRecords.map((r) => loadGroup(r.groupId)));
+  const rankLookup = new Map<string, number>();
+  ladder.forEach((entry, i) => rankLookup.set(entry.username, i + 1));
+
+  const summaries: HuntInviteSummary[] = [];
+  for (let i = 0; i < validRecords.length; i++) {
+    const inv = validRecords[i]!;
+    const grp = groups[i];
+    if (!grp || grp.trenchId !== trenchId) continue;
+
+    const joinedUsernames = grp.seats
+      .map((s) => s.humanUsername)
+      .filter((u): u is string => typeof u === 'string' && u.length > 0);
+    const seatsOpen = Math.max(0, GROUP_MAX_PLAYERS - joinedUsernames.length);
+    const mySeat = grp.seats.find((s) => s.humanUserKey === userKey);
+    const alreadySeated = Boolean(mySeat && mySeat.completedAtMs === null);
+    const alreadyCompleted = Boolean(
+      (mySeat && mySeat.completedAtMs !== null) || doneMap[grp.groupId] === '1'
+    );
+    const isMine = inv.inviterUserKey === userKey || inv.inviterUsername === username;
+    const isDirectlyInvited = inv.invitedUsernames.includes(username);
+
+    // Show invites addressed to me, sent by me, or live open squad hunts with seats available
+    if (!isDirectlyInvited && !isMine && (seatsOpen <= 0 || alreadyCompleted)) {
+      continue;
+    }
+
+    const currentInviterRank = rankLookup.get(inv.inviterUsername) ?? null;
+    const currentMyRank = rankLookup.get(username) ?? null;
+    const inviterNowClosest = selectClosestRankedRivals(ladder, inv.inviterUsername, 3);
+    const stillInClosestBracket = isMine
+      ? true
+      : inviterNowClosest.rivals.some((r) => r.username === username);
+
+    const evalState = evaluateHuntInviteState({
+      inviteTrenchId: inv.trenchId,
+      currentTrenchId: trenchId,
+      seatsOpen,
+      alreadySeated,
+      alreadyCompleted,
+      inviterRankAtInvite: inv.inviterRankAtInvite,
+      currentInviterRank,
+      inviteeRankAtInvite: inv.invitedRanksAtInvite[username] ?? null,
+      currentInviteeRank: currentMyRank,
+      stillInClosestBracket,
+    });
+
+    if (evalState.status === 'expired' || (evalState.status === 'completed' && !isMine)) {
+      continue;
+    }
+
+    summaries.push({
+      inviteId: inv.inviteId,
+      trenchId: inv.trenchId,
+      groupId: inv.groupId,
+      groupName: grp.groupName,
+      inviterUsername: inv.inviterUsername,
+      inviterRankAtInvite: inv.inviterRankAtInvite,
+      currentInviterRank,
+      invitedUsernames: inv.invitedUsernames,
+      joinedUsernames,
+      seatsOpen,
+      note: inv.note,
+      createdAtMs: inv.createdAtMs,
+      commentId: inv.commentId,
+      status: evalState.status,
+      rankShifted: evalState.rankShifted,
+      rankShiftLabel: evalState.rankShiftLabel,
+      isMine,
+    });
+  }
+
+  // Prioritize invites directly addressed to me first, then newest
+  summaries.sort((a, b) => {
+    const aDirect = a.invitedUsernames.includes(username) ? 1 : 0;
+    const bDirect = b.invitedUsernames.includes(username) ? 1 : 0;
+    if (aDirect !== bDirect) return bDirect - aDirect;
+    return b.createdAtMs - a.createdAtMs;
+  });
+
+  const top = summaries.slice(0, 6);
+  const avatars = await Promise.all(top.map((s) => getCachedSnoovatar(s.inviterUsername)));
+  return top.map((s, idx) => ({
+    ...s,
+    inviterSnoovatarUrl: avatars[idx] ?? null,
   }));
 }
 
@@ -837,6 +1101,7 @@ async function createBountyChallengeGroup(params: {
     createdAtMs: now,
     isBountyChallenge: true,
     bountyTargetUsername,
+    sourceGroupId: sourceGroup.groupId,
   };
 
   const metaKey = `tv:grpmeta:${groupId}`;
@@ -1169,6 +1434,7 @@ api.get('/trench/init', async (c) => {
       activeRef,
       openGroups,
       bounties,
+      closestPeerInfo,
       trenchLeaderboard,
       cumulativeLeaderboard,
       weeklyLeaderboard,
@@ -1179,13 +1445,23 @@ api.get('/trench/init', async (c) => {
       getDiverHonorsState(userKey, username, userId),
       getActiveGroupForUser(trench.trenchId, userKey),
       ensureAndListOpenGroups(trench.trenchId, dive, userKey),
-      listTopBounties(trench.trenchId, username),
+      listTopBounties(trench.trenchId, username, userKey),
+      getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKey, username),
       readLeaderboard(`tv:trench_lb:${trench.trenchId}`, `tv:trench_meta:${trench.trenchId}`),
       readLeaderboard(`tv:cumul_lb:${trench.dateKey}`, `tv:cumul_meta:${trench.dateKey}`),
       readLeaderboard(`tv:week_lb:${weekKey}`, `tv:week_meta:${weekKey}`),
       listRecentActivity(trench.trenchId),
       getTrenchSummaryStats(trench.trenchId),
     ]);
+
+    const huntInvites = await listRelevantHuntInvites({
+      trenchId: trench.trenchId,
+      dateKey: trench.dateKey,
+      weekKey,
+      username,
+      userKey,
+      preloadedLadder: closestPeerInfo.ladder,
+    });
 
     return c.json<TrenchInitResponse>({
       type: 'trench-init',
@@ -1197,6 +1473,8 @@ api.get('/trench/init', async (c) => {
       activeGroup: activeRef ? buildActiveGroupSession(activeRef.group, activeRef.seatIndex) : null,
       openGroups,
       bounties,
+      closestRivals: closestPeerInfo.rivals,
+      huntInvites,
       trenchLeaderboard,
       cumulativeLeaderboard,
       weeklyLeaderboard,
@@ -1244,11 +1522,28 @@ api.post('/group/join', async (c) => {
     }
 
     if (body.trenchId !== trench.trenchId) {
-      const openGroups = await ensureAndListOpenGroups(trench.trenchId, dive, userKey);
-      return c.json<ErrorResponse>(
+      const weekKey = getUtcWeekKey(trench.dateKey);
+      const [openGroups, bounties, huntInvites] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listTopBounties(trench.trenchId, username, userKey),
+        listRelevantHuntInvites({
+          trenchId: trench.trenchId,
+          dateKey: trench.dateKey,
+          weekKey,
+          username,
+          userKey,
+        }),
+      ]);
+      return c.json<JoinGroupResponse>(
         {
-          status: 'error',
-          message: `Trench rolled over — please pick from the new open squads (${openGroups.length} ready).`,
+          type: 'join-group',
+          ok: false,
+          trenchRolledOver: true,
+          message: `New 4-hour trench started (${dive.trenchName})! Pick a fresh squad or hunt below.`,
+          activeGroup: null,
+          openGroups,
+          bounties,
+          huntInvites,
         },
         409
       );
@@ -1256,14 +1551,18 @@ api.post('/group/join', async (c) => {
 
     const group = await loadGroup(body.groupId);
     if (!group || group.trenchId !== trench.trenchId) {
-      const openGroups = await ensureAndListOpenGroups(trench.trenchId, dive, userKey);
+      const [openGroups, bounties] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listTopBounties(trench.trenchId, username, userKey),
+      ]);
       return c.json<JoinGroupResponse>(
         {
           type: 'join-group',
           ok: false,
-          message: 'Squad no longer available. Pick another open squad below.',
+          message: 'That squad was from a past window or expired — pick a fresh squad below!',
           activeGroup: null,
           openGroups,
+          bounties,
         },
         404
       );
@@ -1273,14 +1572,18 @@ api.post('/group/join', async (c) => {
     if (alreadySeatedIdx >= 0) {
       const seat = group.seats[alreadySeatedIdx]!;
       if (seat.completedAtMs !== null) {
-        const openGroups = await ensureAndListOpenGroups(trench.trenchId, dive, userKey);
+        const [openGroups, bounties] = await Promise.all([
+          ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+          listTopBounties(trench.trenchId, username, userKey),
+        ]);
         return c.json<JoinGroupResponse>(
           {
             type: 'join-group',
             ok: false,
-            message: 'You already finished this squad — choose a fresh open squad!',
+            message: 'You already finished this squad — refreshed with fresh hunts & open squads!',
             activeGroup: null,
             openGroups,
+            bounties,
           },
           409
         );
@@ -1825,6 +2128,16 @@ api.post('/group/found', async (c) => {
       isNewTrenchCrown = boards.isNewTrenchCrown;
 
       await redis.del(`tv:uactive:${group.trenchId}:${userKey}`);
+      // Mark this squad (and any source bounty squad) completed for this diver so it never reappears as a broken Join & Hunt!
+      const doneKey = `tv:ubdone:${group.trenchId}:${userKey}`;
+      const doneFields: Record<string, string> = { [group.groupId]: '1' };
+      if (group.sourceGroupId) {
+        doneFields[group.sourceGroupId] = '1';
+      }
+      await Promise.all([
+        redis.hSet(doneKey, doneFields),
+        redis.expire(doneKey, TRENCH_KEY_TTL_SEC),
+      ]);
 
       const streakInfo = await updateDiverStreakAndPassport(userKey, dive.dateKey, dive.biome);
 
@@ -1898,11 +2211,21 @@ api.post('/group/found', async (c) => {
       }
     }
 
-    const [player, openGroups, bounties] = await Promise.all([
+    const weekKeyNow = getUtcWeekKey(trench.dateKey);
+    const [player, openGroups, bounties, closestPeerInfo] = await Promise.all([
       getDiverTrenchStats(group.trenchId, dive.dateKey, userKey, username),
       ensureAndListOpenGroups(trench.trenchId, buildDailyDive(trench.trenchId), userKey),
-      listTopBounties(trench.trenchId, username),
+      listTopBounties(trench.trenchId, username, userKey),
+      getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKeyNow, username),
     ]);
+    const huntInvites = await listRelevantHuntInvites({
+      trenchId: trench.trenchId,
+      dateKey: trench.dateKey,
+      weekKey: weekKeyNow,
+      username,
+      userKey,
+      preloadedLadder: closestPeerInfo.ladder,
+    });
 
     return c.json<ReportFoundResponse>({
       type: 'report-found',
@@ -1922,6 +2245,8 @@ api.post('/group/found', async (c) => {
       weeklyLeaderboard: boards.weeklyLeaderboard,
       openGroups,
       bounties,
+      closestRivals: closestPeerInfo.rivals,
+      huntInvites,
     });
   } catch (error) {
     console.error('API /group/found error:', error);
@@ -2494,6 +2819,440 @@ api.post('/share-comment', async (c) => {
         type: 'share-comment',
         ok: false,
         message: error instanceof Error ? error.message : 'Could not post comment automatically',
+      },
+      500
+    );
+  }
+});
+
+api.post('/hunt-invite/create', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+
+  try {
+    const body = await c.req.json<CreateHuntInviteRequest>();
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const weekKey = getUtcWeekKey(trench.dateKey);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    void recordUsernameToUserId(username, userId);
+
+    const closestPeerInfo = await getClosestRankedPeersForUser(
+      trench.trenchId,
+      trench.dateKey,
+      weekKey,
+      username
+    );
+
+    // Reuse inviter's current unfinished open squad if it has room, otherwise create a fresh 4-seat hunt squad!
+    let targetGroup: GroupRecord | null = null;
+    let mySeatIdx = 0;
+
+    const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
+    if (existingActive && countHumans(existingActive.group) < GROUP_MAX_PLAYERS) {
+      targetGroup = existingActive.group;
+      mySeatIdx = existingActive.seatIndex;
+    } else if (typeof body.groupId === 'string' && body.groupId.trim().length > 0) {
+      const requested = await loadGroup(body.groupId.trim());
+      if (requested && requested.trenchId === trench.trenchId && countHumans(requested) < GROUP_MAX_PLAYERS) {
+        const seated = requested.seats.findIndex((s) => s.humanUserKey === userKey && s.completedAtMs === null);
+        if (seated >= 0) {
+          targetGroup = requested;
+          mySeatIdx = seated;
+        }
+      }
+    }
+
+    if (!targetGroup) {
+      // Create a fresh 4-seat squad & seat the inviter in Seat 0
+      const created = await createOpenGroup(trench.trenchId, dive);
+      const seat0 = created.seats[0]!;
+      seat0.humanUserKey = userKey;
+      seat0.humanUsername = username;
+      seat0.joinedAtMs = Date.now();
+      await Promise.all([
+        redis.hSetNX(`tv:seatlock:${created.groupId}`, '0', userKey),
+        redis.expire(`tv:seatlock:${created.groupId}`, TRENCH_KEY_TTL_SEC),
+        saveSeatRecord(created.groupId, seat0),
+        redis.set(
+          `tv:uactive:${trench.trenchId}:${userKey}`,
+          JSON.stringify({ groupId: created.groupId, seatIndex: 0 }),
+          { expiration: new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000) }
+        ),
+        redis.zAdd(`tv:open:${trench.trenchId}`, {
+          member: created.groupId,
+          score: openSortScore(1, created.groupSeq),
+        }),
+      ]);
+      targetGroup = created;
+      mySeatIdx = 0;
+    }
+
+    const customNote =
+      typeof body.note === 'string' && body.note.trim().length > 0
+        ? body.note.replace(/\s+/g, ' ').trim().slice(0, 120)
+        : `Join my 4-diver reef hunt in ${dive.trenchName}!`;
+
+    const invitedUsernames = closestPeerInfo.rivals.map((r) => r.username);
+    const invitedRanksAtInvite: Record<string, number | null> = {};
+    for (const r of closestPeerInfo.rivals) {
+      invitedRanksAtInvite[r.username] = r.rank;
+    }
+
+    // Build Reddit invite comment tagging the closest 3 ranked rivals (forming a 4-diver rank-matched batch)
+    const tagList =
+      invitedUsernames.length > 0
+        ? invitedUsernames.map((u) => `u/${u}`).join(' ')
+        : 'fellow divers';
+    const rankTag = closestPeerInfo.myRank !== null ? ` (Rank #${closestPeerInfo.myRank})` : '';
+    const commentText =
+      `🤿 **Rank-Matched Reef Hunt Invite — ${targetGroup.groupName}**\n\n` +
+      `u/${username}${rankTag} is summoning closest ranked rivals ${tagList} to hunt together in **${dive.trenchName}** (${dive.title})!\n\n` +
+      `> "${customNote}"\n\n` +
+      `Open Tidevault → **🏆 Ranks → 🤝 Invites** to claim a seat in **${targetGroup.groupName}** (valid all 4h trench — even if rankings shift!).`;
+
+    let postedCommentId: string | null = null;
+    let commentPosted = false;
+    if (isRedditPostId(postId)) {
+      const threadKey = `tv:grpcmt:${postId}:${targetGroup.groupId}`;
+      const existingAnchor = parseGroupThreadAnchor(await redis.get(threadKey));
+      try {
+        const submitted = await submitGroupComment({
+          parentId: existingAnchor?.commentId ?? postId,
+          commentText,
+        });
+        postedCommentId = submitted.id;
+        commentPosted = true;
+        if (!existingAnchor) {
+          await redis.set(
+            threadKey,
+            JSON.stringify({ commentId: submitted.id, author: username }),
+            { nx: true, expiration: new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000) }
+          );
+        }
+        await Promise.all([
+          redis.del(`tv:comments:${postId}`),
+          redis.del(`tv:gcomments:${postId}:${targetGroup.groupId}`),
+        ]);
+      } catch (cmtErr) {
+        console.warn('Hunt invite Reddit comment skipped:', cmtErr);
+      }
+    }
+
+    // Deduplicate: 1 active invite per squad (updates note/snapshot if re-sent on same squad)
+    const inviteId = `inv-${targetGroup.groupId}`;
+    const record: HuntInviteRecord = {
+      inviteId,
+      trenchId: trench.trenchId,
+      groupId: targetGroup.groupId,
+      groupName: targetGroup.groupName,
+      inviterUserKey: userKey,
+      inviterUsername: username,
+      inviterRankAtInvite: closestPeerInfo.myRank,
+      invitedUsernames,
+      invitedRanksAtInvite,
+      note: customNote,
+      createdAtMs: Date.now(),
+      commentId: postedCommentId,
+    };
+
+    const invListKey = `tv:trench_invs:${trench.trenchId}`;
+    await Promise.all([
+      redis.set(`tv:hinv:${inviteId}`, JSON.stringify(record), {
+        expiration: new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000),
+      }),
+      redis.zAdd(invListKey, { member: inviteId, score: record.createdAtMs }),
+      redis.expire(invListKey, TRENCH_KEY_TTL_SEC),
+    ]);
+
+    // Notify opted-in closest ranked rivals cleanly
+    if (isRedditPostId(postId)) {
+      for (const peerName of invitedUsernames) {
+        void (async () => {
+          const targetUid = await redis.get(`tv:uid:${peerName}`);
+          if (targetUid && isRedditAccountId(targetUid)) {
+            await maybeNotifyHider({
+              postId,
+              groupId: targetGroup.groupId,
+              targetUserKey: targetUid,
+              kindTag: `hunt_inv_${userKey}`,
+              title: `🤝 ${username} invited you to hunt in ${targetGroup.groupName}!`,
+              body: `Closest-ranked 4-diver bracket in ${dive.trenchName}: "${customNote}"`,
+            });
+          }
+        })().catch(() => {});
+      }
+    }
+
+    const [openGroups, huntInvites] = await Promise.all([
+      ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+      listRelevantHuntInvites({
+        trenchId: trench.trenchId,
+        dateKey: trench.dateKey,
+        weekKey,
+        username,
+        userKey,
+        preloadedLadder: closestPeerInfo.ladder,
+      }),
+    ]);
+
+    const createdSummary = huntInvites.find((h) => h.inviteId === inviteId) ?? null;
+    const msg = commentPosted
+      ? invitedUsernames.length > 0
+        ? `Invited ${invitedUsernames.map((u) => `u/${u}`).join(', ')} in the Reddit thread!`
+        : `Posted open hunt invite for ${targetGroup.groupName} in the Reddit thread!`
+      : `Hunt squad ${targetGroup.groupName} created — rivals can join from Invites!`;
+
+    return c.json<CreateHuntInviteResponse>({
+      type: 'create-hunt-invite',
+      ok: true,
+      message: msg,
+      commentPosted,
+      invite: createdSummary,
+      activeGroup: buildActiveGroupSession(targetGroup, mySeatIdx),
+      openGroups,
+      huntInvites,
+      closestRivals: closestPeerInfo.rivals,
+    });
+  } catch (error) {
+    console.error('API /hunt-invite/create error:', error);
+    return c.json<ErrorResponse>(
+      {
+        status: 'error',
+        message: error instanceof Error ? error.message : 'Failed to create hunt invite',
+      },
+      500
+    );
+  }
+});
+
+api.post('/hunt-invite/accept', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+
+  try {
+    const body = await c.req.json<AcceptHuntInviteRequest>();
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const weekKey = getUtcWeekKey(trench.dateKey);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    void recordUsernameToUserId(username, userId);
+
+    const invite = await loadHuntInvite(body.inviteId?.trim() ?? '');
+    if (!invite || invite.trenchId !== trench.trenchId) {
+      const [openGroups, bounties, huntInvites] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listTopBounties(trench.trenchId, username, userKey),
+        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
+      ]);
+      return c.json<AcceptHuntInviteResponse>(
+        {
+          type: 'accept-hunt-invite',
+          ok: false,
+          message: 'That hunt invite was from an older 4-hour trench — pick a live squad below!',
+          activeGroup: null,
+          openGroups,
+          bounties,
+          huntInvites,
+        },
+        410
+      );
+    }
+
+    const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
+    if (existingActive) {
+      if (existingActive.group.groupId === invite.groupId) {
+        const [openGroups, huntInvites] = await Promise.all([
+          ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+          listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
+        ]);
+        return c.json<AcceptHuntInviteResponse>({
+          type: 'accept-hunt-invite',
+          ok: true,
+          message: `Resuming ${existingActive.group.groupName}!`,
+          activeGroup: buildActiveGroupSession(existingActive.group, existingActive.seatIndex),
+          openGroups,
+          huntInvites,
+        });
+      }
+      const [openGroups, huntInvites] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
+      ]);
+      return c.json<AcceptHuntInviteResponse>(
+        {
+          type: 'accept-hunt-invite',
+          ok: false,
+          message: `Finish your current squad (${existingActive.group.groupName}) first before joining u/${invite.inviterUsername}'s hunt!`,
+          activeGroup: buildActiveGroupSession(existingActive.group, existingActive.seatIndex),
+          openGroups,
+          huntInvites,
+        },
+        409
+      );
+    }
+
+    const group = await loadGroup(invite.groupId);
+    if (!group || group.trenchId !== trench.trenchId) {
+      const [openGroups, huntInvites] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
+      ]);
+      return c.json<AcceptHuntInviteResponse>(
+        {
+          type: 'accept-hunt-invite',
+          ok: false,
+          message: 'That hunt squad expired — join a live squad below!',
+          activeGroup: null,
+          openGroups,
+          huntInvites,
+        },
+        404
+      );
+    }
+
+    const doneMap = await redis.hGetAll(`tv:ubdone:${trench.trenchId}:${userKey}`);
+    const alreadySeatedIdx = group.seats.findIndex((s) => s.humanUserKey === userKey);
+    if (
+      (alreadySeatedIdx >= 0 && group.seats[alreadySeatedIdx]!.completedAtMs !== null) ||
+      doneMap[group.groupId] === '1'
+    ) {
+      const [openGroups, bounties, huntInvites] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listTopBounties(trench.trenchId, username, userKey),
+        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
+      ]);
+      return c.json<AcceptHuntInviteResponse>(
+        {
+          type: 'accept-hunt-invite',
+          ok: false,
+          message: 'You already completed this hunt — pick a fresh squad or send a new invite!',
+          activeGroup: null,
+          openGroups,
+          bounties,
+          huntInvites,
+        },
+        409
+      );
+    }
+
+    // Check whether rankings drifted since invite was created (we STILL honor the invite cleanly!)
+    const ladder = await readCombinedRankLadder(trench.trenchId, trench.dateKey, weekKey);
+    const inviterNowClosest = selectClosestRankedRivals(ladder, invite.inviterUsername, 3);
+    const rankShifted =
+      invite.invitedUsernames.includes(username) &&
+      !inviterNowClosest.rivals.some((r) => r.username === username);
+
+    // Attempt atomic seat claim in invited squad
+    const seatsLockKey = `tv:seatlock:${group.groupId}`;
+    let claimedSeat = -1;
+    for (let i = 0; i < GROUP_MAX_PLAYERS; i++) {
+      if (group.seats[i]!.humanUserKey !== null) continue;
+      const won = await redis.hSetNX(seatsLockKey, String(i), userKey);
+      if (won === 1) {
+        claimedSeat = i;
+        break;
+      }
+    }
+    await redis.expire(seatsLockKey, TRENCH_KEY_TTL_SEC);
+
+    if (claimedSeat < 0) {
+      // Original 4/4 squad filled before invitee arrived — gracefully launch an overflow Bounty/Rematch hunt against the host!
+      await redis.zRem(`tv:open:${trench.trenchId}`, [group.groupId]);
+      const overflowGrp = await createBountyChallengeGroup({
+        trenchId: trench.trenchId,
+        sourceGroup: group,
+        challengerKey: userKey,
+        challengerName: username,
+        bountyTargetUsername: invite.inviterUsername,
+      });
+      const mySeat = Math.max(0, overflowGrp.seats.findIndex((s) => s.humanUserKey === userKey));
+      const [openGroups, bounties, huntInvites] = await Promise.all([
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listTopBounties(trench.trenchId, username, userKey),
+        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey, preloadedLadder: ladder }),
+      ]);
+      return c.json<AcceptHuntInviteResponse>({
+        type: 'accept-hunt-invite',
+        ok: true,
+        overflowedToNewHunt: true,
+        rankShifted,
+        message: `${group.groupName} filled 4/4 — launched an Overflow Hunt against u/${invite.inviterUsername}'s hideout!`,
+        activeGroup: buildActiveGroupSession(overflowGrp, mySeat),
+        openGroups,
+        bounties,
+        huntInvites,
+      });
+    }
+
+    const seat = group.seats[claimedSeat]!;
+    seat.humanUserKey = userKey;
+    seat.humanUsername = username;
+    seat.joinedAtMs = Date.now();
+    await saveSeatRecord(group.groupId, seat);
+
+    const freshest = (await loadGroup(group.groupId)) ?? group;
+    const activeRefKey = `tv:uactive:${trench.trenchId}:${userKey}`;
+    const openKey = `tv:open:${trench.trenchId}`;
+    const nextHumanCount = countHumans(freshest);
+
+    const ops: Promise<unknown>[] = [
+      redis.set(activeRefKey, JSON.stringify({ groupId: freshest.groupId, seatIndex: claimedSeat })),
+    ];
+    if (nextHumanCount >= GROUP_MAX_PLAYERS) {
+      ops.push(redis.zRem(openKey, [freshest.groupId]));
+    } else {
+      ops.push(
+        redis.zAdd(openKey, {
+          member: freshest.groupId,
+          score: openSortScore(nextHumanCount, freshest.groupSeq),
+        })
+      );
+    }
+    await Promise.all(ops);
+    await redis.expire(activeRefKey, TRENCH_KEY_TTL_SEC);
+
+    void realtime
+      .send(`tv_grp_${freshest.groupId}`, {
+        type: 'roster-update',
+        groupId: freshest.groupId,
+        humanMembers: freshest.seats
+          .map((s) => s.humanUsername)
+          .filter((u): u is string => Boolean(u)),
+      })
+      .catch(() => {});
+
+    const [openGroups, bounties, huntInvites] = await Promise.all([
+      ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+      listTopBounties(trench.trenchId, username, userKey),
+      listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey, preloadedLadder: ladder }),
+    ]);
+
+    const driftNote = rankShifted
+      ? ' (Ranks shifted since invite — Cross-Rank Hunt honored!)'
+      : '';
+    return c.json<AcceptHuntInviteResponse>({
+      type: 'accept-hunt-invite',
+      ok: true,
+      rankShifted,
+      message: `Joined u/${invite.inviterUsername}'s squad ${freshest.groupName}!${driftNote}`,
+      activeGroup: buildActiveGroupSession(freshest, claimedSeat),
+      openGroups,
+      bounties,
+      huntInvites,
+    });
+  } catch (error) {
+    console.error('API /hunt-invite/accept error:', error);
+    return c.json<ErrorResponse>(
+      {
+        status: 'error',
+        message: error instanceof Error ? error.message : 'Failed to accept hunt invite',
       },
       500
     );

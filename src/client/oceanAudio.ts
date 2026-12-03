@@ -1,3 +1,6 @@
+// Royalty-free ambient ocean soundtrack: "Wondrous Waters" via Pixabay Content License
+import oceanMusicUrl from './assets/wondrous-waters.mp3';
+
 type WindowWithWebkitAudio = typeof globalThis & {
   webkitAudioContext?: typeof AudioContext;
 };
@@ -31,6 +34,16 @@ export class OceanAudio {
       return false;
     }
   })();
+  private musicMuted = (() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('tv_music_muted') === '1';
+    } catch {
+      return false;
+    }
+  })();
+  private musicEl: HTMLAudioElement | null = null;
+  private hasGestureUnlock = false;
+  private pageHidden = false;
   private inlinePaused = false;
   private active = false;
   private nextWhaleAt = 0;
@@ -38,6 +51,14 @@ export class OceanAudio {
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  isMusicMuted(): boolean {
+    return this.musicMuted;
+  }
+
+  isMusicEffectivelyMuted(): boolean {
+    return this.muted || this.musicMuted;
   }
 
   isUnlocked(): boolean {
@@ -54,6 +75,7 @@ export class OceanAudio {
       // Ignore storage restriction inside strict sandboxes
     }
     this.syncMasterGain();
+    this.syncMusicPlayback();
   }
 
   toggleMuted(): boolean {
@@ -61,16 +83,84 @@ export class OceanAudio {
     return this.muted;
   }
 
+  setMusicMuted(musicMuted: boolean): void {
+    this.musicMuted = musicMuted;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('tv_music_muted', musicMuted ? '1' : '0');
+      }
+    } catch {
+      // Ignore storage restriction inside strict sandboxes
+    }
+    this.syncMusicPlayback();
+  }
+
+  toggleMusicMuted(): boolean {
+    this.setMusicMuted(!this.musicMuted);
+    return this.musicMuted;
+  }
+
   setInlinePaused(paused: boolean): void {
     this.inlinePaused = paused;
     this.syncMasterGain();
+    this.syncMusicPlayback();
+  }
+
+  setPageHidden(hidden: boolean): void {
+    this.pageHidden = hidden;
+    this.syncMasterGain();
+    this.syncMusicPlayback();
+  }
+
+  private ensureMusicElement(): HTMLAudioElement | null {
+    if (this.musicEl) return this.musicEl;
+    if (typeof Audio === 'undefined') return null;
+    const el = new Audio(oceanMusicUrl);
+    el.loop = true;
+    el.preload = 'none';
+    el.volume = 0.28;
+    // Allow inline playback on iOS Safari WebViews
+    el.setAttribute('playsinline', 'true');
+    this.musicEl = el;
+    return el;
+  }
+
+  private syncMusicPlayback(): void {
+    const shouldPlay =
+      this.hasGestureUnlock &&
+      !this.muted &&
+      !this.musicMuted &&
+      !this.inlinePaused &&
+      !this.pageHidden;
+
+    if (!shouldPlay) {
+      if (this.musicEl) {
+        this.musicEl.muted = true;
+        if (!this.musicEl.paused) {
+          this.musicEl.pause();
+        }
+      }
+      return;
+    }
+
+    const el = this.ensureMusicElement();
+    if (!el) return;
+    el.muted = false;
+    el.volume = 0.28;
+    if (el.paused) {
+      void el.play().catch(() => {
+        // Browser may require another user gesture; next tap retries automatically
+      });
+    }
   }
 
   unlockFromGesture(): void {
+    this.hasGestureUnlock = true;
     this.ensureInit();
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
+    this.syncMusicPlayback();
   }
 
   ensureInit(): void {
@@ -135,7 +225,7 @@ export class OceanAudio {
 
   private syncMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
-    const target = this.muted || this.inlinePaused ? 0 : 0.72;
+    const target = this.muted || this.inlinePaused || this.pageHidden ? 0 : 0.72;
     this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
   }
 
@@ -145,6 +235,7 @@ export class OceanAudio {
     if (this.ctx && this.oceanGain) {
       this.oceanGain.gain.setTargetAtTime(0.32, this.ctx.currentTime, 0.4);
     }
+    this.syncMusicPlayback();
   }
 
   stopDiveAmbience(): void {

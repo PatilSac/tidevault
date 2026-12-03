@@ -29,6 +29,7 @@ import {
   computeSingleSeekDefenseAward,
 } from '../shared/scoring.ts';
 import { evaluateExceptionalHonors } from '../shared/honors.ts';
+import { evaluateHuntInviteState, selectClosestRankedRivals } from '../shared/huntMatching.ts';
 
 void test('4-hour trench windows partition days cleanly and build deterministic canyon maps', () => {
   const slotA = getTrenchSlotInfo(Date.UTC(2026, 10, 18, 9, 15));
@@ -208,4 +209,108 @@ void test('rotating trench modifiers, bounty bonuses, and streak/passport honors
   assert.ok(h.newlyEarned.includes('streak-7'));
   assert.ok(h.newlyEarned.includes('passport-3'));
   assert.ok(h.newlyEarned.includes('bounty-hunter'));
+});
+
+void test('closest-4 ranked rival matching and rank-drift / rollover / overflow invite policies work cleanly', () => {
+  const ladder = [
+    { username: 'alpha', score: 6900, medal: 'S' as const },
+    { username: 'bravo', score: 6500, medal: 'S' as const },
+    { username: 'charlie', score: 6100, medal: 'S' as const },
+    { username: 'delta', score: 5800, medal: 'A' as const },
+    { username: 'echo', score: 5400, medal: 'A' as const },
+    { username: 'foxtrot', score: 4900, medal: 'B' as const },
+  ];
+
+  // Middle diver (#4 delta) matches closest 3 peers: #2 bravo (tie-break higher), #3 charlie, #5 echo
+  const mid = selectClosestRankedRivals(ladder, 'delta', 3);
+  assert.equal(mid.myRank, 4);
+  assert.deepEqual(
+    mid.rivals.map((r) => r.username),
+    ['bravo', 'charlie', 'echo']
+  );
+  assert.equal(mid.rivals[1]!.rankDelta, 1); // #3 charlie is 1 rank above #4 delta
+  assert.equal(mid.rivals[2]!.rankDelta, -1); // #5 echo is 1 rank below #4 delta
+
+  // #1 alpha matches #2, #3, #4
+  const top = selectClosestRankedRivals(ladder, 'alpha', 3);
+  assert.equal(top.myRank, 1);
+  assert.deepEqual(
+    top.rivals.map((r) => r.username),
+    ['bravo', 'charlie', 'delta']
+  );
+
+  // Unranked newcomer matches entry-tier bottom 3 divers
+  const newcomer = selectClosestRankedRivals(ladder, 'newbie', 3);
+  assert.equal(newcomer.myRank, null);
+  assert.deepEqual(
+    newcomer.rivals.map((r) => r.username),
+    ['delta', 'echo', 'foxtrot']
+  );
+
+  // Invite still valid & transparently badged if invitee climbed out of the original closest-4 bracket
+  const shifted = evaluateHuntInviteState({
+    inviteTrenchId: '2026-11-19-T2',
+    currentTrenchId: '2026-11-19-T2',
+    seatsOpen: 2,
+    alreadySeated: false,
+    alreadyCompleted: false,
+    inviterRankAtInvite: 4,
+    currentInviterRank: 4,
+    inviteeRankAtInvite: 5,
+    currentInviteeRank: 1,
+    stillInClosestBracket: false,
+  });
+  assert.equal(shifted.status, 'open');
+  assert.equal(shifted.canAccept, true);
+  assert.equal(shifted.rankShifted, true);
+  assert.match(shifted.rankShiftLabel ?? '', /#5 → #1/);
+
+  // Past-window invite expires cleanly across 4-hour trench rollover
+  const expired = evaluateHuntInviteState({
+    inviteTrenchId: '2026-11-19-T1',
+    currentTrenchId: '2026-11-19-T2',
+    seatsOpen: 2,
+    alreadySeated: false,
+    alreadyCompleted: false,
+    inviterRankAtInvite: 2,
+    currentInviterRank: 2,
+    inviteeRankAtInvite: 3,
+    currentInviteeRank: 3,
+    stillInClosestBracket: true,
+  });
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.canAccept, false);
+
+  // Already-completed group cannot be re-joined
+  const done = evaluateHuntInviteState({
+    inviteTrenchId: '2026-11-19-T2',
+    currentTrenchId: '2026-11-19-T2',
+    seatsOpen: 1,
+    alreadySeated: false,
+    alreadyCompleted: true,
+    inviterRankAtInvite: 2,
+    currentInviterRank: 2,
+    inviteeRankAtInvite: 3,
+    currentInviteeRank: 3,
+    stillInClosestBracket: true,
+  });
+  assert.equal(done.status, 'completed');
+  assert.equal(done.canAccept, false);
+
+  // Full 4/4 squad triggers overflow rematch instead of failing dead-end
+  const full = evaluateHuntInviteState({
+    inviteTrenchId: '2026-11-19-T2',
+    currentTrenchId: '2026-11-19-T2',
+    seatsOpen: 0,
+    alreadySeated: false,
+    alreadyCompleted: false,
+    inviterRankAtInvite: 2,
+    currentInviterRank: 2,
+    inviteeRankAtInvite: 3,
+    currentInviteeRank: 3,
+    stillInClosestBracket: true,
+  });
+  assert.equal(full.status, 'full');
+  assert.equal(full.canAccept, true);
+  assert.equal(full.overflowToNewHunt, true);
 });

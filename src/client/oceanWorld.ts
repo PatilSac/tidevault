@@ -1090,9 +1090,10 @@ export async function buildOceanWorldAsync(
     pickMeshes.push({ obj, surface });
   };
 
-  // Harvest Surface Nets mesh anchor buckets
+  // Harvest Surface Nets mesh anchor buckets — strictly filtered to VISIBLE interior canyon walls & playable seabed!
   const sandEdgeVerts: SurfaceSample[] = [];
   const flatSandVerts: SurfaceSample[] = [];
+  const crossWingFloorVerts: SurfaceSample[] = [];
   const rockShelfVerts: SurfaceSample[] = [];
   const cliffWallVerts: SurfaceSample[] = [];
   const wallCornerVerts: SurfaceSample[] = [];
@@ -1101,6 +1102,10 @@ export async function buildOceanWorldAsync(
   const highCliffVerts: SurfaceSample[] = [];
   const sightlineShelfVerts: SurfaceSample[] = [];
   const sightlineFloorVerts: SurfaceSample[] = [];
+
+  // Stratified spatial cell maps guaranteeing zero bald patches on vertical cliff walls or wide seabed ground
+  const wallCellMap = new Map<string, SurfaceSample>();
+  const floorCellMap = new Map<string, SurfaceSample>();
 
   for (let i = 0; i < terrain.vertexCount; i++) {
     const x = terrain.positions[i * 3]!;
@@ -1111,40 +1116,82 @@ export async function buildOceanWorldAsync(
     const nz = terrain.normals[i * 3 + 2]!;
     const sandMask = terrain.sandMasks[i]!;
 
-    if (y > SURFACE_Y - 1.4 || Math.abs(x) > WORLD_HALF_X - 4 || Math.abs(z) > WORLD_HALF_Z - 4) {
+    if (y > SURFACE_Y - 1.4 || Math.abs(x) > WORLD_HALF_X - 6 || Math.abs(z) > WORLD_HALF_Z - 6) {
+      continue;
+    }
+
+    const cx = getChannelCenterX(z, dive);
+    const halfW = getChannelHalfWidth(z, dive);
+    const absDx = Math.abs(x - cx);
+
+    // Exclude invisible outer back-mountain plateaus so 100% of rocks, corals, moss & kelp land inside visible canyon!
+    if (absDx > halfW + 30 || Math.abs(z) > 208 || Math.abs(x) > 168) {
       continue;
     }
 
     const s: SurfaceSample = { x, y, z, nx, ny, nz, sandMask };
-    const cx = getChannelCenterX(z, dive);
-    const halfW = getChannelHalfWidth(z, dive);
-    const inSightline = z > 40 && z < 180 && Math.abs(x - cx) < 38;
-    const isCornerOrWallBand = Math.abs(x - cx) >= halfW * 0.62 || Math.abs(z) >= 122;
+    const inSightline = z > -40 && z < 180 && absDx < halfW + 10;
+    const isCornerOrWallBand = absDx >= halfW * 0.56 || Math.abs(z) >= 132 || Math.abs(x) >= 118;
+    const inCrossWing = Math.abs(z + 4) <= 56 && absDx >= 16;
 
     if (ny < -0.14 && y > -46) {
       overhangVerts.push(s);
-    } else if (sandMask < 0.45 && ny > 0.25) {
+    } else if (sandMask < 0.48 && ny >= -0.20 && ny <= 0.50) {
+      // Capture ALL vertical & steep-sloped inner cliff walls (not just exact 90° ledges)
+      cliffWallVerts.push(s);
+      if (y > -26 && y < -3.2) highCliffVerts.push(s);
+    } else if (sandMask < 0.48 && ny > 0.50) {
       rockShelfVerts.push(s);
       if (inSightline) sightlineShelfVerts.push(s);
-      if (y > -24 && y < -4) highCliffVerts.push(s);
-    } else if (sandMask < 0.42 && ny >= -0.14 && ny <= 0.25) {
-      cliffWallVerts.push(s);
+      if (y > -24 && y < -3.5) highCliffVerts.push(s);
     }
 
-    if (isCornerOrWallBand && ny > -0.25 && ny < 0.68 && y < SURFACE_Y - 2.6) {
+    if (isCornerOrWallBand && ny > -0.24 && ny < 0.68 && y < SURFACE_Y - 2.4) {
       wallCornerVerts.push(s);
     }
 
-    if (Math.abs(z) >= 174 && Math.abs(x - cx) < halfW + 26 && y < SURFACE_Y - 1.8 && ny > -0.3) {
+    if (
+      (Math.abs(z) >= 172 && absDx < halfW + 28 && y < SURFACE_Y - 1.8 && ny > -0.3) ||
+      (Math.abs(x) >= 122 && Math.abs(z + 4) <= 64 && y < SURFACE_Y - 1.8 && ny > -0.3)
+    ) {
       endWallVerts.push(s);
     }
 
-    if (sandMask >= 0.2 && sandMask <= 0.85 && ny > 0.48) {
+    if (sandMask >= 0.18 && sandMask <= 0.85 && ny > 0.45) {
       sandEdgeVerts.push(s);
       if (inSightline) sightlineFloorVerts.push(s);
-    } else if (sandMask > 0.65 && ny > 0.65) {
+      if (inCrossWing) crossWingFloorVerts.push(s);
+    } else if (sandMask > 0.60 && ny > 0.58) {
       flatSandVerts.push(s);
+      if (inCrossWing) crossWingFloorVerts.push(s);
     }
+
+    // Populate stratified vertical wall cell grid (11m XZ x 7.5m Y)
+    if (sandMask < 0.52 && ny >= -0.22 && ny <= 0.58 && y < SURFACE_Y - 2.0) {
+      const wk = `${Math.floor(x / 11)}:${Math.floor(y / 7.5)}:${Math.floor(z / 11)}`;
+      if (!wallCellMap.has(wk)) wallCellMap.set(wk, s);
+    }
+    // Populate stratified playable seabed cell grid (13m x 13m XZ)
+    if (ny > 0.54 && absDx <= halfW + 8 && Math.abs(z) <= 188 && y < SURFACE_Y - 4.0) {
+      const fk = `${Math.floor(x / 13)}:${Math.floor(z / 13)}`;
+      if (!floorCellMap.has(fk)) floorCellMap.set(fk, s);
+    }
+  }
+
+  const stratifiedWallCells = Array.from(wallCellMap.values());
+  const stratifiedFloorCells = Array.from(floorCellMap.values());
+  // Deterministic shuffle so partial iterations cover the entire canyon evenly
+  for (let i = stratifiedWallCells.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = stratifiedWallCells[i]!;
+    stratifiedWallCells[i] = stratifiedWallCells[j]!;
+    stratifiedWallCells[j] = tmp;
+  }
+  for (let i = stratifiedFloorCells.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = stratifiedFloorCells[i]!;
+    stratifiedFloorCells[i] = stratifiedFloorCells[j]!;
+    stratifiedFloorCells[j] = tmp;
   }
 
   const pickRockSurface = (): SurfaceSample => {
@@ -1171,42 +1218,62 @@ export async function buildOceanWorldAsync(
   const spinQuat = new THREE.Quaternion();
 
   const cragAnchorVerts: Array<{ x: number; y: number; z: number }> = [];
+  const reefPatchAnchors: SurfaceSample[] = [];
 
-  // 4a. Eroded Reef Boulders + Cantilevered High Wall Crags
+  // 4a. Eroded Reef Boulders + Cantilevered Wall Crags + Wide-Basin Patch-Reef Outcrops
+  let wallRockCursor = 0;
+  let floorRockCursor = 0;
   for (let vIdx = 0; vIdx < 3; vIdx++) {
     const rGeo = ensureAoAttribute(buildErodedRockGeometry(dive.seed + vIdx * 31, 2), 0.9);
-    const count = mobile ? 120 : 190;
+    const count = mobile ? 155 : 245;
     const rInst = new THREE.InstancedMesh(rGeo, rockMat, count);
     rInst.frustumCulled = false;
+
+    const wallBudget = Math.floor(count * 0.34);
+    const floorPatchBudget = Math.floor(count * 0.66);
 
     for (let i = 0; i < count; i++) {
       let rx = 0;
       let ry = -32;
       let rz = 0;
       let isHighCrag = false;
+      let isFloorOutcrop = false;
 
       if (i < 16 && endWallVerts.length > 0) {
-        // Sculpted rocky buttresses & craggy ledges breaking up both canyon end walls
+        // Sculpted rocky buttresses & craggy ledges breaking up N/S and E/W canyon end walls
         const ep = pickRandomSample(endWallVerts, rng)!;
-        const inwardZ = ep.z > 0 ? -1 : 1;
-        rx = ep.x + (rng() - 0.5) * 3.0;
-        ry = ep.y + (rng() - 0.35) * 2.4;
-        rz = ep.z + inwardZ * (0.7 + rng() * 2.4);
+        rx = ep.x + ep.nx * (0.6 + rng() * 1.8) + (rng() - 0.5) * 2.4;
+        ry = ep.y + (rng() - 0.35) * 2.2;
+        rz = ep.z + ep.nz * (0.6 + rng() * 1.8) + (rng() - 0.5) * 2.4;
         isHighCrag = true;
-      } else if (i < 58 && highCliffVerts.length > 0) {
-        const hp = pickRandomSample(highCliffVerts, rng)!;
-        const cx = getChannelCenterX(hp.z, dive);
-        const inward = Math.sign(cx - hp.x) || 1;
-        rx = hp.x + inward * (0.8 + rng() * 2.8);
-        ry = hp.y + (rng() - 0.3) * 2.2;
-        rz = hp.z + (rng() - 0.5) * 3.0;
+      } else if (i < wallBudget && stratifiedWallCells.length > 0) {
+        // Evenly distributed rock crags & ledges breaking up EVERY vertical cliff wall face
+        const wp = stratifiedWallCells[wallRockCursor++ % stratifiedWallCells.length]!;
+        rx = wp.x + wp.nx * (0.35 + rng() * 1.4) + (rng() - 0.5) * 2.2;
+        ry = wp.y + (rng() - 0.4) * 1.8;
+        rz = wp.z + wp.nz * (0.35 + rng() * 1.4) + (rng() - 0.5) * 2.2;
         isHighCrag = true;
+      } else if (i < floorPatchBudget && stratifiedFloorCells.length > 0) {
+        // Stepping-stone patch-reef boulder outcrops distributed across the entire wide (+) seabed & wings!
+        for (let tries = 0; tries < 5; tries++) {
+          const fp =
+            tries === 0
+              ? stratifiedFloorCells[floorRockCursor++ % stratifiedFloorCells.length]!
+              : pickRandomSample(crossWingFloorVerts, rng) ?? pickRandomSample(flatSandVerts, rng) ?? pickRockSurface();
+          rx = fp.x + (rng() - 0.5) * 3.8;
+          rz = fp.z + (rng() - 0.5) * 3.8;
+          ry = terrain.sampleFloorY(rx, rz);
+          if (isClearSpot(rx, ry, rz, 2.2)) {
+            isFloorOutcrop = true;
+            break;
+          }
+        }
       } else {
         for (let tries = 0; tries < 6; tries++) {
           const sample =
-            rng() < 0.22 && sightlineFloorVerts.length > 0
-              ? pickRandomSample(sightlineFloorVerts, rng)
-              : rng() < 0.72
+            rng() < 0.32 && crossWingFloorVerts.length > 0
+              ? pickRandomSample(crossWingFloorVerts, rng)
+              : rng() < 0.68
                 ? pickRandomSample(sandEdgeVerts, rng) ?? pickRandomSample(rockShelfVerts, rng)
                 : pickRandomSample(flatSandVerts, rng);
           if (sample) {
@@ -1223,9 +1290,9 @@ export async function buildOceanWorldAsync(
         }
       }
 
-      const sx = isHighCrag ? 2.4 + rng() * 3.8 : 1.1 + rng() * 3.4;
-      const sy = isHighCrag ? 1.8 + rng() * 3.1 : 0.9 + rng() * 2.7;
-      const sz = isHighCrag ? 2.2 + rng() * 3.6 : 1.1 + rng() * 3.2;
+      const sx = isHighCrag ? 2.2 + rng() * 3.6 : 1.2 + rng() * 3.5;
+      const sy = isHighCrag ? 1.6 + rng() * 2.8 : 0.9 + rng() * 2.6;
+      const sz = isHighCrag ? 2.0 + rng() * 3.4 : 1.2 + rng() * 3.4;
       const py = ry + sy * 0.16;
       dummy.position.set(rx, py, rz);
       dummy.rotation.set(rng() * 0.6, rng() * Math.PI * 2, rng() * 0.6);
@@ -1248,7 +1315,10 @@ export async function buildOceanWorldAsync(
         surfaceTag: 'rock',
       });
 
-      if (!isHighCrag && cragAnchorVerts.length < 360 && rng() < 0.45) {
+      if (isFloorOutcrop && reefPatchAnchors.length < 240) {
+        reefPatchAnchors.push({ x: rx, y: py + sy * 0.35, z: rz, nx: 0, ny: 1, nz: 0, sandMask: 0.4 });
+      }
+      if (!isHighCrag && cragAnchorVerts.length < 420 && rng() < 0.48) {
         cragAnchorVerts.push({ x: rx, y: py + sy * 0.45, z: rz });
       }
     }
@@ -1258,21 +1328,26 @@ export async function buildOceanWorldAsync(
     disposables.push(rGeo);
   }
 
-  // 4b. Carpeting Sea Pebbles along sand margins and rock skirts
+  // 4b. Carpeting Sea Pebbles & Reef Rubble across wide sand flats, (+) wings, and rock skirts
   for (let pIdx = 0; pIdx < 2; pIdx++) {
     const pGeo = ensureAoAttribute(buildPebbleGeometry(dive.seed + pIdx * 53 + 17), 0.92);
-    const count = mobile ? 210 : 340;
+    const count = mobile ? 290 : 480;
     const pInst = new THREE.InstancedMesh(pGeo, rockMat, count);
     pInst.frustumCulled = false;
 
     for (let i = 0; i < count; i++) {
       const sample =
-        (rng() < 0.7 ? pickRandomSample(sandEdgeVerts, rng) : pickRandomSample(flatSandVerts, rng)) ??
-        pickRockSurface();
-      const px = sample.x + (rng() - 0.5) * 4.2;
-      const pz = sample.z + (rng() - 0.5) * 4.2;
+        (i % 3 === 0 && stratifiedFloorCells.length > 0
+          ? stratifiedFloorCells[(i + pIdx * 137) % stratifiedFloorCells.length]
+          : i % 3 === 1 && crossWingFloorVerts.length > 0
+            ? pickRandomSample(crossWingFloorVerts, rng)
+            : rng() < 0.55
+              ? pickRandomSample(flatSandVerts, rng)
+              : pickRandomSample(sandEdgeVerts, rng)) ?? pickRockSurface();
+      const px = sample.x + (rng() - 0.5) * 5.6;
+      const pz = sample.z + (rng() - 0.5) * 5.6;
       const py = terrain.sampleFloorY(px, pz);
-      const sc = 0.22 + rng() * 0.55;
+      const sc = 0.24 + rng() * 0.62;
       const psx = sc * (0.85 + rng() * 0.5);
       const psy = sc * (0.45 + rng() * 0.35);
       const psz = sc * (0.85 + rng() * 0.5);
@@ -1290,15 +1365,19 @@ export async function buildOceanWorldAsync(
     disposables.push(pGeo);
   }
 
-  // 5. Dense Clustered Corals, Gorgonian Sea Fans & Sponges (swaying gently in the ocean surge)
+  // 5. Dense Clustered Corals, Gorgonian Sea Fans & Sponges — evenly distributed across ALL visible walls & wide (+) seabed!
   await yieldPaintFrame();
-  const cScale = mobile ? 0.42 : 0.72;
+  const cScale = mobile ? 0.50 : 0.82;
   const coralBatches = [
-    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 101, false), 0.96), count: Math.round(1050 * cScale), fan: false },
-    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 202, true), 0.96), count: Math.round(1150 * cScale), fan: true },
-    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 307, false), 0.96), count: Math.round(880 * cScale), fan: false },
-    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 419, true), 0.96), count: Math.round(980 * cScale), fan: true },
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 101, false), 0.96), count: Math.round(1080 * cScale), fan: false },
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 202, true), 0.96), count: Math.round(1180 * cScale), fan: true },
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 307, false), 0.96), count: Math.round(920 * cScale), fan: false },
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 419, true), 0.96), count: Math.round(1040 * cScale), fan: true },
   ] as const;
+
+  let stratWallCoralCursor = 0;
+  let stratFloorCoralCursor = 0;
+  let reefPatchCoralCursor = 0;
 
   const placeReefClustered = (
     count: number,
@@ -1308,49 +1387,68 @@ export async function buildOceanWorldAsync(
     maxScale: number
   ): void => {
     let clusterCenter: SurfaceSample = pickRockSurface();
+    let clusterIsWall = preferWalls;
     for (let i = 0; i < count; i++) {
-      if (i % 5 === 0) {
-        if (i < Math.floor(count * 0.18) && endWallVerts.length > 0) {
-          clusterCenter = pickRandomSample(endWallVerts, rng) ?? pickRockSurface();
-        } else if (preferWalls && cliffWallVerts.length > 0 && rng() < 0.60) {
-          clusterCenter = pickRandomSample(cliffWallVerts, rng) ?? pickRockSurface();
-        } else if (wallCornerVerts.length > 0 && rng() < (preferWalls ? 0.42 : 0.24)) {
-          clusterCenter = pickRandomSample(wallCornerVerts, rng) ?? pickRockSurface();
-        } else if (rng() < 0.30 && sightlineShelfVerts.length > 0) {
-          clusterCenter = pickRandomSample(sightlineShelfVerts, rng) ?? pickRockSurface();
-        } else if (rng() < 0.28 && sandEdgeVerts.length > 0) {
-          clusterCenter = pickRandomSample(sandEdgeVerts, rng) ?? pickRockSurface();
+      if (i % 4 === 0) {
+        if (preferWalls) {
+          clusterIsWall = true;
+          if (i < Math.floor(count * 0.68) && stratifiedWallCells.length > 0) {
+            // Walk EVERY vertical cliff wall cell systematically so zero walls look empty!
+            clusterCenter = stratifiedWallCells[stratWallCoralCursor++ % stratifiedWallCells.length]!;
+          } else if (endWallVerts.length > 0 && rng() < 0.35) {
+            clusterCenter = pickRandomSample(endWallVerts, rng) ?? pickRockSurface();
+          } else if (cliffWallVerts.length > 0) {
+            clusterCenter = pickRandomSample(cliffWallVerts, rng) ?? pickRockSurface();
+          } else {
+            clusterCenter = pickRockSurface();
+          }
         } else {
-          clusterCenter = pickRockSurface();
+          const roll = rng();
+          if (roll < 0.34 && reefPatchAnchors.length > 0) {
+            // Living coral heads blooming directly on wide-floor boulder patch-reefs!
+            clusterCenter = reefPatchAnchors[reefPatchCoralCursor++ % reefPatchAnchors.length]!;
+            clusterIsWall = false;
+          } else if (roll < 0.62 && stratifiedFloorCells.length > 0) {
+            // Coral gardens distributed evenly across the entire wide (+) seabed & East/West wings!
+            clusterCenter = stratifiedFloorCells[stratFloorCoralCursor++ % stratifiedFloorCells.length]!;
+            clusterIsWall = false;
+          } else if (roll < 0.82 && stratifiedWallCells.length > 0) {
+            // Coral shelves jutting out from inner cliff walls!
+            clusterCenter = stratifiedWallCells[stratWallCoralCursor++ % stratifiedWallCells.length]!;
+            clusterIsWall = true;
+          } else {
+            clusterCenter = pickRandomSample(sandEdgeVerts, rng) ?? pickRockSurface();
+            clusterIsWall = clusterCenter.ny < 0.42;
+          }
         }
       }
 
-      const jx = clusterCenter.x + (rng() - 0.5) * 3.4;
-      const jz = clusterCenter.z + (rng() - 0.5) * 3.4;
-      const jy = preferWalls
+      const jx = clusterCenter.x + (rng() - 0.5) * 3.2;
+      const jz = clusterCenter.z + (rng() - 0.5) * 3.2;
+      const jy = clusterIsWall
         ? clusterCenter.y + (rng() - 0.5) * 2.0
         : terrain.sampleFloorY(jx, jz);
-      let px = preferWalls ? clusterCenter.x + (rng() - 0.5) * 1.4 : jx;
-      let pz = preferWalls ? clusterCenter.z + (rng() - 0.5) * 1.4 : jz;
-      let py = Math.min(SURFACE_Y - 1.8, jy) - 0.1;
+      let px = clusterIsWall ? clusterCenter.x + clusterCenter.nx * 0.16 + (rng() - 0.5) * 1.4 : jx;
+      let pz = clusterIsWall ? clusterCenter.z + clusterCenter.nz * 0.16 + (rng() - 0.5) * 1.4 : jz;
+      let py = Math.min(SURFACE_Y - 1.8, jy) - 0.08;
 
       if (!isClearSpot(px, jy, pz)) {
         px = clusterCenter.x;
-        py = clusterCenter.y - 0.12;
+        py = clusterCenter.y - 0.1;
         pz = clusterCenter.z;
       }
 
       normVec.set(clusterCenter.nx, Math.max(-0.15, clusterCenter.ny), clusterCenter.nz);
-      normVec.lerp(upVec, preferWalls ? 0.32 : 0.65).normalize();
+      normVec.lerp(upVec, clusterIsWall ? 0.28 : 0.68).normalize();
       alignQuat.setFromUnitVectors(upVec, normVec);
       spinQuat.setFromAxisAngle(upVec, rng() * Math.PI * 2);
       dummy.position.set(px, py, pz);
       dummy.quaternion.copy(alignQuat).multiply(spinQuat);
 
       const sc = minScale + rng() * (maxScale - minScale);
-      const csx = sc * (0.85 + rng() * 0.35);
-      const csy = sc * (0.85 + rng() * 0.45);
-      const csz = sc * (0.85 + rng() * 0.35);
+      const csx = sc * (0.88 + rng() * 0.36);
+      const csy = sc * (0.88 + rng() * 0.46);
+      const csz = sc * (0.88 + rng() * 0.36);
       dummy.scale.set(csx, csy, csz);
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
@@ -1378,21 +1476,21 @@ export async function buildOceanWorldAsync(
     const batch = coralBatches[bIdx]!;
     const cInst = new THREE.InstancedMesh(batch.geo, coralMat, batch.count);
     cInst.frustumCulled = false;
-    placeReefClustered(batch.count, cInst, batch.fan, 0.85, 2.55);
+    placeReefClustered(batch.count, cInst, batch.fan, 0.92, 2.75);
     scene.add(cInst);
     disposables.push(batch.geo);
     if ((bIdx & 1) === 1) await yieldPaintFrame();
   }
 
   const spongeBatches = [
-    { geo: ensureAoAttribute(buildTubeSpongeGeometry(dive.seed + 303), 0.94), count: mobile ? 320 : 540, walls: true },
-    { geo: ensureAoAttribute(buildBarrelSpongeGeometry(dive.seed + 404), 0.94), count: mobile ? 240 : 420, walls: false },
+    { geo: ensureAoAttribute(buildTubeSpongeGeometry(dive.seed + 303), 0.94), count: mobile ? 380 : 660, walls: true },
+    { geo: ensureAoAttribute(buildBarrelSpongeGeometry(dive.seed + 404), 0.94), count: mobile ? 300 : 520, walls: false },
   ] as const;
 
   for (const batch of spongeBatches) {
     const sInst = new THREE.InstancedMesh(batch.geo, spongeMat, batch.count);
     sInst.frustumCulled = false;
-    placeReefClustered(batch.count, sInst, batch.walls, 0.9, 2.45);
+    placeReefClustered(batch.count, sInst, batch.walls, 0.95, 2.60);
     scene.add(sInst);
     disposables.push(batch.geo);
   }
@@ -1529,7 +1627,32 @@ export async function buildOceanWorldAsync(
     }
   };
 
-  // 6a. Dense Vertical Kelp Cathedrals across every canyon zone (including bare outer zones)
+  // Mid-height bushy kelp & swaying ribbon-seaweed thicket generator (fills wide seabed & reef outcrops!)
+  const spawnKelpBush = (bx: number, by: number, bz: number, bushyScale = 1.0): void => {
+    if (by > SURFACE_Y - 3.0) return;
+    const fronds = mobile ? 7 : 11;
+    const baseYaw = rng() * Math.PI * 2;
+    const bushSpecies = rng() < 0.42 ? 0 : rng() < 0.74 ? 2 : rng() < 0.90 ? 4 : 3;
+    for (let f = 0; f < fronds; f++) {
+      const ang = baseYaw + (f / fronds) * Math.PI * 2 + (rng() - 0.5) * 0.45;
+      const rad = 0.25 + rng() * 1.15 * bushyScale;
+      const bladeLen = (1.6 + rng() * 3.1) * bushyScale;
+      pushFlora(
+        bx + Math.cos(ang) * rad,
+        by - 0.08,
+        bz + Math.sin(ang) * rad,
+        bladeLen,
+        ang,
+        0.18 + rng() * 0.46,
+        0.11 + rng() * 0.14,
+        0.4,
+        bushSpecies,
+        0.34 + rng() * 0.44
+      );
+    }
+  };
+
+  // 6a. Dense Vertical Kelp Cathedrals across every canyon zone + sprawling East/West (+) wings!
   const sightlineTowerSpots: Array<[number, number, boolean]> = [
     [182, -14, true],
     [174, -12, true],
@@ -1560,15 +1683,30 @@ export async function buildOceanWorldAsync(
     [-142, 13.5, true],
     [-158, -13.5, false],
     [-172, 12, true],
-    // East & West (+) mid-canyon wing kelp cathedrals filling horizontal expanse
+    // East Coral Wing & West Lagoon Wing (+) towering kelp groves filling the wide mid-map expanse
+    [28, 30, false],
+    [22, 48, true],
     [16, 44, true],
+    [10, 68, false],
     [4, 62, false],
+    [-2, 32, true],
     [-8, 52, true],
+    [-12, 76, true],
+    [-18, 34, false],
     [-22, 42, false],
+    [-28, 60, true],
+    [-34, 30, false],
+    [26, -32, true],
+    [18, -54, false],
     [12, -46, false],
+    [6, -74, true],
     [0, -64, true],
+    [-4, -30, false],
     [-12, -52, true],
+    [-16, -78, true],
     [-24, -40, false],
+    [-32, -58, true],
+    [-36, -28, false],
   ];
   for (const [tz, sideOff, irid] of sightlineTowerSpots) {
     const tx = getChannelCenterX(tz, dive) + sideOff;
@@ -1578,60 +1716,133 @@ export async function buildOceanWorldAsync(
     }
   }
 
-  for (let c = 0; c < (mobile ? 52 : 78); c++) {
+  // Stratified floor kelp cathedrals spread evenly across the entire wide seabed & (+) wings
+  const floorTowerTarget = mobile ? 84 : 132;
+  for (let c = 0; c < floorTowerTarget; c++) {
     const sample =
-      c < 16
-        ? pickRandomSample(sightlineFloorVerts, rng)
-        : rng() < 0.45
-          ? pickRandomSample(sandEdgeVerts, rng)
-          : rng() < 0.78
-            ? pickRandomSample(rockShelfVerts, rng)
+      c < Math.floor(floorTowerTarget * 0.65) && stratifiedFloorCells.length > 0
+        ? stratifiedFloorCells[(c * 3) % stratifiedFloorCells.length]
+        : rng() < 0.42 && crossWingFloorVerts.length > 0
+          ? pickRandomSample(crossWingFloorVerts, rng)
+          : rng() < 0.72
+            ? pickRandomSample(sandEdgeVerts, rng)
             : pickRandomSample(flatSandVerts, rng);
     if (!sample) continue;
-    const kx = sample.x + (rng() - 0.5) * 5.2;
-    const kz = sample.z + (rng() - 0.5) * 5.2;
+    const kx = sample.x + (rng() - 0.5) * 6.0;
+    const kz = sample.z + (rng() - 0.5) * 6.0;
     const ky = terrain.sampleFloorY(kx, kz);
-    if (!isClearSpot(kx, ky, kz, 1.4)) continue;
-    const inCove = Math.abs(kz - dive.kelpCoveZ) < 42;
-    spawnKelpTower(kx, ky, kz, inCove || rng() < 0.46);
+    if (!isClearSpot(kx, ky, kz, 1.6)) continue;
+    const inCove = Math.abs(kz - dive.kelpCoveZ) < 42 || Math.abs(kz + 4) < 48;
+    spawnKelpTower(kx, ky, kz, inCove ? rng() < 0.58 : rng() < 0.42);
   }
 
   await yieldPaintFrame();
 
-  // Wall & canyon-corner kelp columns climbing steep shelves, outer alcoves & both canyon end walls
-  for (let c = 0; c < (mobile ? 56 : 86); c++) {
-    const sample =
-      (c < (mobile ? 18 : 28) && endWallVerts.length > 0
-        ? pickRandomSample(endWallVerts, rng)
-        : rng() < 0.68
-          ? pickRandomSample(wallCornerVerts, rng)
-          : pickRandomSample(cliffWallVerts, rng)) ?? pickRandomSample(rockShelfVerts, rng);
-    if (!sample) continue;
-    const kx = sample.x + sample.nx * 0.65 + (rng() - 0.5) * 2.2;
-    const kz = sample.z + sample.nz * 0.65 + (rng() - 0.5) * 2.2;
-    const ky = Math.min(SURFACE_Y - 6.8, sample.y - 0.35);
-    if (!isClearSpot(kx, ky, kz, 1.2)) continue;
-    spawnKelpTower(kx, ky, kz, rng() < 0.55, 5.0);
+  // Mid-height swaying kelp bushes around floor reef outcrops & across every open ground sector
+  for (let i = 0; i < reefPatchAnchors.length; i++) {
+    const rp = reefPatchAnchors[i]!;
+    if (isClearSpot(rp.x, rp.y, rp.z, 1.2)) {
+      spawnKelpBush(rp.x + (rng() - 0.5) * 2.2, terrain.sampleFloorY(rp.x, rp.z), rp.z + (rng() - 0.5) * 2.2, 0.9 + rng() * 0.45);
+    }
+  }
+  const bushStep = mobile ? 2 : 1;
+  for (let i = 0; i < stratifiedFloorCells.length; i += bushStep) {
+    const fc = stratifiedFloorCells[i]!;
+    const bx = fc.x + (rng() - 0.5) * 5.2;
+    const bz = fc.z + (rng() - 0.5) * 5.2;
+    const by = terrain.sampleFloorY(bx, bz);
+    if (isClearSpot(bx, by, bz, 1.5)) {
+      spawnKelpBush(bx, by, bz, 0.8 + rng() * 0.55);
+    }
   }
 
-  // 6b. Cliff Wall & End-Wall Kelp Drapes, Sea Fans, Ribbon Seaweeds & Corner Bushy Flora
-  const wallFloraCount = mobile ? 2600 : 4800;
+  // Wall & canyon-corner kelp columns climbing steep inner cliffs, (+) wing walls & canyon end walls
+  const wallTowerTarget = mobile ? 76 : 124;
+  for (let c = 0; c < wallTowerTarget; c++) {
+    const sample =
+      c < Math.floor(wallTowerTarget * 0.65) && stratifiedWallCells.length > 0
+        ? stratifiedWallCells[(c * 5) % stratifiedWallCells.length]
+        : (c % 3 === 0 && endWallVerts.length > 0
+            ? pickRandomSample(endWallVerts, rng)
+            : pickRandomSample(cliffWallVerts, rng)) ?? pickRandomSample(rockShelfVerts, rng);
+    if (!sample) continue;
+    const kx = sample.x + sample.nx * 0.72 + (rng() - 0.5) * 2.2;
+    const kz = sample.z + sample.nz * 0.72 + (rng() - 0.5) * 2.2;
+    const ky = Math.min(SURFACE_Y - 6.8, sample.y - 0.35);
+    if (!isClearSpot(kx, ky, kz, 1.2)) continue;
+    spawnKelpTower(kx, ky, kz, rng() < 0.52, 5.0);
+  }
+
+  await yieldPaintFrame();
+
+  // 6b. Stratified Vertical Cliff-Wall Tapestry (Guarantees EVERY visible vertical wall patch has flowing moss + kelp drapes!)
+  const wallCellMossBlades = mobile ? 4 : 6;
+  const wallCellDrapes = mobile ? 2 : 3;
+  for (let wIdx = 0; wIdx < stratifiedWallCells.length; wIdx++) {
+    const sample = stratifiedWallCells[wIdx]!;
+    if (sample.y > SURFACE_Y - 1.8) continue;
+    const wallYaw = Math.atan2(sample.nz, sample.nx);
+
+    // Flowing emerald / jade / violet cliff moss blanket tufts protruding along wall
+    const mossRoll = rng();
+    const mossType = mossRoll < 0.44 ? 7 : mossRoll < 0.72 ? 5 : mossRoll < 0.90 ? 2 : 4;
+    for (let b = 0; b < wallCellMossBlades; b++) {
+      const mx = sample.x + sample.nx * 0.12 + (rng() - 0.5) * 3.8;
+      const my = Math.min(SURFACE_Y - 1.6, sample.y + (rng() - 0.5) * 2.8);
+      const mz = sample.z + sample.nz * 0.12 + (rng() - 0.5) * 3.8;
+      pushFlora(
+        mx,
+        my,
+        mz,
+        0.34 + rng() * 0.62,
+        wallYaw + (rng() - 0.5) * 1.75,
+        0.68 + rng() * 0.92,
+        0.07 + rng() * 0.08,
+        0.4,
+        mossType,
+        0.34 + rng() * 0.46
+      );
+    }
+
+    // Swaying wall-kelp drapes & sea-jade ribbon seaweeds streaming off the vertical stone face
+    for (let d = 0; d < wallCellDrapes; d++) {
+      const wx = sample.x + sample.nx * 0.18 + (rng() - 0.5) * 3.4;
+      const wy = Math.min(SURFACE_Y - 1.6, sample.y + (rng() - 0.5) * 2.4);
+      const wz = sample.z + sample.nz * 0.18 + (rng() - 0.5) * 3.4;
+      const ty = rng() < 0.45 ? 0 : rng() < 0.78 ? 2 : 4;
+      pushFlora(
+        wx,
+        wy,
+        wz,
+        1.15 + rng() * 2.05,
+        wallYaw + (rng() - 0.5) * 1.5,
+        0.28 + rng() * 0.65,
+        0.11 + rng() * 0.16,
+        0,
+        ty,
+        0.26 + rng() * 0.44
+      );
+    }
+  }
+
+  // Extra irregular wall kelp & algae clusters along cliff faces & corners
+  const wallFloraCount = mobile ? 2400 : 4400;
   for (let i = 0; i < wallFloraCount; i++) {
     const sample =
       (i % 4 === 0 && endWallVerts.length > 0
         ? pickRandomSample(endWallVerts, rng)
-        : i % 2 === 0 && wallCornerVerts.length > 0
-          ? pickRandomSample(wallCornerVerts, rng)
-          : rng() < 0.65
-            ? pickRandomSample(cliffWallVerts, rng)
+        : i % 2 === 0 && cliffWallVerts.length > 0
+          ? pickRandomSample(cliffWallVerts, rng)
+          : rng() < 0.65 && wallCornerVerts.length > 0
+            ? pickRandomSample(wallCornerVerts, rng)
             : pickRandomSample(rockShelfVerts, rng)) ?? pickRockSurface();
-    const wx = sample.x + sample.nx * 0.14 + (rng() - 0.5) * 1.6;
-    const wz = sample.z + sample.nz * 0.14 + (rng() - 0.5) * 1.6;
-    const wy = Math.min(SURFACE_Y - 1.6, sample.y + (rng() - 0.5) * 1.1);
+    const wx = sample.x + sample.nx * 0.14 + (rng() - 0.5) * 1.8;
+    const wz = sample.z + sample.nz * 0.14 + (rng() - 0.5) * 1.8;
+    const wy = Math.min(SURFACE_Y - 1.6, sample.y + (rng() - 0.5) * 1.2);
     const faceYaw = Math.atan2(sample.nz, sample.nx) + (rng() - 0.5) * 1.45;
-    const isWallKelpDrape = rng() < 0.38;
+    const isWallKelpDrape = rng() < 0.42;
     const ty = isWallKelpDrape ? (rng() < 0.5 ? 0 : 2) : rng() < 0.42 ? 2 : rng() < 0.74 ? 4 : 3;
-    const bladeLen = isWallKelpDrape ? 1.25 + rng() * 1.9 : 0.62 + rng() * 1.45;
+    const bladeLen = isWallKelpDrape ? 1.25 + rng() * 2.0 : 0.65 + rng() * 1.5;
     pushFlora(
       wx,
       wy,
@@ -1648,11 +1859,11 @@ export async function buildOceanWorldAsync(
 
   await yieldPaintFrame();
 
-  // 6b2. Lush Flowing Wall Moss Blankets & Short Wave-Swaying Cliff Algae Tufts
-  const wallMossPatchCount = mobile ? 1050 : 1950;
+  // 6b2. Extra Flowing Wall Moss Tufts for lush layered depth on cliff walls
+  const wallMossPatchCount = mobile ? 950 : 1850;
   for (let i = 0; i < wallMossPatchCount; i++) {
     const sample =
-      (i % 5 === 0 && endWallVerts.length > 0
+      (i % 4 === 0 && endWallVerts.length > 0
         ? pickRandomSample(endWallVerts, rng)
         : i % 2 === 0 && cliffWallVerts.length > 0
           ? pickRandomSample(cliffWallVerts, rng)
@@ -1663,23 +1874,21 @@ export async function buildOceanWorldAsync(
 
     const wallYaw = Math.atan2(sample.nz, sample.nx);
     const tuftBlades = mobile ? 3 : 3 + Math.floor(rng() * 2);
-    // Mix lush emerald seagrass-moss (7), sea-jade ribbon moss (2), and luminous reef moss (5)
     const mossRoll = rng();
     const mossType = mossRoll < 0.46 ? 7 : mossRoll < 0.74 ? 5 : mossRoll < 0.90 ? 2 : 4;
     for (let b = 0; b < tuftBlades; b++) {
-      const mx = sample.x + sample.nx * 0.08 + (rng() - 0.5) * 0.85;
-      const my = Math.min(SURFACE_Y - 1.6, sample.y + (rng() - 0.5) * 0.75);
-      const mz = sample.z + sample.nz * 0.08 + (rng() - 0.5) * 0.85;
-      // Short, lush flowing blades protruding outward & gently cascading down cliff walls
+      const mx = sample.x + sample.nx * 0.08 + (rng() - 0.5) * 0.95;
+      const my = Math.min(SURFACE_Y - 1.6, sample.y + (rng() - 0.5) * 0.85);
+      const mz = sample.z + sample.nz * 0.08 + (rng() - 0.5) * 0.95;
       const tiltOut = 0.72 + rng() * 0.88;
       pushFlora(
         mx,
         my,
         mz,
-        0.26 + rng() * 0.48,
+        0.28 + rng() * 0.52,
         wallYaw + (rng() - 0.5) * 1.65,
         tiltOut,
-        0.055 + rng() * 0.065,
+        0.06 + rng() * 0.07,
         0.4,
         mossType,
         0.34 + rng() * 0.44
@@ -1687,8 +1896,8 @@ export async function buildOceanWorldAsync(
     }
   }
 
-  // 6c. Hanging Crimson Cliff Kelp from arches & cliff overhangs
-  const hangingCount = mobile ? 1100 : 2100;
+  // 6c. Hanging Crimson Cliff Kelp from arches (including East/West + gateway arches!) & overhangs
+  const hangingCount = mobile ? 1300 : 2400;
   if (overhangVerts.length > 0) {
     for (let i = 0; i < hangingCount; i++) {
       const ov = pickRandomSample(overhangVerts, rng);
@@ -1708,38 +1917,72 @@ export async function buildOceanWorldAsync(
     }
   }
 
-  // 6d. Dense Glowing Magenta/Violet Reef Carpet Moss, Rose Fans & Sparse-Sand Seagrass Meadows
-  const carpetSamples = [...sightlineShelfVerts, ...rockShelfVerts, ...sandEdgeVerts, ...flatSandVerts];
-  const carpetCount = mobile ? 1500 : 2800;
+  // 6d. Stratified Wide-Ground Seagrass Meadows & Glowing Reef Carpet Moss (Zero barren ground across entire + canyon!)
+  const floorPatchesPerCell = mobile ? 2 : 3;
+  for (let fIdx = 0; fIdx < stratifiedFloorCells.length; fIdx++) {
+    const cell = stratifiedFloorCells[fIdx]!;
+    if (cell.y > SURFACE_Y - 2.0) continue;
+    for (let p = 0; p < floorPatchesPerCell; p++) {
+      const px = cell.x + (rng() - 0.5) * 9.5;
+      const pz = cell.z + (rng() - 0.5) * 9.5;
+      const py = terrain.sampleFloorY(px, pz);
+      if (py > SURFACE_Y - 2.2) continue;
+      const isMoss = cell.sandMask < 0.62 && rng() < 0.52;
+      const blades = mobile ? 4 : 5 + Math.floor(rng() * 3);
+      const baseYaw = rng() * Math.PI * 2;
+      const typeId = isMoss ? 5 : rng() < 0.18 ? 4 : rng() < 0.38 ? 2 : 7;
+      for (let b = 0; b < blades; b++) {
+        pushFlora(
+          px + (rng() - 0.5) * 0.85,
+          py - 0.04,
+          pz + (rng() - 0.5) * 0.85,
+          isMoss ? 0.22 + rng() * 0.42 : 0.52 + rng() * 0.96,
+          baseYaw + (b * Math.PI * 2) / blades + (rng() - 0.5) * 0.5,
+          isMoss ? 0.16 + rng() * 0.62 : 0.12 + rng() * 0.52,
+          isMoss ? 0.055 + rng() * 0.055 : 0.052 + rng() * 0.068,
+          0,
+          typeId,
+          0.32 + rng() * 0.46
+        );
+      }
+      if (isMoss && glintAnchors.length < 6200 && rng() < 0.35) {
+        glintAnchors.push({ x: px, y: py + 0.2, z: pz, baseH: 0, hueBias: 0.72 + rng() * 0.28 });
+      }
+    }
+  }
+
+  // Extra dense seagrass & magenta moss tufts balanced across flat sand, (+) wings, shelves & edges
+  const carpetSamples = [...rockShelfVerts, ...sandEdgeVerts, ...flatSandVerts, ...crossWingFloorVerts];
+  const carpetCount = mobile ? 1700 : 3200;
   for (let i = 0; i < carpetCount; i++) {
     const sample =
-      (i < 950 && sightlineFloorVerts.length > 0
-        ? pickRandomSample(sightlineFloorVerts, rng)
-        : i % 4 === 0 && flatSandVerts.length > 0
+      (i % 3 === 0 && crossWingFloorVerts.length > 0
+        ? pickRandomSample(crossWingFloorVerts, rng)
+        : i % 3 === 1 && flatSandVerts.length > 0
           ? pickRandomSample(flatSandVerts, rng)
           : pickRandomSample(carpetSamples, rng)) ?? pickRockSurface();
     if (sample.y > SURFACE_Y - 2.0) continue;
 
     const isFlatSand = sample.sandMask >= 0.65;
-    const isMoss = !isFlatSand && rng() < 0.62;
+    const isMoss = !isFlatSand && rng() < 0.58;
     const blades = isMoss ? 3 + Math.floor(rng() * 4) : 3 + Math.floor(rng() * 3);
     const baseYaw = rng() * Math.PI * 2;
     const typeId = isMoss ? 5 : rng() < 0.22 ? 4 : rng() < 0.42 ? 2 : 7;
     for (let b = 0; b < blades; b++) {
       pushFlora(
-        sample.x + (rng() - 0.5) * 0.55,
+        sample.x + (rng() - 0.5) * 0.65,
         sample.y - 0.04,
-        sample.z + (rng() - 0.5) * 0.55,
-        isMoss ? 0.16 + rng() * 0.36 : 0.42 + rng() * 0.78,
+        sample.z + (rng() - 0.5) * 0.65,
+        isMoss ? 0.20 + rng() * 0.38 : 0.48 + rng() * 0.88,
         baseYaw + (b * Math.PI * 2) / blades + (rng() - 0.5) * 0.5,
         isMoss ? 0.14 + rng() * 0.65 : 0.1 + rng() * 0.55,
-        isMoss ? 0.048 + rng() * 0.048 : 0.042 + rng() * 0.062,
+        isMoss ? 0.052 + rng() * 0.052 : 0.048 + rng() * 0.065,
         0,
         typeId,
         0.3 + rng() * 0.45
       );
     }
-    if (isMoss && glintAnchors.length < 5900 && rng() < 0.45) {
+    if (isMoss && glintAnchors.length < 6200 && rng() < 0.42) {
       glintAnchors.push({
         x: sample.x,
         y: sample.y + 0.15 + rng() * 0.25,
@@ -1777,21 +2020,23 @@ export async function buildOceanWorldAsync(
   kelpInst.frustumCulled = false;
   scene.add(kelpInst);
 
-  // 6e. Seabed Fan Scallop Shells scattered across sand flats & reef beds
+  // 6e. Seabed Fan Scallop Shells scattered evenly across wide sand flats, (+) wings & reef beds
   const shellGeo = buildSeabedShellGeometry(dive.seed + 511);
-  const shellCount = mobile ? 360 : 680;
+  const shellCount = mobile ? 460 : 860;
   const shellInst = new THREE.InstancedMesh(shellGeo, shellMat, shellCount);
   shellInst.frustumCulled = false;
   let shellPlaced = 0;
   for (let i = 0; i < shellCount * 2 && shellPlaced < shellCount; i++) {
     const sample =
-      (rng() < 0.52
-        ? pickRandomSample(flatSandVerts, rng)
-        : rng() < 0.85
-          ? pickRandomSample(sandEdgeVerts, rng)
-          : pickRandomSample(rockShelfVerts, rng)) ?? pickRockSurface();
-    const sx = sample.x + (rng() - 0.5) * 3.4;
-    const sz = sample.z + (rng() - 0.5) * 3.4;
+      (i % 3 === 0 && stratifiedFloorCells.length > 0
+        ? stratifiedFloorCells[i % stratifiedFloorCells.length]
+        : i % 3 === 1 && crossWingFloorVerts.length > 0
+          ? pickRandomSample(crossWingFloorVerts, rng)
+          : rng() < 0.62
+            ? pickRandomSample(flatSandVerts, rng)
+            : pickRandomSample(sandEdgeVerts, rng)) ?? pickRockSurface();
+    const sx = sample.x + (rng() - 0.5) * 4.4;
+    const sz = sample.z + (rng() - 0.5) * 4.4;
     const sy = terrain.sampleFloorY(sx, sz);
     if (sy > SURFACE_Y - 1.8 || !isClearSpot(sx, sy, sz, 0.7)) continue;
 
@@ -1800,7 +2045,7 @@ export async function buildOceanWorldAsync(
     spinQuat.setFromAxisAngle(upVec, rng() * Math.PI * 2);
     dummy.position.set(sx, sy + 0.025, sz);
     dummy.quaternion.copy(alignQuat).multiply(spinQuat);
-    const sc = 0.45 + rng() * 0.48;
+    const sc = 0.48 + rng() * 0.52;
     dummy.scale.set(sc, sc * (0.85 + rng() * 0.35), sc);
     dummy.updateMatrix();
     shellInst.setMatrixAt(shellPlaced++, dummy.matrix);
@@ -1810,21 +2055,24 @@ export async function buildOceanWorldAsync(
   scene.add(shellInst);
   disposables.push(shellGeo);
 
-  // 6f. Clustered Spiky Sea Urchins across rocky shelves, cliff ledges & reef boulders
+  // 6f. Clustered Spiky Sea Urchins across inner cliff walls, reef outcrops & wide seabed edges
   const urchinGeo = buildSeaUrchinGeometry(dive.seed + 617);
-  const urchinCount = mobile ? 400 : 760;
+  const urchinCount = mobile ? 500 : 920;
   const urchinInst = new THREE.InstancedMesh(urchinGeo, urchinMat, urchinCount);
   urchinInst.frustumCulled = false;
   let urchinCluster: SurfaceSample = pickRockSurface();
   let urchinPlaced = 0;
+  let urchinWallCursor = 0;
   for (let i = 0; i < urchinCount * 2 && urchinPlaced < urchinCount; i++) {
     if (i % 5 === 0) {
       urchinCluster =
-        (rng() < 0.48
-          ? pickRandomSample(rockShelfVerts, rng)
-          : rng() < 0.78
-            ? pickRandomSample(cliffWallVerts, rng)
-            : pickRandomSample(sandEdgeVerts, rng)) ?? pickRockSurface();
+        (i % 10 === 0 && stratifiedWallCells.length > 0
+          ? stratifiedWallCells[urchinWallCursor++ % stratifiedWallCells.length]
+          : rng() < 0.35 && reefPatchAnchors.length > 0
+            ? pickRandomSample(reefPatchAnchors, rng)
+            : rng() < 0.68
+              ? pickRandomSample(cliffWallVerts, rng)
+              : pickRandomSample(sandEdgeVerts, rng)) ?? pickRockSurface();
     }
     const ux = urchinCluster.x + (rng() - 0.5) * 2.2;
     const uz = urchinCluster.z + (rng() - 0.5) * 2.2;

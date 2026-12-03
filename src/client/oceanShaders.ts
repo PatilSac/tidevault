@@ -948,15 +948,17 @@ export function createWorldMaterial(
           float beddingCut = smoothstep(0.14, 0.0, seamFrac) * wallMask;
           stone *= mix(0.76, 1.14, layerTone) * (1.0 - 0.38 * beddingCut);
 
-          // Calcified coralline algae & mineral crusting along sunlit faces
-          float crustMask = smoothstep(0.44, 0.64, medium.patchVar * 0.55 + coarse.relief * 0.45) * smoothstep(0.28, 0.62, reliefVal);
-          vec3 crustCol = mix(vec3(0.50, 0.13, 0.18), vec3(0.58, 0.36, 0.10), smoothstep(0.35, 0.70, coarse.patchVar));
-          crustCol = mix(crustCol, vec3(0.46, 0.16, 0.44), smoothstep(0.68, 0.88, medium.patchVar));
-          stone = mix(stone, crustCol * (0.62 + 0.72 * medium.relief), crustMask * 0.74);
+          // Calcified coralline algae & mineral crusting along sunlit faces & vertical cliff walls
+          float crustMask = smoothstep(0.40, 0.62, medium.patchVar * 0.55 + coarse.relief * 0.45) * smoothstep(0.25, 0.60, reliefVal);
+          vec3 crustCol = mix(vec3(0.52, 0.14, 0.19), vec3(0.60, 0.38, 0.11), smoothstep(0.34, 0.70, coarse.patchVar));
+          crustCol = mix(crustCol, vec3(0.48, 0.18, 0.46), smoothstep(0.66, 0.88, medium.patchVar));
+          stone = mix(stone, crustCol * (0.64 + 0.72 * medium.relief), crustMask * (0.72 + 0.16 * wallMask));
 
-          // Emerald sea-moss clinging to upward ledges
-          float mossMask = smoothstep(0.05, 0.72, n0.y) * smoothstep(0.34, 0.58, medium.patchVar * 0.6 + coarse.patchVar * 0.4);
-          stone = mix(stone, vec3(0.06, 0.20, 0.09), mossMask * 0.68);
+          // Lush emerald & sea-jade algae moss clinging to BOTH upward ledges AND vertical cliff faces
+          float ledgeMoss = smoothstep(0.05, 0.72, n0.y) * smoothstep(0.32, 0.56, medium.patchVar * 0.6 + coarse.patchVar * 0.4);
+          float cliffMoss = wallMask * smoothstep(0.36, 0.64, medium.patchVar * 0.55 + coarse.patchVar * 0.45) * smoothstep(-44.0, -6.0, vWorldPos.y);
+          vec3 mossHue = mix(vec3(0.06, 0.22, 0.10), vec3(0.05, 0.24, 0.18), coarse.patchVar);
+          stone = mix(stone, mossHue, sat(ledgeMoss * 0.72 + cliffMoss * 0.56));
           stone *= 0.34 + 1.12 * reliefVal;
           ledgeNotch = -beddingCut * 1.05;
 
@@ -964,11 +966,15 @@ export function createWorldMaterial(
             float flatFactor = smoothstep(0.56, 0.86, n0.y);
             float sandCoverage = sat(vSandMask * flatFactor);
             vec3 sandCol = mix(uSandShadow, uSandLight, 0.52 + 0.48 * medium.relief) * 0.42;
+            // Natural seagrass-silt & coral-gravel mottling across wide seabed flats so open sand never looks barren
+            float seabedMeadow = smoothstep(0.42, 0.74, coarse.patchVar * 0.65 + medium.patchVar * 0.35);
+            vec3 siltTint = mix(vec3(0.08, 0.22, 0.14), vec3(0.30, 0.20, 0.14), smoothstep(0.35, 0.75, medium.relief));
+            sandCol = mix(sandCol, siltTint * (0.55 + 0.65 * medium.relief), seabedMeadow * 0.38);
             alb = mix(stone, sandCol * (0.68 + 0.52 * medium.relief), sandCoverage);
 
-            // Soft coral-pink & warm amber reef detritus lining canyon margins
-            float reefMargin = flatFactor * sat(tData.g * 0.85 - 0.20 + (medium.patchVar - 0.5) * 1.25) * smoothstep(0.25, 0.55, coarse.relief);
-            vec3 marginTint = mix(vec3(0.36, 0.08, 0.18), vec3(0.42, 0.24, 0.08), smoothstep(0.42, 0.76, coarse.patchVar));
+            // Soft coral-pink & warm amber reef detritus lining canyon margins & reef islands
+            float reefMargin = flatFactor * sat(tData.g * 0.85 - 0.15 + (medium.patchVar - 0.5) * 1.25) * smoothstep(0.24, 0.54, coarse.relief);
+            vec3 marginTint = mix(vec3(0.38, 0.09, 0.20), vec3(0.44, 0.25, 0.09), smoothstep(0.42, 0.76, coarse.patchVar));
             alb = mix(alb, marginTint * (0.55 + 0.75 * medium.relief), reefMargin * 0.68);
             bioFlu = reefMargin * 0.30;
 

@@ -3948,6 +3948,45 @@ body.modal-open .relic-dock {
   animation: torchFindPulse 0.95s ease-in-out infinite;
 }
 
+.context-action-stack {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.context-action-stack .ctrl-action,
+.context-action-stack .ctrl-camo {
+  position: static;
+  transform: none;
+  pointer-events: auto;
+}
+
+.ctrl-camo {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(52, 211, 153, 0.72);
+  background: rgba(6, 78, 59, 0.84);
+  color: #d1fae5;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  box-shadow: 0 6px 18px rgba(2, 6, 23, 0.45);
+  backdrop-filter: blur(8px);
+}
+
+.ctrl-camo.is-cancel {
+  border-color: rgba(251, 146, 60, 0.75);
+  background: rgba(124, 45, 18, 0.84);
+  color: #ffedd5;
+}
+
 @media (max-width: 700px) {
   .relic-dock {
     padding: 5px;

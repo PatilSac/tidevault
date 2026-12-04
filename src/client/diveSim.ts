@@ -12,12 +12,16 @@ import {
   validateArtifactPlacement,
   type ArtifactKind,
   type ArtifactPlacement,
+  type CamoPropKind,
+  type CamoPropPlacement,
   type CamoSurfaceType,
+  type CarrierCreatureKind,
   type DailyDiveSpec,
 } from '../shared/dailyDive';
 import {
   type BuiltOceanWorld,
   type HideSurfaceHit,
+  type MovablePropHit,
   type OceanLightPhase,
 } from './oceanWorld';
 import type { BottleMessage, GhostTrailRecord } from '../shared/api';
@@ -75,6 +79,10 @@ export type DiveHudTelemetry = {
   canHideAtAim: boolean;
   hideBlockedReason: string | null;
   aimCraftScorePreview: number;
+  aimCarrierKind: CarrierCreatureKind | null;
+  carriedCamoKind: CamoPropKind | null;
+  aimedCamoPropKind: CamoPropKind | null;
+  canDropCamoAtAim: boolean;
   canCollectAtAim: boolean;
   collectTargetKind: ArtifactKind | null;
   hasFlashlight: boolean;
@@ -97,6 +105,10 @@ export type PendingHideSubmission = {
   nz: number;
   yaw: number;
   surfaceType: CamoSurfaceType;
+  carrierIndex?: number;
+  carrierKind?: CarrierCreatureKind;
+  carrierLocalOffset?: [number, number, number];
+  camoProps?: CamoPropPlacement[];
 };
 
 export type SimCallbacks = {
@@ -104,6 +116,12 @@ export type SimCallbacks = {
   onSonarPinged: (pingsUsed: number) => void;
   onFlashlightFound?: () => void;
   onBottleClicked?: (bottle: BottleMessage) => void;
+  onCamoPropPickedUp?: (kind: CamoPropKind) => void;
+  onCamoPropPlaced?: (ev: {
+    kind: CamoPropKind;
+    attachedSeatIndex: number | null;
+    camoProps: CamoPropPlacement[];
+  }) => void;
   onTargetCollected: (event: {
     seatIndex: number;
     kind: ArtifactKind;
@@ -111,6 +129,7 @@ export type SimCallbacks = {
     sonarPingsUsed: number;
     maxDepthMeters: number;
     foundCount: number;
+    foundAtPos?: { x: number; y: number; z: number } | null;
   }) => void;
 };
 
@@ -160,6 +179,9 @@ export class DiveSimulation {
   private lastCollectHit: { seatIndex: number; kind: ArtifactKind } | null = null;
   private lastAimedBottle: BottleMessage | null = null;
   private lastFlashlightAim = false;
+  private carriedCamoKind: CamoPropKind | null = null;
+  private lastAimedMovableProp: MovablePropHit | null = null;
+  private lastCamoDropHit: HideSurfaceHit | null = null;
   private ghostTrailPoints: Array<[number, number, number]> = [];
   private nextGhostSampleSec = 0;
 
@@ -259,12 +281,18 @@ export class DiveSimulation {
       this.world.setHidePreview(null, null, null, 0, false);
       this.world.syncTargetArtifacts(params.targetPlacements, params.foundSeatIndices);
     }
+    this.carriedCamoKind = null;
+    this.lastAimedMovableProp = null;
+    this.lastCamoDropHit = null;
+    this.world.setCamoPreview(null, null, null, 0, false);
   }
 
   setActiveHideSeat(seatIndex: number): void {
     const safe = Math.max(0, Math.min(3, Math.round(seatIndex)));
     this.mySeatIndex = safe;
     this.myArtifactKind = getArtifactForSeat(safe).id;
+    this.carriedCamoKind = null;
+    this.world.setCamoPreview(null, null, null, 0, false);
     if (this.matchPhase === 'hide' || this.armedHideSeatIndex !== null) {
       this.armedHideSeatIndex = safe;
     }
@@ -277,6 +305,8 @@ export class DiveSimulation {
   toggleArmHideSeat(seatIndex: number): number | null {
     const safe = Math.max(0, Math.min(3, Math.round(seatIndex)));
     if (this.matchPhase === 'completed') return null;
+    this.carriedCamoKind = null;
+    this.world.setCamoPreview(null, null, null, 0, false);
     if (this.matchPhase === 'seek') {
       if (!this.foundSeatIndices.includes(safe)) return null;
       if (this.armedHideSeatIndex === safe) {
@@ -309,10 +339,111 @@ export class DiveSimulation {
     return this.armedHideSeatIndex;
   }
 
+  getCarriedCamoKind(): CamoPropKind | null {
+    return this.carriedCamoKind;
+  }
+
+  dropCarriedCamoProp(): void {
+    if (this.carriedCamoKind !== null) {
+      this.carriedCamoKind = null;
+      this.lastCamoDropHit = null;
+      this.world.setCamoPreview(null, null, null, 0, false);
+    }
+  }
+
+  /**
+   * Dedicated Stone / Coral / Kelp camouflage interact (G key or HUD grab/drop button):
+   * works in BOTH Seek and Hide phases so players can pluck cover props even right after placing a relic!
+   */
+  tryCamoInteract(ndcX = 0, ndcY = 0): boolean {
+    if (this.matchPhase === 'completed') return false;
+    if (this.carriedCamoKind !== null) {
+      return this.commitCarriedCamoDrop(ndcX, ndcY);
+    }
+    const ray = this.computeRayFromNdc(ndcX, ndcY);
+    const hit =
+      this.world.raycastMovableProp(ray.origin, ray.dir, 12.5) ??
+      this.lastAimedMovableProp;
+    if (!hit) return false;
+    const picked = this.world.pickUpMovableProp(hit.id);
+    if (!picked) return false;
+    this.carriedCamoKind = picked;
+    this.lastAimedMovableProp = null;
+    this.world.setHidePreview(null, null, null, 0, false);
+    this.audio.playHidePlaced();
+    this.callbacks.onCamoPropPickedUp?.(picked);
+    return true;
+  }
+
+  private commitCarriedCamoDrop(ndcX: number, ndcY: number): boolean {
+    if (this.carriedCamoKind === null) return false;
+    let hit = this.lastCamoDropHit && this.lastCamoDropHit.surfaceClear ? this.lastCamoDropHit : null;
+    if (!hit) {
+      const ray = this.computeRayFromNdc(ndcX, ndcY);
+      const fresh = this.world.raycastCamoDropSurface(ray.origin, ray.dir, HIDE_REACH_M);
+      if (fresh && fresh.surfaceClear) hit = fresh;
+    }
+    if (!hit) return false;
+
+    const placedKind = this.carriedCamoKind;
+    const placedProp = this.world.placeCarriedCamoProp(
+      placedKind,
+      hit.point,
+      hit.normal,
+      this.yaw + Math.PI
+    );
+    this.carriedCamoKind = null;
+    this.lastCamoDropHit = null;
+    this.world.setCamoPreview(null, null, null, 0, false);
+    this.audio.playHidePlaced();
+
+    // Check if placed within 5.0m of any of our stationary re-hidden relics -> attach & boost craft score!
+    let nearestSeat: number | null = null;
+    let nearestDistSq = 5.0 * 5.0;
+    let nearestPlacement: ArtifactPlacement | null = null;
+    for (const hp of this.myHiddenPlacements) {
+      if (typeof hp.carrierIndex === 'number') continue;
+      const dx = placedProp.x - hp.x;
+      const dy = placedProp.y - hp.y;
+      const dz = placedProp.z - hp.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq <= nearestDistSq) {
+        nearestDistSq = dSq;
+        nearestSeat = hp.seatIndex;
+        nearestPlacement = hp;
+      }
+    }
+
+    if (nearestSeat !== null && nearestPlacement) {
+      const nearbyCamo = this.world.getUserCamoPropsNear(
+        nearestPlacement.x,
+        nearestPlacement.y,
+        nearestPlacement.z,
+        5.2
+      );
+      nearestPlacement.camoProps = nearbyCamo;
+      nearestPlacement.craftScore = computeHideCraftScore(nearestPlacement, this.dive);
+      this.callbacks.onCamoPropPlaced?.({
+        kind: placedKind,
+        attachedSeatIndex: nearestSeat,
+        camoProps: nearbyCamo,
+      });
+    } else {
+      this.callbacks.onCamoPropPlaced?.({
+        kind: placedKind,
+        attachedSeatIndex: null,
+        camoProps: [],
+      });
+    }
+    return true;
+  }
+
   markMatchCompleted(): void {
     this.matchPhase = 'completed';
     this.armedHideSeatIndex = null;
+    this.carriedCamoKind = null;
     this.world.setHidePreview(null, null, null, 0, false);
+    this.world.setCamoPreview(null, null, null, 0, false);
   }
 
   syncMessageBottles(bottles: ReadonlyArray<BottleMessage>): void {
@@ -441,12 +572,17 @@ export class DiveSimulation {
       }
     }
 
+    // If carrying a pulled Stone / Coral / Kelp camouflage prop, tapping drops it cleanly!
+    if (this.carriedCamoKind !== null) {
+      return this.commitCarriedCamoDrop(ndcX, ndcY);
+    }
+
     const isPlacingNow =
       this.matchPhase === 'hide' ||
       (this.matchPhase === 'seek' && this.armedHideSeatIndex !== null);
 
     if (isPlacingNow) {
-      // Place at the EXACT 1:1 surface point, normal & yaw of the blue preview hologram!
+      // Place at the EXACT 1:1 surface point, normal & yaw of the blue preview hologram — or onto a moving Manta/Dolphin!
       let hit = this.lastHideValid && this.lastHideHit ? this.lastHideHit : null;
       let placeYaw = this.lastHideValid && this.lastHideHit ? this.lastHideYaw : this.yaw + Math.PI;
       if (!hit) {
@@ -460,7 +596,12 @@ export class DiveSimulation {
       if (!hit || !hit.surfaceClear) return false;
 
       const check = validateArtifactPlacement(
-        hit.point,
+        {
+          x: hit.point.x,
+          y: hit.point.y,
+          z: hit.point.z,
+          ...(typeof hit.carrierIndex === 'number' ? { carrierIndex: hit.carrierIndex } : {}),
+        },
         this.dive,
         this.myHiddenPlacements,
         this.mySeatIndex
@@ -470,6 +611,10 @@ export class DiveSimulation {
       const yaw = Number(placeYaw.toFixed(2));
       const placedSeat = this.mySeatIndex;
       const placedKind = this.myArtifactKind;
+      const nearbyCamo =
+        typeof hit.carrierIndex === 'number'
+          ? []
+          : this.world.getUserCamoPropsNear(hit.point.x, hit.point.y, hit.point.z, 5.2);
       const submission: PendingHideSubmission = {
         seatIndex: placedSeat,
         x: Number(hit.point.x.toFixed(2)),
@@ -480,6 +625,10 @@ export class DiveSimulation {
         nz: Number(hit.normal.z.toFixed(3)),
         yaw,
         surfaceType: hit.surfaceType,
+        ...(typeof hit.carrierIndex === 'number' ? { carrierIndex: hit.carrierIndex } : {}),
+        ...(hit.carrierKind ? { carrierKind: hit.carrierKind } : {}),
+        ...(hit.carrierLocalOffset ? { carrierLocalOffset: hit.carrierLocalOffset } : {}),
+        ...(nearbyCamo.length > 0 ? { camoProps: nearbyCamo } : {}),
       };
 
       const previewPlacement: ArtifactPlacement = {
@@ -494,10 +643,28 @@ export class DiveSimulation {
         yaw: submission.yaw,
         surfaceType: submission.surfaceType,
         craftScore: computeHideCraftScore(
-          { x: submission.x, y: submission.y, z: submission.z, ny: submission.ny, surfaceType: submission.surfaceType },
+          {
+            x: submission.x,
+            y: submission.y,
+            z: submission.z,
+            ny: submission.ny,
+            surfaceType: submission.surfaceType,
+            ...(typeof submission.carrierIndex === 'number'
+              ? { carrierIndex: submission.carrierIndex }
+              : {}),
+            ...(nearbyCamo.length > 0 ? { camoProps: nearbyCamo } : {}),
+          },
           this.dive
         ),
         zoneHint: '',
+        ...(typeof submission.carrierIndex === 'number'
+          ? { carrierIndex: submission.carrierIndex }
+          : {}),
+        ...(submission.carrierKind ? { carrierKind: submission.carrierKind } : {}),
+        ...(submission.carrierLocalOffset
+          ? { carrierLocalOffset: submission.carrierLocalOffset }
+          : {}),
+        ...(nearbyCamo.length > 0 ? { camoProps: nearbyCamo } : {}),
       };
 
       this.world.setHidePreview(null, null, null, 0, false);
@@ -561,10 +728,27 @@ export class DiveSimulation {
           this.callbacks.onBottleClicked?.(bottleHit);
           return true;
         }
+        // Check if player tapped/clicked a small movable Stone, Coral, or Kelp to pull it aside or carry it!
+        let propHit = this.world.raycastMovableProp(ray.origin, ray.dir, 12.5);
+        if (!propHit && (Math.abs(ndcX) > 0.01 || Math.abs(ndcY) > 0.01)) {
+          const centerRay = this.computeRayFromNdc(0, 0);
+          propHit = this.world.raycastMovableProp(centerRay.origin, centerRay.dir, 12.5);
+        }
+        if (propHit) {
+          const picked = this.world.pickUpMovableProp(propHit.id);
+          if (picked) {
+            this.carriedCamoKind = picked;
+            this.lastAimedMovableProp = null;
+            this.audio.playHidePlaced();
+            this.callbacks.onCamoPropPickedUp?.(picked);
+            return true;
+          }
+        }
         return false;
       }
       if (this.foundSeatIndices.includes(hit.seatIndex)) return false;
 
+      const foundAtPos = this.world.getTargetWorldPosition(hit.seatIndex);
       this.foundSeatIndices.push(hit.seatIndex);
       this.world.markTargetCollected(hit.seatIndex);
 
@@ -605,6 +789,7 @@ export class DiveSimulation {
         sonarPingsUsed: this.sonarPingsUsed,
         maxDepthMeters: Number(this.maxDepthMeters.toFixed(1)),
         foundCount: this.foundSeatIndices.length,
+        foundAtPos,
       });
       return true;
     }
@@ -779,30 +964,67 @@ export class DiveSimulation {
       );
     }
 
-    // Real-time 1:1 placement preview whenever in 'hide' phase OR armed mid-dive with a found relic!
+    // Real-time 1:1 placement preview (Relic OR carried Stone/Coral/Kelp camouflage prop!)
     this.lastHideHit = null;
     this.lastHideValid = false;
     this.lastHideReason = null;
     this.lastHideCraftPreview = 0;
+    this.lastCamoDropHit = null;
+    this.lastAimedMovableProp = null;
 
     const isPlacingNow =
-      this.matchPhase === 'hide' ||
-      (this.matchPhase === 'seek' && this.armedHideSeatIndex !== null);
+      this.carriedCamoKind === null &&
+      (this.matchPhase === 'hide' ||
+        (this.matchPhase === 'seek' && this.armedHideSeatIndex !== null));
 
-    if (isPlacingNow) {
+    if (this.carriedCamoKind !== null) {
+      this.world.setHidePreview(null, null, null, 0, false);
+      const cRay = this.computeRayFromNdc(aimX, aimY);
+      const cHit = this.world.raycastCamoDropSurface(cRay.origin, cRay.dir, HIDE_REACH_M);
+      if (cHit && cHit.surfaceClear) {
+        this.lastCamoDropHit = cHit;
+        this.world.setCamoPreview(
+          this.carriedCamoKind,
+          cHit.point,
+          cHit.normal,
+          this.yaw + Math.PI,
+          true
+        );
+      } else {
+        this.world.setCamoPreview(null, null, null, 0, false);
+      }
+    } else if (isPlacingNow) {
+      this.world.setCamoPreview(null, null, null, 0, false);
       const ray = this.computeRayFromNdc(aimX, aimY);
       const hit = this.world.raycastHideSurface(ray.origin, ray.dir, HIDE_REACH_M);
       if (hit) {
         const check = hit.surfaceClear
-          ? validateArtifactPlacement(hit.point, this.dive, this.myHiddenPlacements, this.mySeatIndex)
-          : { valid: false, reason: 'Too tight inside stone seam — aim at an open rock, sand, coral, or wreck face' };
+          ? validateArtifactPlacement(
+              {
+                x: hit.point.x,
+                y: hit.point.y,
+                z: hit.point.z,
+                ...(typeof hit.carrierIndex === 'number' ? { carrierIndex: hit.carrierIndex } : {}),
+              },
+              this.dive,
+              this.myHiddenPlacements,
+              this.mySeatIndex
+            )
+          : { valid: false, reason: 'Too tight inside stone seam — aim at an open rock, sand, coral, wreck, or swimming Manta/Dolphin' };
         this.lastHideHit = hit;
         this.lastHideYaw = this.yaw + Math.PI;
         this.lastHideValid = check.valid;
         this.lastHideReason = check.reason ?? null;
         if (check.valid) {
           this.lastHideCraftPreview = computeHideCraftScore(
-            { x: hit.point.x, y: hit.point.y, z: hit.point.z, ny: hit.normal.y, surfaceType: hit.surfaceType },
+            {
+              x: hit.point.x,
+              y: hit.point.y,
+              z: hit.point.z,
+              ny: hit.normal.y,
+              surfaceType: hit.surfaceType,
+              ...(typeof hit.carrierIndex === 'number' ? { carrierIndex: hit.carrierIndex } : {}),
+            },
             this.dive
           );
         }
@@ -814,11 +1036,14 @@ export class DiveSimulation {
           check.valid
         );
       } else {
-        this.lastHideReason = 'Swim close & aim at a rock, wreck, plane, or coral surface (or tap relic icon to keep searching)';
+        this.lastHideReason = 'Aim at rock, coral, wreck — or catch a gliding Manta Ray / Dolphin to carry your relic!';
         this.world.setHidePreview(null, null, null, 0, false);
       }
+      // Also detect nearby movable Stone/Coral/Kelp so players can press [G] / tap GRAB COVER right after hiding!
+      this.lastAimedMovableProp = this.world.raycastMovableProp(ray.origin, ray.dir, 12.5);
     } else {
       this.world.setHidePreview(null, null, null, 0, false);
+      this.world.setCamoPreview(null, null, null, 0, false);
     }
 
     // Sonar + Hydrophone acoustic clues for uncollected Artifacts (seek) & hidden Dive Torch (hide/seek)
@@ -913,6 +1138,9 @@ export class DiveSimulation {
           this.lastCollectHit = { seatIndex: cHit.seatIndex, kind: cHit.kind };
         } else {
           this.lastAimedBottle = this.world.raycastBottle(ray.origin, ray.dir, COLLECT_REACH_M);
+          if (!this.lastAimedBottle && this.carriedCamoKind === null) {
+            this.lastAimedMovableProp = this.world.raycastMovableProp(ray.origin, ray.dir, 12.5);
+          }
         }
       }
     }
@@ -1016,7 +1244,17 @@ export class DiveSimulation {
         this.lastHideValid,
       hideBlockedReason: isPlacingNow ? this.lastHideReason : null,
       aimCraftScorePreview: this.lastHideCraftPreview,
-      canCollectAtAim: !this.lastFlashlightAim && !isPlacingNow && this.lastCollectHit !== null,
+      aimCarrierKind:
+        isPlacingNow && this.lastHideValid ? (this.lastHideHit?.carrierKind ?? null) : null,
+      carriedCamoKind: this.carriedCamoKind,
+      aimedCamoPropKind:
+        this.carriedCamoKind === null ? (this.lastAimedMovableProp?.kind ?? null) : null,
+      canDropCamoAtAim: this.carriedCamoKind !== null && this.lastCamoDropHit !== null,
+      canCollectAtAim:
+        !this.lastFlashlightAim &&
+        !isPlacingNow &&
+        this.carriedCamoKind === null &&
+        this.lastCollectHit !== null,
       collectTargetKind: !isPlacingNow ? (this.lastCollectHit?.kind ?? null) : null,
       hasFlashlight: this.world.hasFlashlight(),
       torchOn: this.world.isTorchOn(),

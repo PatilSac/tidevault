@@ -532,3 +532,49 @@ void test('playful text safety filter allows witty reef banter while blocking sl
     assert.ok((res.reason ?? '').toLowerCase().includes('playful'));
   }
 });
+
+void test('moving sea-creature carrier hides and camouflage cover props validate & score cleanly', () => {
+  const dive = buildDailyDive('2026-11-21-T1', 1);
+
+  // Valid Manta Ray carrier hide (index 2) succeeds even in mid-water and rejects duplicate carrier index
+  const okCarrier = validateArtifactPlacement({ x: 0, y: -14, z: 30, carrierIndex: 2 }, dive, [], 0);
+  assert.equal(okCarrier.valid, true);
+
+  const dupCarrier = validateArtifactPlacement(
+    { x: 0, y: -14, z: 30, carrierIndex: 2 },
+    dive,
+    [{ seatIndex: 0, x: 0, y: -14, z: 30, carrierIndex: 2 }],
+    1
+  );
+  assert.equal(dupCarrier.valid, false);
+
+  const outOfRange = validateArtifactPlacement({ x: 0, y: -14, z: 30, carrierIndex: 99 }, dive, [], 0);
+  assert.equal(outOfRange.valid, false);
+
+  const baseCraft = computeHideCraftScore(
+    { x: 10, y: -18, z: 40, ny: 0.9, surfaceType: 'rock' },
+    dive
+  );
+  const carrierCraft = computeHideCraftScore(
+    { x: 10, y: -18, z: 40, ny: 0.9, surfaceType: 'rock', carrierIndex: 2 },
+    dive
+  );
+  assert.ok(carrierCraft > baseCraft, 'Moving sea-creature carrier hide should earn bonus craft score');
+
+  const camoCraft = computeHideCraftScore(
+    {
+      x: 10,
+      y: -18,
+      z: 40,
+      ny: 0.9,
+      surfaceType: 'rock',
+      camoProps: [
+        { kind: 'stone', x: 10.6, y: -18, z: 40.3, nx: 0, ny: 1, nz: 0, yaw: 0.4, scale: 1.0 },
+        { kind: 'coral', x: 9.5, y: -18, z: 39.6, nx: 0, ny: 1, nz: 0, yaw: 1.2, scale: 1.0 },
+        { kind: 'kelp', x: 10.2, y: -18, z: 39.2, nx: 0, ny: 1, nz: 0, yaw: 2.1, scale: 1.0 },
+      ],
+    },
+    dive
+  );
+  assert.ok(camoCraft >= baseCraft + 200, '3 hand-placed camo props should boost hide craft score');
+});

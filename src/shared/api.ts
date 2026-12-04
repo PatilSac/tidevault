@@ -1,6 +1,7 @@
 import type {
   ArtifactKind,
   ArtifactPlacement,
+  CamoPropPlacement,
   DailyDiveSpec,
   OceanBiomeId,
 } from './dailyDive';
@@ -361,6 +362,7 @@ export type SubmitHideResponse = {
   canFinishNow?: boolean;
   completedMatch?: boolean;
   placedRelicId?: string | null;
+  redditCommentPosted?: boolean;
   activeGroup: ActiveGroupSession;
   breakdown?: GroupScoreBreakdown | null;
   shareText?: string | null;
@@ -528,6 +530,7 @@ export type ReportFoundRequest = {
   seekElapsedSec: number;
   sonarPingsUsed: number;
   maxDepthMeters: number;
+  foundAtPos?: { x: number; y: number; z: number } | null;
   ghostTrailPoints?: Array<[number, number, number]>;
 };
 
@@ -637,4 +640,19 @@ export type RateHideResponse = {
   bonusAwarded: number;
   activeGroup: ActiveGroupSession | null;
   message: string;
+};
+
+export type SaveCamoPropsRequest = {
+  trenchId: string;
+  groupId: string;
+  seatIndex: number;
+  camoProps: CamoPropPlacement[];
+};
+
+export type SaveCamoPropsResponse = {
+  type: 'save-camo-props';
+  ok: boolean;
+  message: string;
+  craftScore: number;
+  activeGroup: ActiveGroupSession | null;
 };

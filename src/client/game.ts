@@ -20,6 +20,8 @@ import {
   getTrenchSlotInfo,
   type ArtifactKind,
   type ArtifactPlacement,
+  type CamoPropKind,
+  type CamoPropPlacement,
   type DailyDiveSpec,
 } from '../shared/dailyDive';
 import {
@@ -50,6 +52,7 @@ import type {
   ReportFoundResponse,
   RevealedRelicHider,
   SafetySettings,
+  SaveCamoPropsResponse,
   SaveFoundBottleNoteResponse,
   SendBanterReplyResponse,
   ShareCommentResponse,
@@ -188,6 +191,7 @@ const stickNub = document.getElementById('stick-nub');
 const vertStickZone = document.getElementById('vert-stick-zone');
 const vertStickNub = document.getElementById('vert-stick-nub');
 const actionBtn = document.getElementById('action-btn');
+const camoBtn = document.getElementById('camo-btn');
 const torchBtn = document.getElementById('torch-btn');
 const sonarBtn = document.getElementById('sonar-btn');
 const boostBtn = document.getElementById('boost-btn');
@@ -2169,9 +2173,10 @@ function renderBanterInbox(): void {
     sub.className = 'banter-card-sub';
     const foundSpotTxt = `Bottle stays at ${thread.foundAt.zoneHint} (~${thread.foundAt.depthMeters}m)`;
     const movedTxt = thread.newHideSpot
-      ? ` · Re-hid ~${thread.newHideSpot.depthMeters}m (${thread.newHideSpot.craftScore} craft)`
+      ? ` · Re-hid at ${thread.newHideSpot.zoneHint} (${thread.newHideSpot.craftScore} craft)`
       : ' · Re-hide this relic to raise the challenge nudge!';
-    sub.textContent = `${foundSpotTxt}${movedTxt}`;
+    const syncTag = thread.commentId ? ' · 💬 Live in Reddit comments' : '';
+    sub.textContent = `${foundSpotTxt}${movedTxt}${syncTag}`;
     metaWrap.append(title, sub);
 
     const blockBtn = document.createElement('button');
@@ -2686,6 +2691,16 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
             nz: submission.nz,
             yaw: submission.yaw,
             surfaceType: submission.surfaceType,
+            ...(typeof submission.carrierIndex === 'number'
+              ? { carrierIndex: submission.carrierIndex }
+              : {}),
+            ...(submission.carrierKind ? { carrierKind: submission.carrierKind } : {}),
+            ...(submission.carrierLocalOffset
+              ? { carrierLocalOffset: submission.carrierLocalOffset }
+              : {}),
+            ...(submission.camoProps && submission.camoProps.length > 0
+              ? { camoProps: submission.camoProps }
+              : {}),
           },
         }),
       });
@@ -2745,6 +2760,17 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
             activeGroup.myHiddenPlacements?.find((p) => p.seatIndex === placedSeat) ??
             activeGroup.myPlacement;
           const craftPts = placedObj?.craftScore ?? 0;
+          const carrierNote =
+            submission.carrierKind === 'manta'
+              ? ' on a gliding Manta Ray 🦈'
+              : submission.carrierKind === 'dolphin'
+                ? ' on a porpoising Dolphin 🐬'
+                : submission.camoProps && submission.camoProps.length > 0
+                  ? ` under ${submission.camoProps.length} cover prop${submission.camoProps.length === 1 ? '' : 's'} 🪸`
+                  : '';
+          const commentNote = data.redditCommentPosted
+            ? ' & threaded on the Reddit post!'
+            : ' — challenge raised!';
 
           if (activeGroup.phase === 'seek') {
             // Mid-dive re-hide! Keep seeking the remaining relics seamlessly.
@@ -2755,8 +2781,8 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
             syncSquadHeaderUI();
             triggerMissionFlash(4200);
             showCallout(
-              `${entry.emoji} ${entry.shortName} re-hidden (+${craftPts} craft)! Challenge raised — ${rem} relic${rem === 1 ? '' : 's'} left to find!`,
-              4600
+              `${entry.emoji} ${entry.shortName} re-hidden${carrierNote} (+${craftPts} craft)${commentNote} ${rem} relic${rem === 1 ? '' : 's'} left!`,
+              4800
             );
             return;
           }
@@ -2772,8 +2798,8 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
           syncSquadHeaderUI();
           triggerMissionFlash(5200);
           showCallout(
-            `${entry.emoji} ${entry.shortName} re-hidden (+${craftPts} craft)! Challenge raised — tap ✅ FINISH or hide another!`,
-            4800
+            `${entry.emoji} ${entry.shortName} re-hidden${carrierNote} (+${craftPts} craft)${commentNote} Pile cover [G], hide another, or tap ✅ FINISH!`,
+            5000
           );
           return;
         }
@@ -2785,7 +2811,17 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
 
   // Offline local Re-Hide update
   const localCraft = computeHideCraftScore(
-    { x: submission.x, y: submission.y, z: submission.z, ny: submission.ny, surfaceType: submission.surfaceType },
+    {
+      x: submission.x,
+      y: submission.y,
+      z: submission.z,
+      ny: submission.ny,
+      surfaceType: submission.surfaceType,
+      ...(typeof submission.carrierIndex === 'number'
+        ? { carrierIndex: submission.carrierIndex }
+        : {}),
+      ...(submission.camoProps ? { camoProps: submission.camoProps } : {}),
+    },
     activeDive
   );
   const placedObj: ArtifactPlacement = {
@@ -2800,7 +2836,22 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
     yaw: submission.yaw,
     surfaceType: submission.surfaceType,
     craftScore: localCraft,
-    zoneHint: 'Canyon Cover',
+    zoneHint:
+      submission.carrierKind === 'manta'
+        ? 'Gliding Manta Ray 🦈'
+        : submission.carrierKind === 'dolphin'
+          ? 'Porpoising Dolphin 🐬'
+          : 'Canyon Cover',
+    ...(typeof submission.carrierIndex === 'number'
+      ? { carrierIndex: submission.carrierIndex }
+      : {}),
+    ...(submission.carrierKind ? { carrierKind: submission.carrierKind } : {}),
+    ...(submission.carrierLocalOffset
+      ? { carrierLocalOffset: submission.carrierLocalOffset }
+      : {}),
+    ...(submission.camoProps && submission.camoProps.length > 0
+      ? { camoProps: submission.camoProps }
+      : {}),
   };
   activeGroup.myPlacement = placedObj;
   const prevHidden = activeGroup.hiddenSeatIndices ?? [];
@@ -2865,6 +2916,55 @@ async function handleSonarUsed(pingsUsed: number): Promise<void> {
   }
 }
 
+async function handleCamoPropPlaced(ev: {
+  kind: CamoPropKind;
+  attachedSeatIndex: number | null;
+  camoProps: CamoPropPlacement[];
+}): Promise<void> {
+  const propLabel =
+    ev.kind === 'coral' ? '🪸 Coral' : ev.kind === 'kelp' ? '🌿 Kelp' : '🪨 Stone';
+  if (ev.attachedSeatIndex === null || !activeGroup) {
+    showCallout(
+      `${propLabel} placed! Hide a relic right under/behind it or move more cover around your relic!`,
+      2600
+    );
+    return;
+  }
+  const art = getArtifactForSeat(ev.attachedSeatIndex);
+  if (!offlineMode) {
+    try {
+      const res = await fetch('/api/group/camo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trenchId: activeDive.trenchId,
+          groupId: activeGroup.groupId,
+          seatIndex: ev.attachedSeatIndex,
+          camoProps: ev.camoProps,
+        }),
+      });
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'save-camo-props') {
+        const data = raw as SaveCamoPropsResponse;
+        if (data.ok && data.activeGroup) {
+          activeGroup = data.activeGroup;
+        }
+        showCallout(
+          `${propLabel} camouflaging ${art.emoji} ${art.shortName} (${ev.camoProps.length}/4 cover · ${data.craftScore} craft)!`,
+          3000
+        );
+        return;
+      }
+    } catch {
+      // Non-fatal offline update below
+    }
+  }
+  showCallout(
+    `${propLabel} camouflaging ${art.emoji} ${art.shortName} (${ev.camoProps.length}/4 cover props)!`,
+    2800
+  );
+}
+
 async function handleTargetCollected(ev: {
   seatIndex: number;
   kind: ArtifactKind;
@@ -2872,6 +2972,7 @@ async function handleTargetCollected(ev: {
   sonarPingsUsed: number;
   maxDepthMeters: number;
   foundCount: number;
+  foundAtPos?: { x: number; y: number; z: number } | null;
 }): Promise<void> {
   if (!activeGroup) return;
   const entry = getArtifactForSeat(ev.seatIndex);
@@ -2933,6 +3034,7 @@ async function handleTargetCollected(ev: {
           seekElapsedSec: ev.seekElapsedSec,
           sonarPingsUsed: ev.sonarPingsUsed,
           maxDepthMeters: ev.maxDepthMeters,
+          ...(ev.foundAtPos ? { foundAtPos: ev.foundAtPos } : {}),
           ghostTrailPoints: ev.foundCount >= targetTotal ? sim?.getGhostTrailPoints() ?? [] : undefined,
         }),
       });
@@ -3029,13 +3131,16 @@ async function handleTargetCollected(ev: {
   // Offline fallback: ALWAYS drop a glowing '?' Found-Spot Bottle right where this relic was found!
   const foundTarget = activeGroup.targetPlacements.find((p) => p.seatIndex === ev.seatIndex);
   if (foundTarget && !safetySettings.quietMode) {
+    const bx = ev.foundAtPos?.x ?? foundTarget.x;
+    const by = (ev.foundAtPos?.y ?? foundTarget.y) + 0.75;
+    const bz = ev.foundAtPos?.z ?? foundTarget.z;
     const offlineFoundBottle: BottleMessage = {
       id: `${activeGroup.groupId}-found-s${ev.seatIndex}`,
       seatIndex: ev.seatIndex,
       author: playerState.username,
-      x: foundTarget.x,
-      y: foundTarget.y + 0.85,
-      z: foundTarget.z,
+      x: bx,
+      y: by,
+      z: bz,
       text: `Found ${entry.emoji} ${entry.shortName} here! Tap ? to drop a playful note.`,
       createdAtMs: Date.now(),
       kind: 'reveal_marker',
@@ -3818,16 +3923,29 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
     }
   }
 
-  // Reticle prompt: Hide preview, Collect within <= 14m, Grab Flashlight, or Tap '?' Bottle
+  // Reticle prompt: Hide preview (surface or swimming Manta/Dolphin!), Collect, Grab Torch, '?' Bottle, or Move Cover Prop
+  const propLabelFor = (k: CamoPropKind): { emoji: string; name: string } =>
+    k === 'coral'
+      ? { emoji: '🪸', name: 'Coral' }
+      : k === 'kelp'
+        ? { emoji: '🌿', name: 'Kelp' }
+        : { emoji: '🪨', name: 'Stone' };
   const hasAimedBottle = Boolean(t.aimedBottle && !safetySettings.quietMode);
+  const carryingCamo = t.carriedCamoKind !== null;
+  const aimedCamo = t.aimedCamoPropKind;
   const isHot =
-    t.canHideAtAim || t.canCollectAtAim || t.canCollectFlashlightAtAim || hasAimedBottle;
+    t.canHideAtAim ||
+    t.canCollectAtAim ||
+    t.canCollectFlashlightAtAim ||
+    hasAimedBottle ||
+    t.canDropCamoAtAim ||
+    Boolean(aimedCamo);
   crosshairEl?.classList.toggle('hot', isHot);
 
   if (reticlePromptEl) {
     reticlePromptEl.classList.toggle(
       'collect-ready',
-      t.canCollectAtAim || t.canCollectFlashlightAtAim || hasAimedBottle
+      t.canCollectAtAim || t.canCollectFlashlightAtAim || hasAimedBottle || t.canDropCamoAtAim
     );
     if (t.canCollectFlashlightAtAim) {
       reticlePromptEl.textContent = isCompactPhone ? 'Tap Grab Torch' : 'Grab Flashlight';
@@ -3835,16 +3953,32 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
     } else if (hasAimedBottle && t.aimedBottle?.needsMessage) {
       reticlePromptEl.textContent = '🍾 ? Tap to Write Note';
       reticlePromptEl.classList.remove('hidden');
+    } else if (carryingCamo && t.carriedCamoKind) {
+      const pInfo = propLabelFor(t.carriedCamoKind);
+      reticlePromptEl.textContent = t.canDropCamoAtAim
+        ? `${pInfo.emoji} Tap to Place ${pInfo.name}`
+        : `${pInfo.emoji} Aim at Reef to Place ${pInfo.name}`;
+      reticlePromptEl.classList.remove('hidden');
     } else if (t.canHideAtAim) {
-      reticlePromptEl.textContent = isCompactPhone
-        ? `Tap to Hide ${myEntry.shortName}`
-        : `Click to Hide ${myEntry.shortName}`;
+      if (t.aimCarrierKind === 'manta') {
+        reticlePromptEl.textContent = `🦈 Hide ${myEntry.shortName} on Manta Ray (+Moving!)`;
+      } else if (t.aimCarrierKind === 'dolphin') {
+        reticlePromptEl.textContent = `🐬 Hide ${myEntry.shortName} on Dolphin (+Moving!)`;
+      } else {
+        reticlePromptEl.textContent = isCompactPhone
+          ? `Tap to Hide ${myEntry.shortName}`
+          : `Click to Hide ${myEntry.shortName}`;
+      }
       reticlePromptEl.classList.remove('hidden');
     } else if (t.canCollectAtAim) {
       reticlePromptEl.textContent = isCompactPhone ? 'Tap Collect' : 'Collect';
       reticlePromptEl.classList.remove('hidden');
     } else if (hasAimedBottle && t.aimedBottle) {
       reticlePromptEl.textContent = '🍾 Tap for Banter';
+      reticlePromptEl.classList.remove('hidden');
+    } else if (aimedCamo && t.matchPhase === 'seek' && t.armedHideSeatIndex === null) {
+      const pInfo = propLabelFor(aimedCamo);
+      reticlePromptEl.textContent = `${pInfo.emoji} Tap to Pull ${pInfo.name}`;
       reticlePromptEl.classList.remove('hidden');
     } else {
       reticlePromptEl.classList.add('hidden');
@@ -3858,8 +3992,17 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
     } else if (hasAimedBottle && t.aimedBottle?.needsMessage) {
       actionBtn.textContent = '🍾 ? NOTE';
       actionBtn.classList.remove('hidden');
+    } else if (t.canDropCamoAtAim && t.carriedCamoKind) {
+      const pInfo = propLabelFor(t.carriedCamoKind);
+      actionBtn.textContent = `${pInfo.emoji} PLACE COVER`;
+      actionBtn.classList.remove('hidden');
     } else if (t.canHideAtAim) {
-      actionBtn.textContent = '📍 HIDE';
+      actionBtn.textContent =
+        t.aimCarrierKind === 'manta'
+          ? '🦈 RIDE MANTA'
+          : t.aimCarrierKind === 'dolphin'
+            ? '🐬 RIDE DOLPHIN'
+            : '📍 HIDE';
       actionBtn.classList.remove('hidden');
     } else if (t.canCollectAtAim) {
       actionBtn.textContent = '🖐️ GRAB';
@@ -3869,6 +4012,21 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
       actionBtn.classList.remove('hidden');
     } else {
       actionBtn.classList.add('hidden');
+    }
+  }
+
+  if (camoBtn) {
+    if (carryingCamo && t.carriedCamoKind) {
+      const pInfo = propLabelFor(t.carriedCamoKind);
+      camoBtn.textContent = `✕ DROP ${pInfo.name.toUpperCase()}`;
+      camoBtn.classList.add('is-cancel');
+      camoBtn.classList.remove('hidden');
+    } else if (aimedCamo && !t.canCollectAtAim && !t.canCollectFlashlightAtAim) {
+      const pInfo = propLabelFor(aimedCamo);
+      camoBtn.textContent = `${pInfo.emoji} GRAB ${pInfo.name.toUpperCase()} [G]`;
+      camoBtn.classList.remove('is-cancel', 'hidden');
+    } else {
+      camoBtn.classList.add('hidden');
     }
   }
 
@@ -4032,13 +4190,21 @@ window.addEventListener('keydown', (e) => {
   if (code === 'KeyL') {
     pendingTorch = true;
   }
+  if (code === 'KeyG') {
+    sim?.tryCamoInteract(0, 0);
+  }
   if (code === 'Enter') {
     sim?.tryPrimaryAction(0, 0);
   }
-  if (code === 'Escape' && sim && sim.getArmedHideSeat() !== null) {
-    sim.disarmHideMode();
-    syncSquadHeaderUI();
-    showCallout('Switched back to seeking relics!', 1800);
+  if (code === 'Escape' && sim) {
+    if (sim.getCarriedCamoKind() !== null) {
+      sim.dropCarriedCamoProp();
+      showCallout('Dropped cover prop!', 1600);
+    } else if (sim.getArmedHideSeat() !== null) {
+      sim.disarmHideMode();
+      syncSquadHeaderUI();
+      showCallout('Switched back to seeking relics!', 1800);
+    }
   }
   if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') {
     handleRelicDockSlotTap(Number(code.slice(5)) - 1);
@@ -4257,6 +4423,18 @@ actionBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   audio.unlockFromGesture();
   sim?.tryPrimaryAction(0, 0);
+});
+
+camoBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  audio.unlockFromGesture();
+  if (!sim) return;
+  if (sim.getCarriedCamoKind() !== null) {
+    sim.dropCarriedCamoProp();
+    showCallout('Dropped cover prop!', 1600);
+  } else {
+    sim.tryCamoInteract(0, 0);
+  }
 });
 
 torchBtn?.addEventListener('click', (e) => {
@@ -4690,6 +4868,16 @@ async function buildWorldSim(
         } else {
           void openSquadOverlay('reveals');
         }
+      },
+      onCamoPropPickedUp: (kind) => {
+        const lbl = kind === 'coral' ? '🪸 Coral' : kind === 'kelp' ? '🌿 Kelp' : '🪨 Stone';
+        showCallout(
+          `Holding ${lbl}! Swim over to your hidden relic & tap to camouflage it (+75 craft)!`,
+          3200
+        );
+      },
+      onCamoPropPlaced: (ev) => {
+        void handleCamoPropPlaced(ev);
       },
     },
   });

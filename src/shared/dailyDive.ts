@@ -10,6 +10,23 @@ export const SONAR_REVEAL_SEC = 22;
 export const HYDROPHONE_RANGE_M = 48;
 export const COLLECT_REACH_M = 18;
 export const HIDE_REACH_M = 15;
+export const CREATURE_CARRIER_COUNT = 14; // 0..5 Manta Rays, 6..13 Dolphins
+export const MAX_CAMO_PROPS_PER_RELIC = 4;
+
+export type CarrierCreatureKind = 'manta' | 'dolphin';
+export type CamoPropKind = 'stone' | 'coral' | 'kelp';
+
+export type CamoPropPlacement = {
+  kind: CamoPropKind;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  yaw: number;
+  scale: number;
+};
 
 export type OceanBiomeId =
   | 'sunlit_reef'
@@ -245,6 +262,10 @@ export type ArtifactPlacement = {
   surfaceType: CamoSurfaceType;
   craftScore: number;
   zoneHint: string;
+  carrierIndex?: number; // 0..5 Manta Ray, 6..13 Dolphin (relic rides moving creature!)
+  carrierKind?: CarrierCreatureKind;
+  carrierLocalOffset?: [number, number, number];
+  camoProps?: CamoPropPlacement[]; // player-moved stones, coral & kelp placed around this relic!
 };
 
 export type DiveLandmark = {
@@ -685,14 +706,32 @@ export function classifyZoneHint(x: number, z: number, dive: DailyDiveSpec): str
 }
 
 export function validateArtifactPlacement(
-  pos: { x: number; y: number; z: number },
+  pos: { x: number; y: number; z: number; carrierIndex?: number },
   dive: DailyDiveSpec,
-  existingPlacements: ReadonlyArray<Pick<ArtifactPlacement, 'x' | 'y' | 'z' | 'seatIndex'>> = [],
+  existingPlacements: ReadonlyArray<
+    Pick<ArtifactPlacement, 'x' | 'y' | 'z' | 'seatIndex' | 'carrierIndex'>
+  > = [],
   mySeatIndex = -1
 ): { valid: boolean; reason?: string } {
-  const { x, y, z } = pos;
+  const { x, y, z, carrierIndex } = pos;
   if (![x, y, z].every((n) => typeof n === 'number' && Number.isFinite(n))) {
     return { valid: false, reason: 'Invalid coordinates' };
+  }
+  if (typeof carrierIndex === 'number') {
+    if (
+      !Number.isInteger(carrierIndex) ||
+      carrierIndex < 0 ||
+      carrierIndex >= CREATURE_CARRIER_COUNT
+    ) {
+      return { valid: false, reason: 'Invalid sea creature carrier' };
+    }
+    for (const other of existingPlacements) {
+      if (other.seatIndex === mySeatIndex) continue;
+      if (other.carrierIndex === carrierIndex) {
+        return { valid: false, reason: 'Another relic is already riding this sea creature!' };
+      }
+    }
+    return { valid: true };
   }
   if (Math.abs(x) > WORLD_HALF_X - 15 || Math.abs(z) > WORLD_HALF_Z - 15) {
     return { valid: false, reason: 'Too close to canyon perimeter' };
@@ -710,6 +749,7 @@ export function validateArtifactPlacement(
   }
   for (const other of existingPlacements) {
     if (other.seatIndex === mySeatIndex) continue;
+    if (typeof other.carrierIndex === 'number') continue;
     const dOther = Math.hypot(x - other.x, y - other.y, z - other.z);
     if (dOther < 4.5) {
       return { valid: false, reason: 'Too close to another hidden object' };
@@ -719,10 +759,13 @@ export function validateArtifactPlacement(
 }
 
 export function computeHideCraftScore(
-  placement: Pick<ArtifactPlacement, 'x' | 'y' | 'z' | 'ny' | 'surfaceType'>,
+  placement: Pick<
+    ArtifactPlacement,
+    'x' | 'y' | 'z' | 'ny' | 'surfaceType' | 'carrierIndex' | 'camoProps'
+  >,
   dive: DailyDiveSpec
 ): number {
-  const { x, y, z, ny, surfaceType } = placement;
+  const { x, y, z, ny, surfaceType, carrierIndex, camoProps } = placement;
   const distSpawn = Math.hypot(x - dive.spawn.x, z - dive.spawn.z);
   const distScore = Math.min(480, Math.round(distSpawn * 1.45));
 
@@ -742,11 +785,21 @@ export function computeHideCraftScore(
     coverBonus += 140;
   }
 
+  // Moving sea-creature carriers & hand-placed camouflage cover earn high-craft stealth bonuses!
+  const carrierBonus = typeof carrierIndex === 'number' ? 320 : 0;
+  const camoBonus = Math.min(MAX_CAMO_PROPS_PER_RELIC, camoProps?.length ?? 0) * 75;
+
   // Sheltered slopes, cliff ledges & crevices beat open flat sand
   const slopeBonus = Math.round((1 - Math.max(0, Math.min(1, Math.abs(ny)))) * 220);
   const depthBonus = Math.min(240, Math.round(Math.max(0, -y - 12) * 7));
 
-  return Math.max(300, Math.min(1500, 260 + distScore + offHighwayBonus + coverBonus + slopeBonus + depthBonus));
+  return Math.max(
+    300,
+    Math.min(
+      1500,
+      260 + distScore + offHighwayBonus + coverBonus + carrierBonus + camoBonus + slopeBonus + depthBonus
+    )
+  );
 }
 
 export const CANYON_SPUR_CONFIGS: ReadonlyArray<{

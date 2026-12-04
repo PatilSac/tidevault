@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  MAX_CAMO_PROPS_PER_RELIC,
   SURFACE_Y,
   WORLD_HALF_X,
   WORLD_HALF_Z,
@@ -11,7 +12,10 @@ import {
   getSandMask,
   type ArtifactKind,
   type ArtifactPlacement,
+  type CamoPropKind,
+  type CamoPropPlacement,
   type CamoSurfaceType,
+  type CarrierCreatureKind,
   type DailyDiveSpec,
   type DiveLandmark,
   type TrenchModifierId,
@@ -84,6 +88,15 @@ export type HideSurfaceHit = {
   surfaceType: CamoSurfaceType;
   distance: number;
   surfaceClear: boolean;
+  carrierIndex?: number;
+  carrierKind?: CarrierCreatureKind;
+  carrierLocalOffset?: [number, number, number];
+};
+
+export type MovablePropHit = {
+  id: string;
+  kind: CamoPropKind;
+  distance: number;
 };
 
 export type TargetHit = {
@@ -144,6 +157,9 @@ type PickInstItem = {
 };
 
 type DynamicCreatureOrbit = {
+  index: number;
+  kind: CarrierCreatureKind;
+  rollAng: number;
   cx: number;
   cy: number;
   cz: number;
@@ -183,6 +199,32 @@ export type BuiltOceanWorld = {
     dir: THREE.Vector3,
     maxDist: number
   ) => HideSurfaceHit | null;
+  raycastCamoDropSurface: (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ) => HideSurfaceHit | null;
+  raycastMovableProp: (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ) => MovablePropHit | null;
+  pickUpMovableProp: (id: string) => CamoPropKind | null;
+  setCamoPreview: (
+    kind: CamoPropKind | null,
+    pos: THREE.Vector3 | null,
+    normal: THREE.Vector3 | null,
+    yaw: number,
+    valid: boolean
+  ) => void;
+  placeCarriedCamoProp: (
+    kind: CamoPropKind,
+    pos: THREE.Vector3,
+    normal: THREE.Vector3,
+    yaw: number
+  ) => CamoPropPlacement;
+  getUserCamoPropsNear: (x: number, y: number, z: number, radiusM: number) => CamoPropPlacement[];
+  getTargetWorldPosition: (seatIndex: number) => { x: number; y: number; z: number } | null;
   setHidePreview: (
     kind: ArtifactKind | null,
     pos: THREE.Vector3 | null,
@@ -2478,6 +2520,9 @@ export async function buildOceanWorldAsync(
     mantaParam[i * 4 + 3] = sd;
 
     creatureOrbits.push({
+      index: i,
+      kind: 'manta',
+      rollAng: -0.24,
       cx,
       cy,
       cz,
@@ -2529,6 +2574,9 @@ export async function buildOceanWorldAsync(
     dParam[i * 4 + 3] = sd;
 
     creatureOrbits.push({
+      index: MANTA_COUNT + i,
+      kind: 'dolphin',
+      rollAng: -0.34,
       cx,
       cy,
       cz,
@@ -3195,8 +3243,305 @@ export async function buildOceanWorldAsync(
     previewMat.uniforms.uValid!.value = valid ? 1.0 : 0.0;
   };
 
+  let lastElapsedSec = 0;
+  const creatureTmpFwd = new THREE.Vector3();
+  const creatureTmpRight = new THREE.Vector3();
+  const creatureTmpUp = new THREE.Vector3();
+  const creatureTmpBankRight = new THREE.Vector3();
+  const creatureTmpBankUp = new THREE.Vector3();
+  const creatureTmpCenter = new THREE.Vector3();
+  const creatureTmpBasis = new THREE.Matrix4();
+
+  const evaluateCreatureFrame = (
+    c: DynamicCreatureOrbit,
+    elapsed: number,
+    localOffset?: [number, number, number]
+  ): {
+    mountPos: THREE.Vector3;
+    upNormal: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    center: THREE.Vector3;
+  } => {
+    const ang = elapsed * c.speed + c.phase;
+    const signSpd = c.speed >= 0 ? 1 : -1;
+    creatureTmpCenter.set(
+      c.cx + c.radius * Math.cos(ang),
+      c.cy + c.yBobAmp * Math.sin(2.0 * ang + c.seed),
+      c.cz + c.radius * c.zSquash * Math.sin(ang)
+    );
+    creatureTmpFwd
+      .set(
+        -c.radius * Math.sin(ang),
+        2.0 * c.yBobAmp * Math.cos(2.0 * ang + c.seed),
+        c.radius * c.zSquash * Math.cos(ang)
+      )
+      .normalize()
+      .multiplyScalar(signSpd);
+    creatureTmpRight.crossVectors(upVec, creatureTmpFwd);
+    if (creatureTmpRight.lengthSq() < 1e-5) creatureTmpRight.set(1, 0, 0);
+    else creatureTmpRight.normalize();
+    creatureTmpUp.crossVectors(creatureTmpFwd, creatureTmpRight).normalize();
+
+    const roll = c.rollAng * signSpd;
+    const cr = Math.cos(roll);
+    const sr = Math.sin(roll);
+    creatureTmpBankRight
+      .copy(creatureTmpRight)
+      .multiplyScalar(cr)
+      .addScaledVector(creatureTmpUp, sr);
+    creatureTmpBankUp
+      .copy(creatureTmpUp)
+      .multiplyScalar(cr)
+      .addScaledVector(creatureTmpRight, -sr);
+
+    const heave = c.kind === 'manta' ? -0.08 * Math.sin(elapsed * 1.42 + c.seed * 4.7) : 0;
+    const lx = localOffset ? localOffset[0] : 0;
+    const ly = (localOffset ? localOffset[1] : c.kind === 'manta' ? 0.24 : 0.34) + heave;
+    const lz = localOffset ? localOffset[2] : c.kind === 'manta' ? -0.06 : 0.06;
+
+    const mountPos = creatureTmpCenter
+      .clone()
+      .addScaledVector(creatureTmpBankRight, lx * c.scale)
+      .addScaledVector(creatureTmpBankUp, ly * c.scale)
+      .addScaledVector(creatureTmpFwd, lz * c.scale);
+    creatureTmpBasis.makeBasis(creatureTmpBankRight, creatureTmpBankUp, creatureTmpFwd);
+    const quaternion = new THREE.Quaternion().setFromRotationMatrix(creatureTmpBasis);
+    return {
+      mountPos,
+      upNormal: creatureTmpBankUp.clone().normalize(),
+      quaternion,
+      center: creatureTmpCenter.clone(),
+    };
+  };
+
+  const applyCarrierTransform = (
+    group: THREE.Group,
+    placement: ArtifactPlacement,
+    elapsed: number
+  ): boolean => {
+    if (typeof placement.carrierIndex !== 'number') return false;
+    const orbit = creatureOrbits[placement.carrierIndex];
+    if (!orbit) return false;
+    const frame = evaluateCreatureFrame(orbit, elapsed, placement.carrierLocalOffset);
+    group.position.copy(frame.mountPos);
+    group.quaternion.copy(frame.quaternion);
+    return true;
+  };
+
+  // Movable Relic-Sized Reef Cover Props (pull stones, small coral & kelp tufts from elsewhere to camouflage your relic!)
+  const camoStoneGeo = ensureAoAttribute(buildErodedRockGeometry(dive.seed + 911, 2), 0.92);
+  const camoCoralGeo = ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 919, false), 0.94);
+  const camoKelpBladeGeo = buildKelpStripGeometry(5);
+  const camoKelpMat = new THREE.MeshStandardMaterial({
+    color: 0x1d8a62,
+    emissive: 0x064e3b,
+    emissiveIntensity: 0.28,
+    roughness: 0.72,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(camoStoneGeo, camoCoralGeo, camoKelpBladeGeo, camoKelpMat);
+
+  const buildCamoPropObject = (kind: CamoPropKind, usePreviewMat = false): THREE.Group => {
+    const root = new THREE.Group();
+    if (kind === 'stone') {
+      const m = new THREE.Mesh(camoStoneGeo, usePreviewMat ? previewMat : rockMat);
+      m.scale.set(0.88, 0.68, 0.84);
+      m.position.y = 0.28;
+      root.add(m);
+    } else if (kind === 'coral') {
+      const m = new THREE.Mesh(camoCoralGeo, usePreviewMat ? previewMat : coralMat);
+      m.scale.setScalar(1.08);
+      m.position.y = 0.04;
+      root.add(m);
+    } else {
+      // Compact leafy kelp clump (5 gently fanned fronds around a small reef base)
+      const mat = usePreviewMat ? previewMat : camoKelpMat;
+      for (let f = 0; f < 5; f++) {
+        const blade = new THREE.Mesh(camoKelpBladeGeo, mat);
+        const ang = (f / 5) * Math.PI * 2;
+        blade.position.set(Math.cos(ang) * 0.16, 0.02, Math.sin(ang) * 0.16);
+        blade.rotation.set(0.28 + (f % 2) * 0.16, ang, (f - 2) * 0.12);
+        blade.scale.set(0.45, 1.1 + (f % 3) * 0.2, 0.45);
+        root.add(blade);
+      }
+    }
+    return root;
+  };
+
+  type MovablePropVisual = {
+    id: string;
+    kind: CamoPropKind;
+    mesh: THREE.Group;
+    placement: CamoPropPlacement;
+    userPlaced: boolean;
+    attachedToTargetSeat: number | null;
+  };
+  const movableProps: MovablePropVisual[] = [];
+  let movablePropSeq = 1;
+
+  const spawnMovableProp = (
+    placement: CamoPropPlacement,
+    opts: { userPlaced: boolean; attachedToTargetSeat?: number | null }
+  ): MovablePropVisual => {
+    const id = `mprop-${movablePropSeq++}`;
+    const mesh = buildCamoPropObject(placement.kind, false);
+    mesh.position.set(placement.x, placement.y, placement.z);
+    mesh.scale.setScalar(placement.scale);
+    alignGroupToNormal(mesh, placement.nx, placement.ny, placement.nz, placement.yaw);
+    scene.add(mesh);
+    const entry: MovablePropVisual = {
+      id,
+      kind: placement.kind,
+      mesh,
+      placement: { ...placement },
+      userPlaced: opts.userPlaced,
+      attachedToTargetSeat: opts.attachedToTargetSeat ?? null,
+    };
+    movableProps.push(entry);
+    return entry;
+  };
+
+  // Scatter ~36 natural relic-sized movable stones, coral clusters & kelp tufts across the reef
+  {
+    const propKinds: ReadonlyArray<CamoPropKind> = ['stone', 'coral', 'kelp'];
+    const totalScatter = mobile ? 28 : 38;
+    for (let i = 0; i < totalScatter; i++) {
+      const kind = propKinds[i % propKinds.length]!;
+      const z = 152 - (i / Math.max(1, totalScatter - 1)) * 288 + (rng() - 0.5) * 14;
+      const cx = getChannelCenterX(z, dive);
+      const hw = getChannelHalfWidth(z, dive);
+      const x = cx + (rng() - 0.5) * Math.max(18, hw * 1.45);
+      const y = terrain.sampleFloorY(x, z);
+      if (y > SURFACE_Y - 2.4) continue;
+      if (Math.hypot(x - dive.spawn.x, z - dive.spawn.z) < 9.0) continue;
+      spawnMovableProp(
+        {
+          kind,
+          x: Number(x.toFixed(2)),
+          y: Number((y + 0.04).toFixed(2)),
+          z: Number(z.toFixed(2)),
+          nx: 0,
+          ny: 1,
+          nz: 0,
+          yaw: Number((rng() * Math.PI * 2).toFixed(2)),
+          scale: Number((0.92 + rng() * 0.34).toFixed(2)),
+        },
+        { userPlaced: false }
+      );
+    }
+  }
+
+  let camoPreviewGroup: THREE.Group | null = null;
+  let camoPreviewKind: CamoPropKind | null = null;
+
+  const setCamoPreview = (
+    kind: CamoPropKind | null,
+    pos: THREE.Vector3 | null,
+    normal: THREE.Vector3 | null,
+    yaw: number,
+    valid: boolean
+  ): void => {
+    if (!kind || !pos || !normal) {
+      if (camoPreviewGroup) camoPreviewGroup.visible = false;
+      return;
+    }
+    if (camoPreviewKind !== kind || !camoPreviewGroup) {
+      if (camoPreviewGroup) scene.remove(camoPreviewGroup);
+      camoPreviewKind = kind;
+      camoPreviewGroup = buildCamoPropObject(kind, true);
+      scene.add(camoPreviewGroup);
+    }
+    camoPreviewGroup.visible = true;
+    camoPreviewGroup.position.copy(pos);
+    alignGroupToNormal(camoPreviewGroup, normal.x, normal.y, normal.z, yaw);
+    previewMat.uniforms.uValid!.value = valid ? 1.0 : 0.0;
+  };
+
+  const raycastMovableProp = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): MovablePropHit | null => {
+    let bestDist = maxDist;
+    let best: MovablePropHit | null = null;
+    for (const mp of movableProps) {
+      if (!mp.mesh.visible) continue;
+      const cx = mp.mesh.position.x;
+      const cy = mp.mesh.position.y + 0.45;
+      const cz = mp.mesh.position.z;
+      const ox = cx - origin.x;
+      const oy = cy - origin.y;
+      const oz = cz - origin.z;
+      const proj = ox * dir.x + oy * dir.y + oz * dir.z;
+      if (proj < 0.35 || proj > bestDist) continue;
+      const perpSq = Math.max(0, ox * ox + oy * oy + oz * oz - proj * proj);
+      const hitRad = Math.max(1.05, mp.placement.scale * 0.98);
+      if (perpSq <= hitRad * hitRad) {
+        bestDist = proj;
+        best = { id: mp.id, kind: mp.kind, distance: proj };
+      }
+    }
+    return best;
+  };
+
+  const pickUpMovableProp = (id: string): CamoPropKind | null => {
+    const idx = movableProps.findIndex((p) => p.id === id);
+    if (idx < 0) return null;
+    const entry = movableProps[idx]!;
+    spawnPickupSpark(entry.mesh.position, 0x94f0d8, 14);
+    scene.remove(entry.mesh);
+    movableProps.splice(idx, 1);
+    return entry.kind;
+  };
+
+  const placeCarriedCamoProp = (
+    kind: CamoPropKind,
+    pos: THREE.Vector3,
+    normal: THREE.Vector3,
+    yaw: number
+  ): CamoPropPlacement => {
+    const placement: CamoPropPlacement = {
+      kind,
+      x: Number(pos.x.toFixed(2)),
+      y: Number(pos.y.toFixed(2)),
+      z: Number(pos.z.toFixed(2)),
+      nx: Number(normal.x.toFixed(3)),
+      ny: Number(normal.y.toFixed(3)),
+      nz: Number(normal.z.toFixed(3)),
+      yaw: Number(yaw.toFixed(2)),
+      scale: 1.08,
+    };
+    spawnMovableProp(placement, { userPlaced: true });
+    spawnPickupSpark(pos, 0x67e8f9, 16);
+    return placement;
+  };
+
+  const getUserCamoPropsNear = (
+    x: number,
+    y: number,
+    z: number,
+    radiusM: number
+  ): CamoPropPlacement[] => {
+    const rSq = radiusM * radiusM;
+    const matches: Array<{ distSq: number; p: CamoPropPlacement }> = [];
+    for (const mp of movableProps) {
+      if (!mp.userPlaced || !mp.mesh.visible) continue;
+      const dx = mp.placement.x - x;
+      const dy = mp.placement.y - y;
+      const dz = mp.placement.z - z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq <= rSq) {
+        matches.push({ distSq: dSq, p: mp.placement });
+      }
+    }
+    matches.sort((a, b) => a.distSq - b.distSq);
+    return matches.slice(0, MAX_CAMO_PROPS_PER_RELIC).map((m) => ({ ...m.p }));
+  };
+
   const myPlacedEntries: Array<{
     seatIndex: number;
+    placement: ArtifactPlacement;
     group: THREE.Group;
     mat: THREE.ShaderMaterial;
   }> = [];
@@ -3212,7 +3557,7 @@ export async function buildOceanWorldAsync(
 
   /**
    * Places the player's own hidden relic at the EXACT 1:1 surface point & normal
-   * shown by the blue preview hologram — never teleported or pushed away!
+   * shown by the blue preview hologram — or locks it onto a swimming Manta Ray / Dolphin!
    */
   const setMyPlacedArtifact = (placement: ArtifactPlacement, keepExisting = false): void => {
     if (!keepExisting) {
@@ -3237,10 +3582,12 @@ export async function buildOceanWorldAsync(
     );
     const grp = buildArtifactMesh(placement.kind, mat);
     grp.scale.setScalar(ARTIFACT_WORLD_SCALE);
-    grp.position.set(placement.x, placement.y, placement.z);
-    alignGroupToNormal(grp, placement.nx, placement.ny, placement.nz, placement.yaw);
+    if (!applyCarrierTransform(grp, placement, lastElapsedSec)) {
+      grp.position.set(placement.x, placement.y, placement.z);
+      alignGroupToNormal(grp, placement.nx, placement.ny, placement.nz, placement.yaw);
+    }
     scene.add(grp);
-    myPlacedEntries.push({ seatIndex: placement.seatIndex, group: grp, mat });
+    myPlacedEntries.push({ seatIndex: placement.seatIndex, placement: { ...placement }, group: grp, mat });
   };
 
   const targets: TargetArtifactVisual[] = [];
@@ -3264,6 +3611,7 @@ export async function buildOceanWorldAsync(
           Math.abs(cur.placement.x - nextP.x) < 0.05 &&
           Math.abs(cur.placement.y - nextP.y) < 0.05 &&
           Math.abs(cur.placement.z - nextP.z) < 0.05 &&
+          cur.placement.carrierIndex === nextP.carrierIndex &&
           cur.kind === nextP.kind;
         if (sameSpot) {
           cur.collected = cur.collected || collected;
@@ -3274,14 +3622,10 @@ export async function buildOceanWorldAsync(
         targets.splice(existingIdx, 1);
       }
 
-      const safeSpot = resolveVisibleArtifactSpot(
-        nextP.x,
-        nextP.y,
-        nextP.z,
-        nextP.nx,
-        nextP.ny,
-        nextP.nz
-      );
+      const isCarrierRelic = typeof nextP.carrierIndex === 'number';
+      const safeSpot = isCarrierRelic
+        ? { x: nextP.x, y: nextP.y, z: nextP.z, nx: nextP.nx, ny: nextP.ny, nz: nextP.nz }
+        : resolveVisibleArtifactSpot(nextP.x, nextP.y, nextP.z, nextP.nx, nextP.ny, nextP.nz);
       const seed = safeSpot.x * 0.13 + safeSpot.z * 0.07 + nextP.seatIndex * 1.7;
       const mat = createCamoArtifactMaterial(
         palette,
@@ -3292,11 +3636,29 @@ export async function buildOceanWorldAsync(
       );
       const group = buildArtifactMesh(nextP.kind, mat);
       group.scale.setScalar(ARTIFACT_WORLD_SCALE);
-      group.position.set(safeSpot.x, safeSpot.y, safeSpot.z);
-      alignGroupToNormal(group, safeSpot.nx, safeSpot.ny, safeSpot.nz, nextP.yaw);
+      if (!applyCarrierTransform(group, nextP, lastElapsedSec)) {
+        group.position.set(safeSpot.x, safeSpot.y, safeSpot.z);
+        alignGroupToNormal(group, safeSpot.nx, safeSpot.ny, safeSpot.nz, nextP.yaw);
+      }
       group.userData.seatIndex = nextP.seatIndex;
       group.visible = !collected;
       scene.add(group);
+
+      // Remove any stale attached camo props for this target seat, then spawn hider's real placed cover props!
+      for (let m = movableProps.length - 1; m >= 0; m--) {
+        if (movableProps[m]!.attachedToTargetSeat === nextP.seatIndex) {
+          scene.remove(movableProps[m]!.mesh);
+          movableProps.splice(m, 1);
+        }
+      }
+      if (!collected && !isCarrierRelic && Array.isArray(nextP.camoProps)) {
+        for (const cp of nextP.camoProps.slice(0, MAX_CAMO_PROPS_PER_RELIC)) {
+          spawnMovableProp(cp, {
+            userPlaced: false,
+            attachedToTargetSeat: nextP.seatIndex,
+          });
+        }
+      }
 
       targets.push({
         seatIndex: nextP.seatIndex,
@@ -3307,6 +3669,18 @@ export async function buildOceanWorldAsync(
         material: mat,
       });
     }
+  };
+
+  const getTargetWorldPosition = (
+    seatIndex: number
+  ): { x: number; y: number; z: number } | null => {
+    const tv = targets.find((t) => t.seatIndex === seatIndex);
+    if (!tv) return null;
+    return {
+      x: Number(tv.group.position.x.toFixed(2)),
+      y: Number(tv.group.position.y.toFixed(2)),
+      z: Number(tv.group.position.z.toFixed(2)),
+    };
   };
 
   const markTargetCollected = (seatIndex: number): void => {
@@ -3640,6 +4014,37 @@ export async function buildOceanWorldAsync(
   ): HideSurfaceHit | null => {
     // Raycast from near camera (0.25m) so close rock faces are NEVER skipped to hit interiors/backfaces
     const rawHit = raycastAllSolid(origin, dir, 0.25, maxDist);
+
+    // Check swimming Manta Rays & Dolphins so players can attach a relic right onto a moving sea creature!
+    let creatureHit: HideSurfaceHit | null = null;
+    let bestCreatureDist = rawHit ? Math.min(maxDist + 4, rawHit.distance) : maxDist + 4;
+    for (const c of creatureOrbits) {
+      const frame = evaluateCreatureFrame(c, lastElapsedSec);
+      const ox = frame.center.x - origin.x;
+      const oy = frame.center.y - origin.y;
+      const oz = frame.center.z - origin.z;
+      const proj = ox * dir.x + oy * dir.y + oz * dir.z;
+      if (proj < 1.2 || proj > bestCreatureDist) continue;
+      const perpSq = Math.max(0, ox * ox + oy * oy + oz * oz - proj * proj);
+      const grabR = c.kind === 'manta' ? c.scale * 0.72 : c.scale * 0.56;
+      if (perpSq <= grabR * grabR) {
+        bestCreatureDist = proj;
+        const localOff: [number, number, number] =
+          c.kind === 'manta' ? [0, 0.24, -0.06] : [0, 0.34, 0.06];
+        creatureHit = {
+          point: frame.mountPos,
+          normal: frame.upNormal,
+          surfaceType: 'coral',
+          distance: proj,
+          surfaceClear: true,
+          carrierIndex: c.index,
+          carrierKind: c.kind,
+          carrierLocalOffset: localOff,
+        };
+      }
+    }
+    if (creatureHit) return creatureHit;
+
     if (!rawHit || rawHit.distance < 1.1) return null;
 
     const seatedPoint = rawHit.point.clone().addScaledVector(rawHit.normal, SURFACE_SEAT_OFFSET);
@@ -3659,6 +4064,24 @@ export async function buildOceanWorldAsync(
       }
     }
 
+    return {
+      point: seatedPoint,
+      normal: rawHit.normal,
+      surfaceType: rawHit.surfaceType,
+      distance: rawHit.distance,
+      surfaceClear,
+    };
+  };
+
+  const raycastCamoDropSurface = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): HideSurfaceHit | null => {
+    const rawHit = raycastAllSolid(origin, dir, 0.25, maxDist);
+    if (!rawHit || rawHit.distance < 1.0) return null;
+    const seatedPoint = rawHit.point.clone().addScaledVector(rawHit.normal, 0.04);
+    const surfaceClear = seatedPoint.y < SURFACE_Y - 1.25;
     return {
       point: seatedPoint,
       normal: rawHit.normal,
@@ -3894,12 +4317,25 @@ export async function buildOceanWorldAsync(
     playerPos: THREE.Vector3,
     camera: THREE.PerspectiveCamera
   ): void => {
+    lastElapsedSec = elapsed;
     sharedUniforms.uTime.value = elapsed;
     sharedUniforms.uPlayerPos.value.copy(playerPos);
     sharedUniforms.uCamFwd.value
       .set(0, 0, -1)
       .applyQuaternion(camera.quaternion)
       .normalize();
+
+    // Sync any relics riding gliding Manta Rays or porpoising Dolphins in real time!
+    for (const tv of targets) {
+      if (!tv.collected && typeof tv.placement.carrierIndex === 'number') {
+        applyCarrierTransform(tv.group, tv.placement, elapsed);
+      }
+    }
+    for (const me of myPlacedEntries) {
+      if (typeof me.placement.carrierIndex === 'number') {
+        applyCarrierTransform(me.group, me.placement, elapsed);
+      }
+    }
 
     const solar = computeSolarCycle(elapsed, palette.sunCol, dive.modifier.id);
     currentLightPhase = solar.phase;
@@ -4033,6 +4469,13 @@ export async function buildOceanWorldAsync(
     tryCollectFlashlightNear,
     raycastFlashlight,
     raycastHideSurface,
+    raycastCamoDropSurface,
+    raycastMovableProp,
+    pickUpMovableProp,
+    setCamoPreview,
+    placeCarriedCamoProp,
+    getUserCamoPropsNear,
+    getTargetWorldPosition,
     setHidePreview,
     setMyPlacedArtifact,
     clearMyPlacedArtifacts,

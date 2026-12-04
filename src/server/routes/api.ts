@@ -11,7 +11,9 @@ import {
 import {
   ARTIFACT_CATALOG,
   ARTIFACT_SLOTS,
+  CREATURE_CARRIER_COUNT,
   GROUP_MAX_PLAYERS,
+  MAX_CAMO_PROPS_PER_RELIC,
   SURFACE_Y,
   WORLD_HALF_X,
   WORLD_HALF_Z,
@@ -25,7 +27,10 @@ import {
   validateArtifactPlacement,
   type ArtifactKind,
   type ArtifactPlacement,
+  type CamoPropKind,
+  type CamoPropPlacement,
   type CamoSurfaceType,
+  type CarrierCreatureKind,
   type DailyDiveSpec,
   type OceanBiomeId,
 } from '../../shared/dailyDive';
@@ -84,6 +89,8 @@ import type {
   ReportFoundResponse,
   RevealedRelicHider,
   SafetySettings,
+  SaveCamoPropsRequest,
+  SaveCamoPropsResponse,
   SaveFoundBottleNoteRequest,
   SaveFoundBottleNoteResponse,
   SendBanterReplyRequest,
@@ -126,6 +133,7 @@ type SeekTargetMeta = {
   sourceGroupId: string | null;
   placedAtMs: number | null;
   volleyCount?: number;
+  rootCommentId?: string | null;
 };
 
 type PersistentRelicRecord = {
@@ -141,6 +149,7 @@ type PersistentRelicRecord = {
   placedAtMs: number;
   findsCount: number;
   volleyCount?: number;
+  rootCommentId?: string | null;
 };
 
 type GroupSeatRecord = {
@@ -515,6 +524,74 @@ async function updateVaultRelicTease(
   }
 }
 
+async function updateVaultRelicMeta(
+  kind: ArtifactKind,
+  relicId: string,
+  patch: {
+    rootCommentId?: string | null;
+    camoProps?: CamoPropPlacement[];
+    craftScore?: number;
+  }
+): Promise<void> {
+  const vaultKey = `tv:vault:relics:${kind}`;
+  try {
+    const raw = await redis.hGet(vaultKey, relicId);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as PersistentRelicRecord;
+    if (patch.rootCommentId) parsed.rootCommentId = patch.rootCommentId;
+    if (patch.camoProps !== undefined) {
+      parsed.placement = {
+        ...parsed.placement,
+        camoProps: patch.camoProps,
+        ...(typeof patch.craftScore === 'number' ? { craftScore: patch.craftScore } : {}),
+      };
+    }
+    await redis.hSet(vaultKey, { [relicId]: JSON.stringify(parsed) });
+  } catch {
+    // Non-fatal vault meta update
+  }
+}
+
+function sanitizeCamoProps(
+  rawList: unknown,
+  anchor: { x: number; y: number; z: number }
+): CamoPropPlacement[] {
+  if (!Array.isArray(rawList)) return [];
+  const validKinds = new Set<CamoPropKind>(['stone', 'coral', 'kelp']);
+  const out: CamoPropPlacement[] = [];
+  for (const item of rawList) {
+    if (out.length >= MAX_CAMO_PROPS_PER_RELIC) break;
+    if (!isRecord(item)) continue;
+    const kindRaw = typeof item.kind === 'string' ? item.kind : 'stone';
+    const kind: CamoPropKind = validKinds.has(kindRaw as CamoPropKind)
+      ? (kindRaw as CamoPropKind)
+      : 'stone';
+    const x = Number(item.x);
+    const y = Number(item.y);
+    const z = Number(item.z);
+    if (![x, y, z].every(Number.isFinite)) continue;
+    if (Math.hypot(x - anchor.x, y - anchor.y, z - anchor.z) > 6.5) continue;
+    const nx = Math.max(-1, Math.min(1, Number(item.nx) || 0));
+    const ny = Math.max(-1, Math.min(1, Number(item.ny) || 1));
+    const nz = Math.max(-1, Math.min(1, Number(item.nz) || 0));
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    const yaw = Number.isFinite(Number(item.yaw)) ? Number(item.yaw) : 0;
+    const scale = Math.max(0.55, Math.min(1.55, Number(item.scale) || 1));
+    out.push({
+      kind,
+      x: Number(x.toFixed(2)),
+      y: Number(y.toFixed(2)),
+      z: Number(z.toFixed(2)),
+      nx: Number((nx / nLen).toFixed(3)),
+      ny: Number((ny / nLen).toFixed(3)),
+      nz: Number((nz / nLen).toFixed(3)),
+      yaw: Number(yaw.toFixed(2)),
+      scale: Number(scale.toFixed(2)),
+    });
+  }
+  return out;
+}
+
 async function loadPersistentVaultForKind(kind: ArtifactKind): Promise<PersistentRelicRecord[]> {
   try {
     const rawMap = await redis.hGetAll(`tv:vault:relics:${kind}`);
@@ -782,10 +859,10 @@ async function listBanterThreadsForUser(params: {
                 .getComments({
                   postId,
                   commentId: cid,
-                  depth: 2,
+                  depth: 6,
                   sort: 'old',
-                  pageSize: 15,
-                  limit: 15,
+                  pageSize: 30,
+                  limit: 30,
                 })
                 .all()
                 .catch(() => []);
@@ -808,13 +885,15 @@ async function listBanterThreadsForUser(params: {
             }
 
             // Merge pure Reddit replies cleanly without duplicating in-game replies
+            const normSig = (author: string, body: string): string => {
+              const stripped = body.replace(/^u\/[A-Za-z0-9_-]+\s*[—:-]?\s*/i, '').trim().toLowerCase();
+              return `${author.toLowerCase()}:${stripped.slice(0, 44)}`;
+            };
             const existingIds = new Set(rec.replies.map((r) => r.id));
-            const existingSigs = new Set(
-              rec.replies.map((r) => `${r.author.toLowerCase()}:${r.text.toLowerCase().slice(0, 48)}`)
-            );
+            const existingSigs = new Set(rec.replies.map((r) => normSig(r.author, r.text)));
             for (const rr of redditReplies) {
               if (blocked.has(rr.author.toLowerCase())) continue;
-              const sig = `${rr.author.toLowerCase()}:${rr.text.toLowerCase().slice(0, 48)}`;
+              const sig = normSig(rr.author, rr.text);
               if (existingIds.has(rr.id) || existingSigs.has(sig)) continue;
               rec.replies.push(rr);
               existingIds.add(rr.id);
@@ -926,6 +1005,7 @@ async function buildSeekFourTargetsForPlayer(params: {
         sourceGroupId: prio.sourceGroupId,
         placedAtMs: prio.placedAtMs,
         volleyCount: prio.volleyCount ?? 1,
+        rootCommentId: prio.rootCommentId ?? null,
       };
       usedHiders.add(prio.hiderUsername.toLowerCase());
     }
@@ -960,6 +1040,8 @@ async function buildSeekFourTargetsForPlayer(params: {
               trenchId: cohortGroup.trenchId,
               sourceGroupId: cohortGroup.groupId,
               placedAtMs: cohortMate.hideSubmittedAtMs,
+              volleyCount: vaultEntry?.volleyCount ?? 1,
+              rootCommentId: vaultEntry?.rootCommentId ?? null,
             };
             usedHiders.add(cohortMate.humanUsername.toLowerCase());
           }
@@ -1004,6 +1086,7 @@ async function buildSeekFourTargetsForPlayer(params: {
             sourceGroupId: rec.sourceGroupId,
             placedAtMs: rec.placedAtMs,
             volleyCount: rec.volleyCount ?? 1,
+            rootCommentId: rec.rootCommentId ?? null,
           };
           usedHiders.add(rec.hiderUsername.toLowerCase());
           break;
@@ -2791,7 +2874,7 @@ api.get('/trench/init', async (c) => {
         userKey,
         username,
         safety,
-        syncRedditReplies: false,
+        syncRedditReplies: true,
       }),
       loadRevealBottlesForTrench(trench.trenchId, safety),
     ]);
@@ -3606,8 +3689,36 @@ api.post('/group/hide', async (c) => {
           .map(([, val]) => val)
       : group.seats.filter((s) => s.seatIndex !== seatIdx).map((s) => s.placement);
 
+    const rawCarrierIdx =
+      typeof p.carrierIndex === 'number' &&
+      Number.isInteger(p.carrierIndex) &&
+      p.carrierIndex >= 0 &&
+      p.carrierIndex < CREATURE_CARRIER_COUNT
+        ? p.carrierIndex
+        : undefined;
+    const carrierKind: CarrierCreatureKind | undefined =
+      rawCarrierIdx !== undefined ? (rawCarrierIdx < 6 ? 'manta' : 'dolphin') : undefined;
+    const carrierLocalOffset: [number, number, number] | undefined =
+      rawCarrierIdx !== undefined &&
+      Array.isArray(p.carrierLocalOffset) &&
+      p.carrierLocalOffset.length === 3 &&
+      p.carrierLocalOffset.every((n) => typeof n === 'number' && Number.isFinite(n))
+        ? [
+            Math.max(-2.5, Math.min(2.5, Number(p.carrierLocalOffset[0].toFixed(2)))),
+            Math.max(-1.5, Math.min(2.5, Number(p.carrierLocalOffset[1].toFixed(2)))),
+            Math.max(-2.5, Math.min(2.5, Number(p.carrierLocalOffset[2].toFixed(2)))),
+          ]
+        : rawCarrierIdx !== undefined
+          ? [0, rawCarrierIdx < 6 ? 0.24 : 0.34, -0.06]
+          : undefined;
+
     const check = validateArtifactPlacement(
-      { x: p.x, y: p.y, z: p.z },
+      {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        ...(rawCarrierIdx !== undefined ? { carrierIndex: rawCarrierIdx } : {}),
+      },
       dive,
       otherPlacements,
       hideSeatIdx
@@ -3624,6 +3735,8 @@ api.post('/group/hide', async (c) => {
     const nz = Math.max(-1, Math.min(1, Number(p.nz) || 0));
     const nLen = Math.hypot(nx, ny, nz) || 1;
     const surfaceType = normalizeSurfaceType(p.surfaceType);
+    const cleanedCamoProps =
+      rawCarrierIdx === undefined ? sanitizeCamoProps(p.camoProps, { x: p.x, y: p.y, z: p.z }) : [];
 
     const sanitizedPlacement: ArtifactPlacement = {
       seatIndex: hideSeatIdx,
@@ -3637,7 +3750,16 @@ api.post('/group/hide', async (c) => {
       yaw: Number((Number.isFinite(p.yaw) ? p.yaw : 0).toFixed(2)),
       surfaceType,
       craftScore: 0,
-      zoneHint: classifyZoneHint(p.x, p.z, dive),
+      zoneHint:
+        carrierKind === 'manta'
+          ? 'Gliding Manta Ray 🦈'
+          : carrierKind === 'dolphin'
+            ? 'Porpoising Dolphin 🐬'
+            : classifyZoneHint(p.x, p.z, dive),
+      ...(rawCarrierIdx !== undefined ? { carrierIndex: rawCarrierIdx } : {}),
+      ...(carrierKind ? { carrierKind } : {}),
+      ...(carrierLocalOffset ? { carrierLocalOffset } : {}),
+      ...(cleanedCamoProps.length > 0 ? { camoProps: cleanedCamoProps } : {}),
     };
     sanitizedPlacement.craftScore = computeHideCraftScore(sanitizedPlacement, dive);
 
@@ -3667,6 +3789,7 @@ api.post('/group/hide', async (c) => {
     const nextVolley = crackedMetaForVolley?.hiderUsername
       ? (crackedMetaForVolley.volleyCount ?? 1) + 1
       : 1;
+    const inheritedRootCommentId = crackedMetaForVolley?.rootCommentId ?? null;
 
     // Always store in the Persistent Living Relic Vault (NO TTL — persists across windows & days until found!)
     const relicId = `${group.trenchId}:${group.groupId}:${hideSeatIdx}:${now}`;
@@ -3683,6 +3806,7 @@ api.post('/group/hide', async (c) => {
       placedAtMs: now,
       findsCount: 0,
       volleyCount: nextVolley,
+      ...(inheritedRootCommentId ? { rootCommentId: inheritedRootCommentId } : {}),
     };
     await saveRelicToPersistentVault(vaultRecord);
 
@@ -3707,13 +3831,18 @@ api.post('/group/hide', async (c) => {
       newHiderUsername: username,
     }).catch(() => {});
 
-    // Raise the Nudge / Challenge ONLY NOW that the player actually re-hid this relic!
+    // Raise the Nudge / Challenge + threaded Reddit post comment ONLY NOW that the player actually re-hid this relic!
     const artMeta = ARTIFACT_CATALOG[hideKind];
+    let redditCommentPosted = false;
     if (isSeekFirst) {
       const linkedBanterId = mySeat.foundBanterIdsBySeat?.[String(hideSeatIdx)];
+      const crackedMeta = mySeat.seekTargetMeta?.[String(hideSeatIdx)];
+      let threadCommentIdForNotify: `t1_${string}` | null = null;
+
       if (linkedBanterId) {
         const rec = await loadBanterRecord(linkedBanterId);
         if (rec) {
+          const hadAlreadyRaised = Boolean(rec.challengeRaised);
           rec.newHideSpot = {
             depthMeters: Math.round(Math.max(4, -sanitizedPlacement.y)),
             zoneHint: sanitizedPlacement.zoneHint,
@@ -3726,6 +3855,42 @@ api.post('/group/hide', async (c) => {
           rec.volleyCount = nextVolley;
           if (cleanTease) rec.finderTaunt = cleanTease;
           rec.updatedAtMs = now;
+
+          // Automatically post a threaded nudge comment to the Reddit post so both users can banter in-app AND on Reddit!
+          if (!hadAlreadyRaised && isRedditPostId(postId) && rec.originalHiderUserKey !== userKey) {
+            const volleyBadge = nextVolley >= 2 ? ` (🔥 Volley ×${nextVolley})` : '';
+            const specialTwist =
+              carrierKind === 'manta'
+                ? ' — riding a **gliding Manta Ray** 🦈'
+                : carrierKind === 'dolphin'
+                  ? ' — riding a **porpoising Dolphin** 🐬'
+                  : cleanedCamoProps.length > 0
+                    ? ` — camouflaged with **${cleanedCamoProps.length} reef prop${cleanedCamoProps.length === 1 ? '' : 's'}** 🪸🪨`
+                    : '';
+            const quotePart = rec.finderTaunt ? `\n\n> "${rec.finderTaunt}"` : '';
+            const commentText =
+              `🎯 **u/${username}** found **u/${rec.originalHider}**'s ${artMeta.emoji} **${artMeta.shortName}**${volleyBadge} near **${rec.foundAt.zoneHint}** & re-hid it somewhere sneakier (${sanitizedPlacement.craftScore} craft)${specialTwist}!` +
+              quotePart +
+              `\n\nYour turn, u/${rec.originalHider} — reply right under this thread or jump back into Tidevault to find where **u/${username}** hid it!`;
+
+            const posted = await postThreadedBanterComment({
+              postId,
+              groupId: group.groupId,
+              extraGroupId: crackedMeta?.sourceGroupId ?? null,
+              authorUsername: username,
+              preferredRootCommentId: rec.commentId ?? inheritedRootCommentId,
+              commentText,
+            });
+            if (posted) {
+              redditCommentPosted = true;
+              rec.commentId = posted.rootCommentId;
+              threadCommentIdForNotify = posted.commentId;
+              void updateVaultRelicMeta(hideKind, relicId, {
+                rootCommentId: posted.rootCommentId,
+              }).catch(() => {});
+            }
+          }
+
           await saveBanterRecord(rec);
 
           // Found-Spot Reveal Bottle stays at rec.foundAt while the relic itself lives at sanitizedPlacement!
@@ -3754,7 +3919,6 @@ api.post('/group/hide', async (c) => {
         }
       }
 
-      const crackedMeta = mySeat.seekTargetMeta?.[String(hideSeatIdx)];
       if (
         isRedditPostId(postId) &&
         crackedMeta &&
@@ -3767,6 +3931,12 @@ api.post('/group/hide', async (c) => {
           redis.expire(chKey, TRENCH_KEY_TTL_SEC),
         ]).catch(() => {});
         const volleyPrefix = nextVolley >= 2 ? `🔥 VOLLEY ×${nextVolley} · ` : '😈 ';
+        const carrierHint =
+          carrierKind === 'manta'
+            ? ' on a moving Manta Ray 🦈'
+            : carrierKind === 'dolphin'
+              ? ' on a moving Dolphin 🐬'
+              : '';
         void maybeNotifyHider({
           postId,
           groupId: group.groupId,
@@ -3775,9 +3945,11 @@ api.post('/group/hide', async (c) => {
           kindTag: `rehide_${hideSeatIdx}_${now}`,
           title: `${volleyPrefix}u/${username} found your ${artMeta.emoji} & re-hid it!`,
           body: cleanTease
-            ? `u/${username} left a bottle at your old spot: "${cleanTease}" — dive back in to find where they hid it now!`
-            : `u/${username} found your ${artMeta.shortName} & hid it somewhere new (${sanitizedPlacement.craftScore} craft) — jump back in & find where!`,
-          directPostLink: true,
+            ? `u/${username} left a bottle at your old spot: "${cleanTease}" — dive back in or reply in the Reddit thread!`
+            : `u/${username} found your ${artMeta.shortName} & hid it somewhere new${carrierHint} (${sanitizedPlacement.craftScore} craft) — reply in comments or jump back in!`,
+          ...(threadCommentIdForNotify
+            ? { explicitLinkId: threadCommentIdForNotify }
+            : { directPostLink: true }),
         });
       }
     }
@@ -3818,6 +3990,7 @@ api.post('/group/hide', async (c) => {
           canFinishNow: true,
           completedMatch: true,
           placedRelicId: relicId,
+          redditCommentPosted,
           activeGroup: buildActiveGroupSession(group, seatIdx, { safety }),
           breakdown: fin.breakdown,
           shareText: fin.shareText,
@@ -3861,6 +4034,7 @@ api.post('/group/hide', async (c) => {
         canFinishNow: foundAllFour && hiddenCount >= 1,
         completedMatch: false,
         placedRelicId: relicId,
+        redditCommentPosted,
         activeGroup: buildActiveGroupSession(group, seatIdx, {
           safety,
           extraBottles: revealBottles,
@@ -4138,6 +4312,24 @@ api.post('/group/found', async (c) => {
         );
         const nowMs = Date.now();
         const artDef = ARTIFACT_CATALOG[targetPlacement.kind];
+        const dropPos =
+          body.foundAtPos &&
+          typeof body.foundAtPos.x === 'number' &&
+          typeof body.foundAtPos.y === 'number' &&
+          typeof body.foundAtPos.z === 'number' &&
+          [body.foundAtPos.x, body.foundAtPos.y, body.foundAtPos.z].every(Number.isFinite) &&
+          Math.abs(body.foundAtPos.x) <= WORLD_HALF_X &&
+          Math.abs(body.foundAtPos.z) <= WORLD_HALF_Z
+            ? {
+                x: Number(body.foundAtPos.x.toFixed(2)),
+                y: Math.min(SURFACE_Y - 1.8, Number(body.foundAtPos.y.toFixed(2)) + 0.55),
+                z: Number(body.foundAtPos.z.toFixed(2)),
+              }
+            : {
+                x: targetPlacement.x,
+                y: Math.min(SURFACE_Y - 1.8, targetPlacement.y + 0.85),
+                z: targetPlacement.z,
+              };
 
         if (hasVisibleHumanHider && targetMeta?.hiderUsername) {
           revealedHider = {
@@ -4145,7 +4337,7 @@ api.post('/group/found', async (c) => {
             kind: targetPlacement.kind,
             username: targetMeta.hiderUsername,
             teaseNote: targetMeta.teaseNote,
-            depthMeters: Math.round(Math.max(4, -targetPlacement.y)),
+            depthMeters: Math.round(Math.max(4, -dropPos.y)),
             zoneHint: targetPlacement.zoneHint,
             ...(targetMeta.trenchId && targetMeta.trenchId !== group.trenchId
               ? { isFromEarlierWindow: true }
@@ -4158,13 +4350,24 @@ api.post('/group/found', async (c) => {
             if (!mySeat.foundBanterIdsBySeat) mySeat.foundBanterIdsBySeat = {};
             mySeat.foundBanterIdsBySeat[String(targetIdx)] = banterId;
 
+            // Inherit the group/volley's existing Reddit root comment so every reply & re-hide stays in ONE thread!
+            let inheritedCommentId: string | null = isRedditCommentId(targetMeta.rootCommentId)
+              ? targetMeta.rootCommentId
+              : null;
+            if (!inheritedCommentId && isRedditPostId(postId) && targetMeta.sourceGroupId) {
+              const srcAnchor = parseGroupThreadAnchor(
+                await redis.get(`tv:grpcmt:${postId}:${targetMeta.sourceGroupId}`)
+              );
+              if (srcAnchor) inheritedCommentId = srcAnchor.commentId;
+            }
+
             foundBottle = {
               id: `reveal-${banterId}`,
               seatIndex: targetIdx,
               author: username,
-              x: targetPlacement.x,
-              y: Math.min(SURFACE_Y - 1.8, targetPlacement.y + 0.85),
-              z: targetPlacement.z,
+              x: dropPos.x,
+              y: dropPos.y,
+              z: dropPos.z,
               text: targetMeta.teaseNote
                 ? `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} here! (Their note: "${targetMeta.teaseNote}") — Tap ? to reply!`
                 : `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} here! Tap ? to leave a bottle note!`,
@@ -4188,10 +4391,10 @@ api.post('/group/found', async (c) => {
               finderUsername: username,
               finderUserKey: userKey,
               foundAt: {
-                x: targetPlacement.x,
-                y: foundBottle.y,
-                z: targetPlacement.z,
-                depthMeters: Math.round(Math.max(4, -targetPlacement.y)),
+                x: dropPos.x,
+                y: dropPos.y,
+                z: dropPos.z,
+                depthMeters: Math.round(Math.max(4, -dropPos.y)),
                 zoneHint: targetPlacement.zoneHint,
               },
               newHideSpot: null,
@@ -4199,7 +4402,7 @@ api.post('/group/found', async (c) => {
               newHideRelicId: null,
               originalTease: targetMeta.teaseNote,
               finderTaunt: '',
-              commentId: null,
+              commentId: inheritedCommentId,
               groupId: group.groupId,
               trenchId: group.trenchId,
               createdAtMs: nowMs,
@@ -4222,9 +4425,9 @@ api.post('/group/found', async (c) => {
             id: `spot-${group.groupId}-${targetIdx}`,
             seatIndex: targetIdx,
             author: username,
-            x: targetPlacement.x,
-            y: Math.min(SURFACE_Y - 1.8, targetPlacement.y + 0.85),
-            z: targetPlacement.z,
+            x: dropPos.x,
+            y: dropPos.y,
+            z: dropPos.z,
             text: `Found ${artDef.emoji} ${artDef.shortName} right here! Tap ? to leave a playful bottle note.`,
             createdAtMs: nowMs,
             kind: 'reveal_marker',
@@ -5194,6 +5397,114 @@ async function submitGroupComment(params: {
   return { id: created.id, mediaAttached: false };
 }
 
+/**
+ * Posts a threaded nudge/banter comment onto the Reddit post under the group's first challenge/nudge comment!
+ * - Always attempts `runAs: 'USER'` first so both Redditors see each other's real u/username natively
+ *   and receive native Reddit reply notifications.
+ * - If `runAs: 'USER'` is rejected, falls back cleanly to an app comment that explicitly names both u/users.
+ * - Threads every follow-up nudge, bottle note, taunt, and banter reply directly beneath the group's
+ *   first comment root (`preferredRootCommentId` -> `tv:grpcmt:${postId}:${groupId}` -> `postId`).
+ */
+async function postThreadedBanterComment(params: {
+  postId: `t3_${string}`;
+  groupId: string;
+  extraGroupId?: string | null;
+  authorUsername: string;
+  preferredRootCommentId?: string | null;
+  commentText: string;
+}): Promise<{ commentId: `t1_${string}`; rootCommentId: `t1_${string}`; isReply: boolean } | null> {
+  const { postId, groupId, extraGroupId, authorUsername, preferredRootCommentId, commentText } = params;
+  const ttlExpiry = new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000);
+  const primaryKey = `tv:grpcmt:${postId}:${groupId}`;
+  const extraKey =
+    extraGroupId && extraGroupId !== groupId ? `tv:grpcmt:${postId}:${extraGroupId}` : null;
+
+  let rootId: `t1_${string}` | null = isRedditCommentId(preferredRootCommentId)
+    ? preferredRootCommentId
+    : null;
+  if (!rootId) {
+    const primaryAnchor = parseGroupThreadAnchor(await redis.get(primaryKey));
+    if (primaryAnchor) rootId = primaryAnchor.commentId;
+  }
+  if (!rootId && extraKey) {
+    const extraAnchor = parseGroupThreadAnchor(await redis.get(extraKey));
+    if (extraAnchor) rootId = extraAnchor.commentId;
+  }
+
+  const submitAsUserOrApp = async (
+    parentId: `t1_${string}` | `t3_${string}`,
+    text: string
+  ): Promise<`t1_${string}`> => {
+    try {
+      const created = await reddit.submitComment({
+        id: parentId,
+        text,
+        runAs: 'USER',
+      });
+      return created.id;
+    } catch (userErr) {
+      console.warn('Threaded comment runAs USER fallback to app comment:', userErr);
+      const prefixed = text.includes(`u/${authorUsername}`)
+        ? text
+        : `**u/${authorUsername}:** ${text}`;
+      const created = await reddit.submitComment({
+        id: parentId,
+        text: prefixed,
+      });
+      return created.id;
+    }
+  };
+
+  let postedId: `t1_${string}`;
+  let finalRootId: `t1_${string}` | null = rootId;
+  let isReply: boolean;
+
+  if (rootId) {
+    try {
+      postedId = await submitAsUserOrApp(rootId, commentText);
+      isReply = true;
+    } catch (replyErr) {
+      console.warn('Threaded banter root unavailable; posting fresh thread root:', replyErr);
+      try {
+        postedId = await submitAsUserOrApp(postId, commentText);
+        finalRootId = postedId;
+        isReply = false;
+      } catch (rootErr) {
+        console.warn('Threaded banter fallback root failed:', rootErr);
+        return null;
+      }
+    }
+  } else {
+    try {
+      postedId = await submitAsUserOrApp(postId, commentText);
+      finalRootId = postedId;
+      isReply = false;
+    } catch (rootErr) {
+      console.warn('Threaded banter root post failed:', rootErr);
+      return null;
+    }
+  }
+
+  if (!postedId || !finalRootId) return null;
+
+  const anchorPayload = JSON.stringify({ commentId: finalRootId, author: authorUsername });
+  const writes: Promise<unknown>[] = [
+    redis.set(primaryKey, anchorPayload, { expiration: ttlExpiry }),
+    redis.del(`tv:comments:${postId}`),
+    redis.del(`tv:gcomments:${postId}:${groupId}`),
+    redis.del(`tv:banter_rcmt:${finalRootId}`),
+  ];
+  if (extraKey) {
+    writes.push(
+      redis.set(extraKey, anchorPayload, { expiration: ttlExpiry }),
+      redis.del(`tv:gcomments:${postId}:${extraGroupId}`)
+    );
+  }
+  await Promise.all(writes).catch(() => {});
+
+  return { commentId: postedId, rootCommentId: finalRootId, isReply };
+}
+
 api.post('/share-comment', async (c) => {
   const { postId, userId } = context;
   if (!isRedditPostId(postId)) {
@@ -5250,6 +5561,7 @@ api.post('/share-comment', async (c) => {
     }
 
     let validThreadGroupId: string | null = null;
+    let shareGroupRef: GroupRecord | null = null;
     if (candidateGroupId) {
       const grp = await loadGroup(candidateGroupId);
       if (
@@ -5261,6 +5573,7 @@ api.post('/share-comment', async (c) => {
         )
       ) {
         validThreadGroupId = grp.groupId;
+        shareGroupRef = grp;
       }
     }
 
@@ -5272,6 +5585,7 @@ api.post('/share-comment', async (c) => {
     let isReply = false;
     let parentAuthor: string | null = null;
     let mediaAttached = false;
+    let effectiveRootId: `t1_${string}` | null = existingAnchor?.commentId ?? null;
     const ttlExpiry = new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000);
 
     if (existingAnchor) {
@@ -5287,6 +5601,7 @@ api.post('/share-comment', async (c) => {
         isReply = true;
         parentAuthor = existingAnchor.author;
         mediaAttached = submitted.mediaAttached;
+        effectiveRootId = existingAnchor.commentId;
       } catch (replyError) {
         // Fallback cleanly if original commenter deleted or removed their root comment
         console.warn('Group root comment unavailable; creating new thread root:', replyError);
@@ -5299,6 +5614,7 @@ api.post('/share-comment', async (c) => {
           caption: body.caption,
         });
         mediaAttached = submitted.mediaAttached;
+        effectiveRootId = submitted.id;
         if (threadKey) {
           await redis.set(
             threadKey,
@@ -5317,12 +5633,24 @@ api.post('/share-comment', async (c) => {
         caption: body.caption,
       });
       mediaAttached = submitted.mediaAttached;
+      effectiveRootId = submitted.id;
       if (threadKey) {
         await redis.set(
           threadKey,
           JSON.stringify({ commentId: submitted.id, author: username }),
           { nx: true, expiration: ttlExpiry }
         );
+      }
+    }
+
+    // Link this Reddit root comment onto the diver's newly hidden vault relics so future finders nest underneath!
+    if (effectiveRootId && shareGroupRef) {
+      const shareSeat = shareGroupRef.seats.find((s) => s.humanUserKey === userKey);
+      const refs = shareSeat?.rehiddenRelicIds ?? [];
+      if (refs.length > 0) {
+        void Promise.all(
+          refs.map((r) => updateVaultRelicMeta(r.kind, r.relicId, { rootCommentId: effectiveRootId }))
+        ).catch(() => {});
       }
     }
 
@@ -6167,6 +6495,7 @@ api.post('/banter/taunt', async (c) => {
     const notifiedUsers: string[] = [];
     let commentPosted = false;
     let postedCommentId: `t1_${string}` | null = null;
+    let postedRootId: `t1_${string}` | null = null;
     const nowMs = Date.now();
     const rehiddenList = Object.values(mySeat.rehiddenPlacements ?? {});
     const primaryNewHide = rehiddenList[0] ?? (mySeat.placementIsHuman ? mySeat.placement : null);
@@ -6179,22 +6508,26 @@ api.post('/banter/taunt', async (c) => {
       const art = ARTIFACT_CATALOG[firstRec.relicKind];
       const newDepth = primaryNewHide ? Math.round(Math.max(4, -primaryNewHide.y)) : null;
       const whereMoved = newDepth ? ` (~${newDepth}m deep somewhere sneaky)` : ' somewhere sneakier';
-      const commentBody =
-        `🎯 **u/${username} cracked ${hiderMentions}'s hiding spot in ${dive.trenchName}!**\n\n` +
-        `Found ${art.emoji} **${art.shortName}** near **${firstRec.foundAt.zoneHint}** (left a glowing reveal bottle right at the old spot!) and re-hid it${whereMoved}!\n\n` +
-        `> "${tauntText}"\n\n` +
-        `Think you can find where **u/${username}** hid it now, ${hiderMentions}? Reply right here for banter or jump back into Tidevault!`;
+      const existingRoot =
+        matchedThreads.find((t) => isRedditCommentId(t.commentId))?.commentId ?? null;
+      const commentBody = existingRoot
+        ? `😈 ${hiderMentions} — **u/${username}**'s taunt on your ${art.emoji} ${art.shortName}: "${tauntText}" — come find where I hid it now!`
+        : `🎯 **u/${username} cracked ${hiderMentions}'s hiding spot in ${dive.trenchName}!**\n\n` +
+          `Found ${art.emoji} **${art.shortName}** near **${firstRec.foundAt.zoneHint}** (left a glowing reveal bottle right at the old spot!) and re-hid it${whereMoved}!\n\n` +
+          `> "${tauntText}"\n\n` +
+          `Think you can find where **u/${username}** hid it now, ${hiderMentions}? Reply right here for banter or jump back into Tidevault!`;
 
-      try {
-        const submitted = await submitGroupComment({
-          parentId: postId,
-          commentText: commentBody,
-        });
-        postedCommentId = submitted.id;
+      const posted = await postThreadedBanterComment({
+        postId,
+        groupId: group.groupId,
+        authorUsername: username,
+        preferredRootCommentId: existingRoot,
+        commentText: commentBody,
+      });
+      if (posted) {
+        postedCommentId = posted.commentId;
+        postedRootId = posted.rootCommentId;
         commentPosted = true;
-        await redis.del(`tv:comments:${postId}`);
-      } catch (err) {
-        console.warn('Re-hide banter Reddit comment skipped:', err);
       }
     }
 
@@ -6203,8 +6536,13 @@ api.post('/banter/taunt', async (c) => {
         mySeat.rehiddenPlacements?.[String(rec.seatIndex)] ?? primaryNewHide;
       const art = ARTIFACT_CATALOG[rec.relicKind];
       rec.finderTaunt = tauntText;
-      if (postedCommentId && !rec.commentId) {
-        rec.commentId = postedCommentId;
+      if (postedRootId && !rec.commentId) {
+        rec.commentId = postedRootId;
+      }
+      if (postedRootId && rec.newHideRelicId) {
+        void updateVaultRelicMeta(rec.relicKind, rec.newHideRelicId, {
+          rootCommentId: postedRootId,
+        }).catch(() => {});
       }
       if (matchingNewHide && !rec.newHideSpot) {
         rec.newHideSpot = {
@@ -6362,30 +6700,28 @@ api.post('/banter/reply', async (c) => {
     let replyCommentId: `t1_${string}` | null = null;
     if (isRedditPostId(postId) && body.postToReddit !== false) {
       const art = ARTIFACT_CATALOG[rec.relicKind];
-      const parentId: `t1_${string}` | `t3_${string}` = isRedditCommentId(rec.commentId)
-        ? rec.commentId
-        : postId;
-      const redditBody = isRedditCommentId(rec.commentId)
-        ? `u/${otherUsername} ${replyText}`
-        : `🍾 **Reef Banter (${art.emoji} ${art.shortName}):** u/${otherUsername} — ${replyText}`;
-      try {
-        const submitted = await submitGroupComment({
-          parentId,
-          commentText: redditBody,
-        });
-        replyCommentId = submitted.id;
+      const hasRoot = isRedditCommentId(rec.commentId);
+      const redditBody = hasRoot
+        ? `u/${otherUsername} — ${replyText}`
+        : `🍾 **Reef Banter (${art.emoji} ${art.shortName} · u/${username} ↔ u/${otherUsername}):** ${replyText}`;
+      const posted = await postThreadedBanterComment({
+        postId,
+        groupId: rec.groupId,
+        authorUsername: username,
+        preferredRootCommentId: rec.commentId,
+        commentText: redditBody,
+      });
+      if (posted) {
+        replyCommentId = posted.commentId;
         commentPosted = true;
         if (!rec.commentId) {
-          rec.commentId = submitted.id;
+          rec.commentId = posted.rootCommentId;
         }
-        await Promise.all([
-          redis.del(`tv:comments:${postId}`),
-          isRedditCommentId(rec.commentId)
-            ? redis.del(`tv:banter_rcmt:${rec.commentId}`)
-            : Promise.resolve(),
-        ]);
-      } catch (err) {
-        console.warn('Banter reply Reddit sync skipped:', err);
+        if (rec.newHideRelicId) {
+          void updateVaultRelicMeta(rec.relicKind, rec.newHideRelicId, {
+            rootCommentId: posted.rootCommentId,
+          }).catch(() => {});
+        }
       }
     }
 
@@ -6508,6 +6844,8 @@ api.post('/banter/hunt', async (c) => {
         sourceGroupId: rec.groupId,
         placedAtMs: rec.updatedAtMs,
         findsCount: 0,
+        volleyCount: rec.volleyCount ?? 1,
+        ...(rec.commentId ? { rootCommentId: rec.commentId } : {}),
       },
     };
 
@@ -6714,7 +7052,7 @@ api.post('/bottle/found-note', async (c) => {
         rec.finderTaunt = cleanText;
         rec.updatedAtMs = nowMs;
 
-        // If the diver ALREADY re-hid this relic, also update vault tease, post Reddit comment & notify original hider!
+        // If the diver ALREADY re-hid this relic, update vault tease, post threaded Reddit reply & notify original hider!
         if (alreadyRehidden && rec.challengeRaised) {
           if (rec.newHideRelicId) {
             void updateVaultRelicTease(rec.relicKind, rec.newHideRelicId, cleanText).catch(() => {});
@@ -6722,22 +7060,30 @@ api.post('/bottle/found-note', async (c) => {
           let postedCommentId: `t1_${string}` | null = isRedditCommentId(rec.commentId)
             ? rec.commentId
             : null;
-          if (!postedCommentId && isRedditPostId(postId) && body.postToReddit !== false) {
-            try {
-              const volleyTag = (rec.volleyCount ?? 1) >= 2 ? ` (🔥 Volley ×${rec.volleyCount})` : '';
-              const submitted = await submitGroupComment({
-                parentId: postId,
-                commentText:
-                  `🍾 **u/${username} cracked u/${rec.originalHider}'s ${art.emoji} ${art.shortName}${volleyTag} in ${dive.trenchName}!**\n\n` +
-                  `Left a message bottle at **${rec.foundAt.zoneHint}** and re-hid the ${art.shortName} somewhere sneakier!\n\n` +
-                  `> "${cleanText}"\n\n` +
-                  `Your turn, u/${rec.originalHider} — reply right here or dive back in to find where **u/${username}** tucked it!`,
-              });
-              postedCommentId = submitted.id;
-              rec.commentId = submitted.id;
-              await redis.del(`tv:comments:${postId}`);
-            } catch (err) {
-              console.warn('Found-bottle Reddit comment skipped:', err);
+          if (isRedditPostId(postId) && body.postToReddit !== false) {
+            const volleyTag = (rec.volleyCount ?? 1) >= 2 ? ` (🔥 Volley ×${rec.volleyCount})` : '';
+            const hasExistingThread = isRedditCommentId(rec.commentId);
+            const bottleCommentBody = hasExistingThread
+              ? `🍾 **u/${username}** sealed a bottle at **u/${rec.originalHider}**'s old ${art.emoji} spot (${rec.foundAt.zoneHint}):\n\n> "${cleanText}"\n\nReply right here or dive back in, u/${rec.originalHider}!`
+              : `🍾 **u/${username} cracked u/${rec.originalHider}'s ${art.emoji} ${art.shortName}${volleyTag} in ${dive.trenchName}!**\n\n` +
+                `Left a message bottle at **${rec.foundAt.zoneHint}** and re-hid the ${art.shortName} somewhere sneakier!\n\n` +
+                `> "${cleanText}"\n\n` +
+                `Your turn, u/${rec.originalHider} — reply right here or dive back in to find where **u/${username}** tucked it!`;
+            const posted = await postThreadedBanterComment({
+              postId,
+              groupId: group.groupId,
+              authorUsername: username,
+              preferredRootCommentId: rec.commentId,
+              commentText: bottleCommentBody,
+            });
+            if (posted) {
+              postedCommentId = posted.commentId;
+              rec.commentId = posted.rootCommentId;
+              if (rec.newHideRelicId) {
+                void updateVaultRelicMeta(rec.relicKind, rec.newHideRelicId, {
+                  rootCommentId: posted.rootCommentId,
+                }).catch(() => {});
+              }
             }
           }
           if (isRedditPostId(postId) && rec.originalHiderUserKey && rec.originalHiderUserKey !== userKey) {
@@ -6811,7 +7157,7 @@ api.post('/bottle/found-note', async (c) => {
         userKey,
         username,
         safety,
-        syncRedditReplies: false,
+        syncRedditReplies: true,
       }),
     ]);
 
@@ -6834,6 +7180,117 @@ api.post('/bottle/found-note', async (c) => {
     console.error('API /bottle/found-note error:', error);
     return c.json<ErrorResponse>(
       { status: 'error', message: error instanceof Error ? error.message : 'Failed to seal bottle note' },
+      500
+    );
+  }
+});
+
+api.post('/group/camo', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const body = await c.req.json<SaveCamoPropsRequest>();
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const safety = await getUserSafetySettings(userKey);
+    const group = await loadGroup(body.groupId);
+    if (!group) {
+      return c.json<SaveCamoPropsResponse>({
+        type: 'save-camo-props',
+        ok: false,
+        message: 'Dive session not found.',
+        craftScore: 0,
+        activeGroup: null,
+      });
+    }
+
+    const mySeatIdx = group.seats.findIndex((s) => s.humanUserKey === userKey);
+    if (mySeatIdx < 0) {
+      return c.json<SaveCamoPropsResponse>({
+        type: 'save-camo-props',
+        ok: false,
+        message: 'Not in this dive session.',
+        craftScore: 0,
+        activeGroup: null,
+      });
+    }
+    const mySeat = group.seats[mySeatIdx]!;
+    const seatIdx = Math.max(0, Math.min(GROUP_MAX_PLAYERS - 1, Math.round(body.seatIndex)));
+    const targetPlacement =
+      mySeat.rehiddenPlacements?.[String(seatIdx)] ??
+      (mySeat.seatIndex === seatIdx && mySeat.placementIsHuman ? mySeat.placement : null);
+    if (!targetPlacement) {
+      return c.json<SaveCamoPropsResponse>({
+        type: 'save-camo-props',
+        ok: false,
+        message: 'Hide this relic first before piling camouflage around it!',
+        craftScore: 0,
+        activeGroup: null,
+      });
+    }
+    if (typeof targetPlacement.carrierIndex === 'number') {
+      return c.json<SaveCamoPropsResponse>({
+        type: 'save-camo-props',
+        ok: false,
+        message: 'Moving sea-creature hides do not use stationary reef cover!',
+        craftScore: targetPlacement.craftScore,
+        activeGroup: null,
+      });
+    }
+
+    const cleaned = sanitizeCamoProps(body.camoProps, targetPlacement);
+    const updatedPlacement: ArtifactPlacement = {
+      ...targetPlacement,
+      camoProps: cleaned,
+    };
+    updatedPlacement.craftScore = computeHideCraftScore(updatedPlacement, dive);
+
+    if (mySeat.rehiddenPlacements && mySeat.rehiddenPlacements[String(seatIdx)]) {
+      mySeat.rehiddenPlacements[String(seatIdx)] = updatedPlacement;
+    }
+    if (mySeat.placement.seatIndex === seatIdx) {
+      mySeat.placement = updatedPlacement;
+    }
+    await saveSeatRecord(group.groupId, mySeat);
+
+    const art = getArtifactForSeat(seatIdx);
+    const vaultRef = mySeat.rehiddenRelicIds?.find((r) => r.kind === art.id);
+    if (vaultRef) {
+      await updateVaultRelicMeta(art.id, vaultRef.relicId, {
+        camoProps: cleaned,
+        craftScore: updatedPlacement.craftScore,
+      });
+    }
+    const linkedBanterId = mySeat.foundBanterIdsBySeat?.[String(seatIdx)];
+    if (linkedBanterId) {
+      const rec = await loadBanterRecord(linkedBanterId);
+      if (rec && rec.newHidePlacement && rec.newHideSpot) {
+        rec.newHidePlacement = updatedPlacement;
+        rec.newHideSpot.craftScore = updatedPlacement.craftScore;
+        rec.updatedAtMs = Date.now();
+        await saveBanterRecord(rec);
+      }
+    }
+
+    const revealBottles = await loadRevealBottlesForTrench(group.trenchId, safety);
+    return c.json<SaveCamoPropsResponse>({
+      type: 'save-camo-props',
+      ok: true,
+      message: `🪸 Camouflage saved (${cleaned.length}/${MAX_CAMO_PROPS_PER_RELIC} cover props · ${updatedPlacement.craftScore} craft)!`,
+      craftScore: updatedPlacement.craftScore,
+      activeGroup: buildActiveGroupSession(group, mySeatIdx, {
+        safety,
+        extraBottles: revealBottles,
+      }),
+    });
+  } catch (error) {
+    console.error('API /group/camo error:', error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: error instanceof Error ? error.message : 'Failed to save camouflage' },
       500
     );
   }

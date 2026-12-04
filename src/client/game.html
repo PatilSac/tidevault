@@ -304,7 +304,7 @@
       </div>
 
       <div class="controls-toast" id="controls-toast">
-        Drag/Click to look · <strong>WASD</strong> swim · <strong>Space/E</strong> up · <strong>Q/C</strong> down · <strong>L</strong> torch · <strong>F</strong> sonar · <strong>Click/Enter</strong> act
+        Drag/Click look · <strong>WASD</strong> swim · <strong>Space/E</strong> up · <strong>Q/C</strong> down · <strong>L</strong> torch · <strong>F</strong> sonar · <strong>G</strong> move cover · <strong>Click</strong> act
       </div>
 
       <div class="crosshair" id="crosshair" aria-hidden="true"></div>
@@ -327,8 +327,11 @@
           <div class="stick-nub" id="stick-nub"></div>
         </div>
 
-        <!-- Floating Context Action Pill (Hide / Collect / Grab Torch) -->
-        <button class="ctrl-btn ctrl-action hidden" id="action-btn" type="button">📍 HIDE</button>
+        <!-- Floating Context Action Pills (Hide / Collect / Grab Torch / Move Cover Prop) -->
+        <div class="context-action-stack">
+          <button class="ctrl-btn ctrl-action hidden" id="action-btn" type="button">📍 HIDE</button>
+          <button class="ctrl-btn ctrl-camo hidden" id="camo-btn" type="button">🪸 GRAB COVER</button>
+        </div>
 
         <!-- Right Thumb: Tool Icons + Found-Relic Placement Dock + Vertical-Only Up/Down Slider Dial -->
         <div class="right-control-rig">

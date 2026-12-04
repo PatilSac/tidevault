@@ -84,6 +84,8 @@ import type {
   ReportFoundResponse,
   RevealedRelicHider,
   SafetySettings,
+  SaveFoundBottleNoteRequest,
+  SaveFoundBottleNoteResponse,
   SendBanterReplyRequest,
   SendBanterReplyResponse,
   ShareCommentRequest,
@@ -123,6 +125,7 @@ type SeekTargetMeta = {
   trenchId: string | null;
   sourceGroupId: string | null;
   placedAtMs: number | null;
+  volleyCount?: number;
 };
 
 type PersistentRelicRecord = {
@@ -137,6 +140,7 @@ type PersistentRelicRecord = {
   sourceGroupId: string;
   placedAtMs: number;
   findsCount: number;
+  volleyCount?: number;
 };
 
 type GroupSeatRecord = {
@@ -169,6 +173,7 @@ type GroupSeatRecord = {
   rehiddenPlacements?: Record<string, ArtifactPlacement>;
   rehiddenRelicIds?: Array<{ kind: ArtifactKind; relicId: string }>;
   foundBanterIdsBySeat?: Record<string, string>;
+  foundBottleNotesBySeat?: Record<string, string>;
   challengeHostUsername?: string | null;
   challengeNote?: string | null;
   nudgeBanterId?: string | null;
@@ -644,7 +649,11 @@ async function saveBanterRecord(rec: StoredBanterRecord): Promise<void> {
         await redis.zRemRangeByRank(listKey, 0, card - 31);
       }
     };
-    await Promise.all([linkUser(rec.finderUserKey), linkUser(rec.originalHiderUserKey)]);
+    // Only link original hider's inbox once the finder ACTUALLY re-hides this relic (raises the challenge/nudge!)
+    await Promise.all([
+      linkUser(rec.finderUserKey),
+      rec.challengeRaised ? linkUser(rec.originalHiderUserKey) : Promise.resolve(),
+    ]);
   } catch {
     // Non-fatal banter persistence skip
   }
@@ -714,8 +723,11 @@ function toPublicBanterThread(rec: StoredBanterRecord, myUsername: string): Reli
     createdAtMs: rec.createdAtMs,
     updatedAtMs: rec.updatedAtMs,
     replies: rec.replies.slice(-16),
+    challengeRaised: Boolean(rec.challengeRaised),
+    volleyCount: rec.volleyCount ?? 1,
     canHuntNewSpot: Boolean(
-      rec.newHideSpot &&
+      rec.challengeRaised &&
+        rec.newHideSpot &&
         rec.newHidePlacement &&
         rec.finderUsername.toLowerCase() !== meLower
     ),
@@ -743,6 +755,11 @@ async function listBanterThreadsForUser(params: {
       if (!r) return false;
       if (blocked.has(r.originalHider.toLowerCase())) return false;
       if (blocked.has(r.finderUsername.toLowerCase())) return false;
+      // Original hider only sees a nudge/challenge once the finder ACTUALLY re-hid the relic!
+      const iAmHiderOnly =
+        r.originalHider.toLowerCase() === username.toLowerCase() &&
+        r.finderUsername.toLowerCase() !== username.toLowerCase();
+      if (iAmHiderOnly && !r.challengeRaised) return false;
       return true;
     });
 
@@ -908,6 +925,7 @@ async function buildSeekFourTargetsForPlayer(params: {
         trenchId: prio.trenchId,
         sourceGroupId: prio.sourceGroupId,
         placedAtMs: prio.placedAtMs,
+        volleyCount: prio.volleyCount ?? 1,
       };
       usedHiders.add(prio.hiderUsername.toLowerCase());
     }
@@ -985,6 +1003,7 @@ async function buildSeekFourTargetsForPlayer(params: {
             trenchId: rec.trenchId,
             sourceGroupId: rec.sourceGroupId,
             placedAtMs: rec.placedAtMs,
+            volleyCount: rec.volleyCount ?? 1,
           };
           usedHiders.add(rec.hiderUsername.toLowerCase());
           break;
@@ -3630,7 +3649,10 @@ api.post('/group/hide', async (c) => {
         400
       );
     }
-    const cleanTease = screenedHideTease.text;
+    const cleanTease =
+      screenedHideTease.text ||
+      mySeat.foundBottleNotesBySeat?.[String(hideSeatIdx)] ||
+      '';
 
     const prevHideCraft = mySeat.placementIsHuman ? mySeat.placement.craftScore : 0;
     mySeat.placement = sanitizedPlacement;
@@ -3640,6 +3662,11 @@ api.post('/group/hide', async (c) => {
     if (!mySeat.seekStartedAtMs) {
       mySeat.seekStartedAtMs = now;
     }
+
+    const crackedMetaForVolley = mySeat.seekTargetMeta?.[String(hideSeatIdx)];
+    const nextVolley = crackedMetaForVolley?.hiderUsername
+      ? (crackedMetaForVolley.volleyCount ?? 1) + 1
+      : 1;
 
     // Always store in the Persistent Living Relic Vault (NO TTL — persists across windows & days until found!)
     const relicId = `${group.trenchId}:${group.groupId}:${hideSeatIdx}:${now}`;
@@ -3655,6 +3682,7 @@ api.post('/group/hide', async (c) => {
       sourceGroupId: group.groupId,
       placedAtMs: now,
       findsCount: 0,
+      volleyCount: nextVolley,
     };
     await saveRelicToPersistentVault(vaultRecord);
 
@@ -3679,7 +3707,7 @@ api.post('/group/hide', async (c) => {
       newHiderUsername: username,
     }).catch(() => {});
 
-    // Link re-hidden spot to the Found-Spot Reveal Bottle & notify any real player whose relic we just cracked & re-hid!
+    // Raise the Nudge / Challenge ONLY NOW that the player actually re-hid this relic!
     const artMeta = ARTIFACT_CATALOG[hideKind];
     if (isSeekFirst) {
       const linkedBanterId = mySeat.foundBanterIdsBySeat?.[String(hideSeatIdx)];
@@ -3694,12 +3722,14 @@ api.post('/group/hide', async (c) => {
           };
           rec.newHidePlacement = sanitizedPlacement;
           rec.newHideRelicId = relicId;
+          rec.challengeRaised = true;
+          rec.volleyCount = nextVolley;
           if (cleanTease) rec.finderTaunt = cleanTease;
           rec.updatedAtMs = now;
           await saveBanterRecord(rec);
 
           // Found-Spot Reveal Bottle stays at rec.foundAt while the relic itself lives at sanitizedPlacement!
-          await saveRevealBottleAtFoundSpot(rec.trenchId, group.groupId, {
+          const updatedBottle: BottleMessage = {
             id: `reveal-${rec.banterId}`,
             seatIndex: rec.seatIndex,
             author: username,
@@ -3713,8 +3743,14 @@ api.post('/group/hide', async (c) => {
             kind: 'reveal_marker',
             relicKind: hideKind,
             originalHider: rec.originalHider,
+            ...(rec.originalTease ? { originalTease: rec.originalTease } : {}),
             banterId: rec.banterId,
-          });
+            needsMessage: !rec.finderTaunt,
+            challengeRaised: true,
+            volleyCount: nextVolley,
+          };
+          await saveRevealBottleAtFoundSpot(rec.trenchId, group.groupId, updatedBottle);
+          group.bottles = [...group.bottles.filter((b) => b.id !== updatedBottle.id), updatedBottle];
         }
       }
 
@@ -3730,16 +3766,17 @@ api.post('/group/hide', async (c) => {
           redis.hSet(chKey, { [group.groupId]: String(now) }),
           redis.expire(chKey, TRENCH_KEY_TTL_SEC),
         ]).catch(() => {});
+        const volleyPrefix = nextVolley >= 2 ? `🔥 VOLLEY ×${nextVolley} · ` : '😈 ';
         void maybeNotifyHider({
           postId,
           groupId: group.groupId,
           targetUserKey: crackedMeta.hiderUserKey,
           senderUsername: username,
           kindTag: `rehide_${hideSeatIdx}_${now}`,
-          title: `😈 u/${username} found your ${artMeta.emoji} & re-hid it!`,
+          title: `${volleyPrefix}u/${username} found your ${artMeta.emoji} & re-hid it!`,
           body: cleanTease
-            ? `u/${username} moved your ${artMeta.shortName}: "${cleanTease}" — dive back in to find it or banter in comments!`
-            : `u/${username} found your ${artMeta.shortName} & hid it somewhere new (${sanitizedPlacement.craftScore} craft) — jump back in & hunt it!`,
+            ? `u/${username} left a bottle at your old spot: "${cleanTease}" — dive back in to find where they hid it now!`
+            : `u/${username} found your ${artMeta.shortName} & hid it somewhere new (${sanitizedPlacement.craftScore} craft) — jump back in & find where!`,
           directPostLink: true,
         });
       }
@@ -3753,7 +3790,9 @@ api.post('/group/hide', async (c) => {
 
     if (isSeekFirst) {
       const hiddenCount = Object.keys(mySeat.rehiddenPlacements ?? {}).length;
-      if (hiddenCount >= GROUP_MAX_PLAYERS) {
+      const foundAllFour = mySeat.foundTargetSeats.length >= GROUP_MAX_PLAYERS;
+      const safety = await getUserSafetySettings(userKey);
+      if (foundAllFour && hiddenCount >= GROUP_MAX_PLAYERS) {
         const fin = await finalizeSeekFirstDive({
           postId,
           subredditName,
@@ -3766,13 +3805,20 @@ api.post('/group/hide', async (c) => {
           seatIdx,
           teaseNote: cleanTease || null,
         });
+        const banterThreads = await listBanterThreadsForUser({
+          postId,
+          userKey,
+          username,
+          safety,
+          syncRedditReplies: false,
+        });
         return c.json<SubmitHideResponse>({
           type: 'submit-hide',
           ok: true,
           canFinishNow: true,
           completedMatch: true,
           placedRelicId: relicId,
-          activeGroup: buildActiveGroupSession(group, seatIdx),
+          activeGroup: buildActiveGroupSession(group, seatIdx, { safety }),
           breakdown: fin.breakdown,
           shareText: fin.shareText,
           isNewTrenchBest: fin.isNewTrenchBest,
@@ -3788,10 +3834,11 @@ api.post('/group/hide', async (c) => {
           closestRivals: fin.closestRivals,
           huntInvites: fin.huntInvites,
           counterHunts: fin.counterHunts,
+          banterThreads,
         });
       }
 
-      const [player, tLb, cLb, wLb] = await Promise.all([
+      const [player, tLb, cLb, wLb, revealBottles, banterThreads] = await Promise.all([
         getDiverTrenchStats(group.trenchId, dive.dateKey, userKey, username),
         readLeaderboard(`tv:trench_lb:${group.trenchId}`, `tv:trench_meta:${group.trenchId}`),
         readLeaderboard(`tv:cumul_lb:${dive.dateKey}`, `tv:cumul_meta:${dive.dateKey}`),
@@ -3799,18 +3846,30 @@ api.post('/group/hide', async (c) => {
           `tv:week_lb:${getUtcWeekKey(dive.dateKey)}`,
           `tv:week_meta:${getUtcWeekKey(dive.dateKey)}`
         ),
+        loadRevealBottlesForTrench(group.trenchId, safety),
+        listBanterThreadsForUser({
+          postId,
+          userKey,
+          username,
+          safety,
+          syncRedditReplies: false,
+        }),
       ]);
       return c.json<SubmitHideResponse>({
         type: 'submit-hide',
         ok: true,
-        canFinishNow: true,
+        canFinishNow: foundAllFour && hiddenCount >= 1,
         completedMatch: false,
         placedRelicId: relicId,
-        activeGroup: buildActiveGroupSession(group, seatIdx),
+        activeGroup: buildActiveGroupSession(group, seatIdx, {
+          safety,
+          extraBottles: revealBottles,
+        }),
         player,
         trenchLeaderboard: tLb,
         cumulativeLeaderboard: cLb,
         weeklyLeaderboard: wLb,
+        banterThreads,
       });
     }
 
@@ -4068,10 +4127,19 @@ api.post('/group/found', async (c) => {
       const safety = await getUserSafetySettings(userKey);
       let revealedHider: RevealedRelicHider | null = null;
       let revealedBanterId: string | null = null;
+      let foundBottle: BottleMessage | null = null;
 
-      if (targetMeta && targetMeta.hiderUsername && targetPlacement && !safety.quietMode) {
+      // Always drop a '?' Found-Spot Bottle right where the relic was collected (unless in Quiet Reef mode!)
+      if (targetPlacement && !safety.quietMode) {
         const blockedLower = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
-        if (!blockedLower.has(targetMeta.hiderUsername.toLowerCase())) {
+        const hasVisibleHumanHider = Boolean(
+          targetMeta?.hiderUsername &&
+            !blockedLower.has(targetMeta.hiderUsername.toLowerCase())
+        );
+        const nowMs = Date.now();
+        const artDef = ARTIFACT_CATALOG[targetPlacement.kind];
+
+        if (hasVisibleHumanHider && targetMeta?.hiderUsername) {
           revealedHider = {
             seatIndex: targetIdx,
             kind: targetPlacement.kind,
@@ -4085,14 +4153,12 @@ api.post('/group/found', async (c) => {
           };
 
           if (!wasAlreadyFound) {
-            const nowMs = Date.now();
             const banterId = `bnt-${group.groupId}-${targetIdx}-${nowMs}`;
             revealedBanterId = banterId;
             if (!mySeat.foundBanterIdsBySeat) mySeat.foundBanterIdsBySeat = {};
             mySeat.foundBanterIdsBySeat[String(targetIdx)] = banterId;
 
-            const artDef = ARTIFACT_CATALOG[targetPlacement.kind];
-            const foundBottle: BottleMessage = {
+            foundBottle = {
               id: `reveal-${banterId}`,
               seatIndex: targetIdx,
               author: username,
@@ -4100,13 +4166,17 @@ api.post('/group/found', async (c) => {
               y: Math.min(SURFACE_Y - 1.8, targetPlacement.y + 0.85),
               z: targetPlacement.z,
               text: targetMeta.teaseNote
-                ? `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} here! (They teased: "${targetMeta.teaseNote}")`
-                : `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} right here!`,
+                ? `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} here! (Their note: "${targetMeta.teaseNote}") — Tap ? to reply!`
+                : `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} here! Tap ? to leave a bottle note!`,
               createdAtMs: nowMs,
               kind: 'reveal_marker',
               relicKind: targetPlacement.kind,
               originalHider: targetMeta.hiderUsername,
+              ...(targetMeta.teaseNote ? { originalTease: targetMeta.teaseNote } : {}),
               banterId,
+              needsMessage: true,
+              challengeRaised: false,
+              volleyCount: targetMeta.volleyCount ?? 1,
             };
 
             const banterRec: StoredBanterRecord = {
@@ -4135,25 +4205,45 @@ api.post('/group/found', async (c) => {
               createdAtMs: nowMs,
               updatedAtMs: nowMs,
               replies: [],
+              challengeRaised: false, // Challenge ONLY raises once the player actually re-hides this relic!
+              volleyCount: targetMeta.volleyCount ?? 1,
             };
             await Promise.all([
               saveBanterRecord(banterRec),
               saveRevealBottleAtFoundSpot(group.trenchId, group.groupId, foundBottle),
             ]);
-            group.bottles = [...group.bottles.filter((b) => b.id !== foundBottle.id), foundBottle];
+            group.bottles = [...group.bottles.filter((b) => b.id !== foundBottle!.id), foundBottle];
           } else {
             revealedBanterId = mySeat.foundBanterIdsBySeat?.[String(targetIdx)] ?? null;
           }
+        } else if (!wasAlreadyFound) {
+          // Even for a default hide, drop a '?' bottle at the found spot (zero bot/human leak!)
+          foundBottle = {
+            id: `spot-${group.groupId}-${targetIdx}`,
+            seatIndex: targetIdx,
+            author: username,
+            x: targetPlacement.x,
+            y: Math.min(SURFACE_Y - 1.8, targetPlacement.y + 0.85),
+            z: targetPlacement.z,
+            text: `Found ${artDef.emoji} ${artDef.shortName} right here! Tap ? to leave a playful bottle note.`,
+            createdAtMs: nowMs,
+            kind: 'reveal_marker',
+            relicKind: targetPlacement.kind,
+            needsMessage: true,
+            challengeRaised: false,
+          };
+          await saveRevealBottleAtFoundSpot(group.trenchId, group.groupId, foundBottle);
+          group.bottles = [...group.bottles.filter((b) => b.id !== foundBottle!.id), foundBottle];
         }
 
-        if (!wasAlreadyFound) {
+        if (!wasAlreadyFound && targetMeta?.hiderUsername) {
           if (targetMeta.relicId) {
             void markVaultRelicFound(targetPlacement.kind, targetMeta.relicId).catch(() => {});
             void redis
               .hSet(`tv:urelicsdone:${userKey}`, { [targetMeta.relicId]: '1' })
               .catch(() => {});
           }
-          // Award real Hide Defense points to the original diver who hid this relic!
+          // Silently credit original hider's Defense points on leaderboard (Challenge nudge only raises once re-hidden!)
           if (
             targetMeta.hiderUserKey &&
             targetMeta.hiderUserKey !== userKey &&
@@ -4172,21 +4262,6 @@ api.post('/group/found', async (c) => {
               medal: 'C',
               groupsCompletedIncrement: 0,
             }).catch(() => {});
-
-            if (isRedditPostId(postId)) {
-              const artDef = ARTIFACT_CATALOG[targetPlacement.kind];
-              const pingsText = pings >= 2 ? ` after burning ${pings} sonar pings` : '';
-              void maybeNotifyHider({
-                postId,
-                groupId: targetMeta.sourceGroupId ?? group.groupId,
-                targetUserKey: targetMeta.hiderUserKey,
-                senderUsername: username,
-                kindTag: `cracked_${targetMeta.relicId ?? targetIdx}`,
-                title: `🎯 u/${username} found your ${artDef.emoji} (+${defenseAward} Defense Pts)`,
-                body: `u/${username} uncovered your ${artDef.shortName}${pingsText}! Check if they re-hid it to taunt you back.`,
-                directPostLink: true,
-              });
-            }
           }
         }
       }
@@ -4246,6 +4321,7 @@ api.post('/group/found', async (c) => {
         readyToRehide,
         revealedHider,
         revealedBanterId,
+        foundBottle,
         banterThreads,
         isNewTrenchBest: false,
         isNewTrenchCrown: false,
@@ -6549,6 +6625,215 @@ api.post('/safety/update', async (c) => {
     console.error('API /safety/update error:', error);
     return c.json<ErrorResponse>(
       { status: 'error', message: error instanceof Error ? error.message : 'Safety update failed' },
+      500
+    );
+  }
+});
+
+
+api.post('/bottle/found-note', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const body = await c.req.json<SaveFoundBottleNoteRequest>();
+    const screened = sanitizeAndScreenUserText(body.text ?? '', 140);
+    if (!screened.ok) {
+      return c.json<SaveFoundBottleNoteResponse>(
+        {
+          type: 'found-bottle-note',
+          ok: false,
+          message: screened.reason ?? 'Keep bottle messages playful & reef-friendly!',
+          bottle: null,
+          activeGroup: null,
+          banterThreads: [],
+        },
+        400
+      );
+    }
+    const cleanText = screened.text;
+    if (cleanText.length < 2) {
+      return c.json<SaveFoundBottleNoteResponse>(
+        {
+          type: 'found-bottle-note',
+          ok: false,
+          message: 'Write a quick playful note (or tap a preset) for the bottle!',
+          bottle: null,
+          activeGroup: null,
+          banterThreads: [],
+        },
+        400
+      );
+    }
+
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const safety = await getUserSafetySettings(userKey);
+    const group = await loadGroup(body.groupId);
+    if (!group) {
+      return c.json<SaveFoundBottleNoteResponse>({
+        type: 'found-bottle-note',
+        ok: false,
+        message: 'Dive session not found.',
+        bottle: null,
+        activeGroup: null,
+        banterThreads: [],
+      });
+    }
+
+    const mySeatIdx = group.seats.findIndex((s) => s.humanUserKey === userKey);
+    if (mySeatIdx < 0) {
+      return c.json<SaveFoundBottleNoteResponse>({
+        type: 'found-bottle-note',
+        ok: false,
+        message: 'Not in this dive session.',
+        bottle: null,
+        activeGroup: null,
+        banterThreads: [],
+      });
+    }
+    const mySeat = group.seats[mySeatIdx]!;
+    const seatIdx = Math.max(0, Math.min(GROUP_MAX_PLAYERS - 1, Math.round(body.seatIndex)));
+    if (!mySeat.foundBottleNotesBySeat) mySeat.foundBottleNotesBySeat = {};
+    mySeat.foundBottleNotesBySeat[String(seatIdx)] = cleanText;
+    await saveSeatRecord(group.groupId, mySeat);
+
+    const art = getArtifactForSeat(seatIdx);
+    const nowMs = Date.now();
+    const targetPlacement = mySeat.seekTargets?.find((p) => p.seatIndex === seatIdx);
+    const linkedBanterId = mySeat.foundBanterIdsBySeat?.[String(seatIdx)] ?? null;
+    const alreadyRehidden = Boolean(mySeat.rehiddenPlacements?.[String(seatIdx)]);
+    let savedBottle: BottleMessage | null = null;
+
+    if (linkedBanterId) {
+      const rec = await loadBanterRecord(linkedBanterId);
+      if (rec) {
+        rec.finderTaunt = cleanText;
+        rec.updatedAtMs = nowMs;
+
+        // If the diver ALREADY re-hid this relic, also update vault tease, post Reddit comment & notify original hider!
+        if (alreadyRehidden && rec.challengeRaised) {
+          if (rec.newHideRelicId) {
+            void updateVaultRelicTease(rec.relicKind, rec.newHideRelicId, cleanText).catch(() => {});
+          }
+          let postedCommentId: `t1_${string}` | null = isRedditCommentId(rec.commentId)
+            ? rec.commentId
+            : null;
+          if (!postedCommentId && isRedditPostId(postId) && body.postToReddit !== false) {
+            try {
+              const volleyTag = (rec.volleyCount ?? 1) >= 2 ? ` (🔥 Volley ×${rec.volleyCount})` : '';
+              const submitted = await submitGroupComment({
+                parentId: postId,
+                commentText:
+                  `🍾 **u/${username} cracked u/${rec.originalHider}'s ${art.emoji} ${art.shortName}${volleyTag} in ${dive.trenchName}!**\n\n` +
+                  `Left a message bottle at **${rec.foundAt.zoneHint}** and re-hid the ${art.shortName} somewhere sneakier!\n\n` +
+                  `> "${cleanText}"\n\n` +
+                  `Your turn, u/${rec.originalHider} — reply right here or dive back in to find where **u/${username}** tucked it!`,
+              });
+              postedCommentId = submitted.id;
+              rec.commentId = submitted.id;
+              await redis.del(`tv:comments:${postId}`);
+            } catch (err) {
+              console.warn('Found-bottle Reddit comment skipped:', err);
+            }
+          }
+          if (isRedditPostId(postId) && rec.originalHiderUserKey && rec.originalHiderUserKey !== userKey) {
+            void maybeNotifyHider({
+              postId,
+              groupId: group.groupId,
+              targetUserKey: rec.originalHiderUserKey,
+              senderUsername: username,
+              kindTag: `bottle_note_${rec.banterId}`,
+              title: `🍾 u/${username} left a bottle at your ${art.emoji} & re-hid it!`,
+              body: `"${cleanText}" — Dive back in to find u/${username}'s new spot or reply in comments!`,
+              explicitLinkId: postedCommentId ?? postId,
+            });
+          }
+        }
+
+        await saveBanterRecord(rec);
+        savedBottle = {
+          id: `reveal-${rec.banterId}`,
+          seatIndex: seatIdx,
+          author: username,
+          x: rec.foundAt.x,
+          y: rec.foundAt.y,
+          z: rec.foundAt.z,
+          text: alreadyRehidden
+            ? `Moved u/${rec.originalHider}'s ${art.emoji}! "${cleanText}"`
+            : `Note for u/${rec.originalHider}: "${cleanText}"`,
+          createdAtMs: nowMs,
+          kind: 'reveal_marker',
+          relicKind: rec.relicKind,
+          originalHider: rec.originalHider,
+          ...(rec.originalTease ? { originalTease: rec.originalTease } : {}),
+          banterId: rec.banterId,
+          needsMessage: false,
+          challengeRaised: Boolean(rec.challengeRaised),
+          volleyCount: rec.volleyCount ?? 1,
+        };
+        await saveRevealBottleAtFoundSpot(rec.trenchId, group.groupId, savedBottle);
+      }
+    } else if (targetPlacement) {
+      // Sealed note on a default-spot bottle (zero bot/human leak — bottle still seals & carries onto re-hide!)
+      const rehidRef = mySeat.rehiddenRelicIds?.find((r) => r.kind === art.id);
+      if (rehidRef) {
+        void updateVaultRelicTease(rehidRef.kind, rehidRef.relicId, cleanText).catch(() => {});
+      }
+      savedBottle = {
+        id: `spot-${group.groupId}-${seatIdx}`,
+        seatIndex: seatIdx,
+        author: username,
+        x: targetPlacement.x,
+        y: Math.min(SURFACE_Y - 1.8, targetPlacement.y + 0.85),
+        z: targetPlacement.z,
+        text: `${art.emoji} "${cleanText}"`,
+        createdAtMs: nowMs,
+        kind: 'reveal_marker',
+        relicKind: art.id,
+        needsMessage: false,
+        challengeRaised: alreadyRehidden,
+      };
+      await saveRevealBottleAtFoundSpot(group.trenchId, group.groupId, savedBottle);
+    }
+
+    if (savedBottle) {
+      group.bottles = [...group.bottles.filter((b) => b.id !== savedBottle!.id), savedBottle];
+    }
+
+    const [revealBottles, banterThreads] = await Promise.all([
+      loadRevealBottlesForTrench(group.trenchId, safety),
+      listBanterThreadsForUser({
+        postId,
+        userKey,
+        username,
+        safety,
+        syncRedditReplies: false,
+      }),
+    ]);
+
+    const msg = alreadyRehidden
+      ? `🍾 Bottle sealed & nudge sent! Now see if they can find where you re-hid ${art.emoji}!`
+      : `🍾 Bottle sealed! Tap the wiggling ${art.emoji} by your right stick to re-hide it & raise the challenge!`;
+
+    return c.json<SaveFoundBottleNoteResponse>({
+      type: 'found-bottle-note',
+      ok: true,
+      message: msg,
+      bottle: savedBottle,
+      activeGroup: buildActiveGroupSession(group, mySeatIdx, {
+        safety,
+        extraBottles: revealBottles,
+      }),
+      banterThreads,
+    });
+  } catch (error) {
+    console.error('API /bottle/found-note error:', error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: error instanceof Error ? error.message : 'Failed to seal bottle note' },
       500
     );
   }

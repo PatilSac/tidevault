@@ -198,7 +198,12 @@ export type BuiltOceanWorld = {
   ) => void;
   syncMessageBottles: (bottles: ReadonlyArray<BottleMessage>) => void;
   syncGhostTrails: (trails: ReadonlyArray<GhostTrailRecord>) => void;
-  readonly bottles: ReadonlyArray<{ data: BottleMessage; mesh: THREE.Mesh }>;
+  readonly bottles: ReadonlyArray<{ data: BottleMessage; mesh: THREE.Mesh; badge?: THREE.Sprite }>;
+  raycastBottle: (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ) => BottleMessage | null;
   markTargetCollected: (seatIndex: number) => void;
   raycastTargetArtifact: (
     origin: THREE.Vector3,
@@ -3312,7 +3317,7 @@ export async function buildOceanWorldAsync(
     }
   };
 
-  // Floating 3D Message Bottles (aqua-teal) & Found-Spot Reveal Marker Bottles (warm amber-gold)
+  // Floating 3D Message Bottles (aqua-teal) & Found-Spot Reveal Marker Bottles (warm amber-gold + '?' / '💬' badge)
   const bottleSharedGeo = buildMessageBottleGeometry();
   const bottleMat = new THREE.MeshStandardMaterial({
     color: 0x5eead4,
@@ -3332,12 +3337,53 @@ export async function buildOceanWorldAsync(
     transparent: true,
     opacity: 0.94,
   });
+
+  const makeBottleBadgeMat = (glyph: string, bgTop: string, bgBot: string, strokeHex: string, textHex: string): THREE.SpriteMaterial => {
+    const cv = document.createElement('canvas');
+    cv.width = 128;
+    cv.height = 128;
+    const ctx = cv.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 128, 128);
+      const grad = ctx.createRadialGradient(54, 44, 8, 64, 64, 54);
+      grad.addColorStop(0, bgTop);
+      grad.addColorStop(1, bgBot);
+      ctx.beginPath();
+      ctx.arc(64, 64, 50, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = strokeHex;
+      ctx.stroke();
+      ctx.font = '900 72px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = textHex;
+      ctx.fillText(glyph, 64, 68);
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    disposables.push(tex);
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    });
+    disposables.push(mat);
+    return mat;
+  };
+
+  const questionBadgeMat = makeBottleBadgeMat('?', '#fef08a', '#f59e0b', '#ffffff', '#082f49');
+  const sealedBadgeMat = makeBottleBadgeMat('💬', '#67e8f9', '#0284c7', '#e0f2fe', '#ffffff');
+
   disposables.push(bottleSharedGeo, bottleMat, revealBottleMat);
-  const bottleEntries: Array<{ data: BottleMessage; mesh: THREE.Mesh }> = [];
+  const bottleEntries: Array<{ data: BottleMessage; mesh: THREE.Mesh; badge?: THREE.Sprite }> = [];
 
   const syncMessageBottles = (incoming: ReadonlyArray<BottleMessage>): void => {
     for (const entry of bottleEntries) {
       scene.remove(entry.mesh);
+      if (entry.badge) scene.remove(entry.badge);
     }
     bottleEntries.length = 0;
 
@@ -3353,11 +3399,48 @@ export async function buildOceanWorldAsync(
       mesh.position.set(b.x, yPos, b.z);
       mesh.rotation.set(0.18, b.seatIndex * 1.4, 0.24);
       scene.add(mesh);
+
+      let badge: THREE.Sprite | undefined;
+      if (b.needsMessage || isReveal) {
+        badge = new THREE.Sprite(b.needsMessage ? questionBadgeMat : sealedBadgeMat);
+        badge.position.set(b.x, yPos + 1.38, b.z);
+        badge.scale.setScalar(b.needsMessage ? 1.22 : 0.88);
+        scene.add(badge);
+      }
+
       bottleEntries.push({
         data: { ...b, y: yPos },
         mesh,
+        ...(badge ? { badge } : {}),
       });
     }
+  };
+
+  const raycastBottle = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): BottleMessage | null => {
+    let bestT = maxDist;
+    let best: BottleMessage | null = null;
+    for (const entry of bottleEntries) {
+      // Check bounding sphere covering both bottle body & floating '?' badge right above it
+      const cx = entry.mesh.position.x;
+      const cy = entry.mesh.position.y + 0.55;
+      const cz = entry.mesh.position.z;
+      const ox = cx - origin.x;
+      const oy = cy - origin.y;
+      const oz = cz - origin.z;
+      const proj = ox * dir.x + oy * dir.y + oz * dir.z;
+      if (proj < 0.3 || proj > bestT) continue;
+      const perpSq = ox * ox + oy * oy + oz * oz - proj * proj;
+      const hitRadius = entry.data.needsMessage ? 1.85 : 1.45;
+      if (perpSq <= hitRadius * hitRadius) {
+        bestT = proj;
+        best = entry.data;
+      }
+    }
+    return best;
   };
 
   // Squadmate Ghost Bubble Trails (faint drifting bioluminescent breadcrumbs from teammates' runs)
@@ -3857,8 +3940,15 @@ export async function buildOceanWorldAsync(
 
     for (const entry of bottleEntries) {
       entry.mesh.rotation.y += dt * 0.85;
-      entry.mesh.position.y =
-        entry.data.y + Math.sin(elapsed * 1.8 + entry.data.seatIndex * 1.9) * 0.28;
+      const bobY = entry.data.y + Math.sin(elapsed * 1.8 + entry.data.seatIndex * 1.9) * 0.28;
+      entry.mesh.position.y = bobY;
+      if (entry.badge) {
+        const pulse = entry.data.needsMessage
+          ? 1.18 + Math.sin(elapsed * 5.2 + entry.data.seatIndex) * 0.14
+          : 0.88;
+        entry.badge.position.set(entry.mesh.position.x, bobY + 1.38, entry.mesh.position.z);
+        entry.badge.scale.setScalar(pulse);
+      }
     }
 
     if (sonarActiveAge >= 0) {
@@ -3949,6 +4039,7 @@ export async function buildOceanWorldAsync(
     syncTargetArtifacts,
     syncMessageBottles,
     syncGhostTrails,
+    raycastBottle,
     markTargetCollected,
     raycastTargetArtifact,
     update,

@@ -63,7 +63,11 @@ export type BottleMessage = {
   kind?: 'bottle' | 'reveal_marker';
   relicKind?: ArtifactKind;
   originalHider?: string;
+  originalTease?: string | null;
   banterId?: string;
+  needsMessage?: boolean; // true -> shows floating '?' badge until finder clicks to drop a note!
+  challengeRaised?: boolean; // true ONLY once the finder actually re-hides this relic!
+  volleyCount?: number; // back-and-forth pass streak among divers!
 };
 
 export type RelicBanterReply = {
@@ -102,6 +106,8 @@ export type RelicBanterThread = {
   updatedAtMs: number;
   replies: RelicBanterReply[];
   canHuntNewSpot?: boolean;
+  challengeRaised?: boolean;
+  volleyCount?: number;
 };
 
 export type SafetySettings = {
@@ -464,6 +470,23 @@ export type UpdateSafetyResponse = {
   safety: SafetySettings;
 };
 
+export type SaveFoundBottleNoteRequest = {
+  trenchId: string;
+  groupId: string;
+  seatIndex: number;
+  text: string;
+  postToReddit?: boolean;
+};
+
+export type SaveFoundBottleNoteResponse = {
+  type: 'found-bottle-note';
+  ok: boolean;
+  message: string;
+  bottle: BottleMessage | null;
+  activeGroup: ActiveGroupSession | null;
+  banterThreads: RelicBanterThread[];
+};
+
 export type UpdateTeaseRequest = {
   trenchId: string;
   groupId: string;
@@ -516,6 +539,7 @@ export type ReportFoundResponse = {
   readyToRehide?: boolean; // true right after finding the 4th relic -> enters Step 2 (Re-Hide & Ragebait!)
   revealedHider?: RevealedRelicHider | null; // live hider reveal when uncovering another Redditor's relic!
   revealedBanterId?: string | null; // links the newly left Found-Spot Reveal Bottle to its banter thread
+  foundBottle?: BottleMessage | null; // glowing '?' bottle dropped right at the spot where relic was collected!
   banterThreads?: RelicBanterThread[];
   isCounterHunt?: boolean;
   counterHuntBonusPts?: number;

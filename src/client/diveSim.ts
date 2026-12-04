@@ -61,6 +61,7 @@ export type DiveHudTelemetry = {
   compassLandmarks: CompassLandmarkPip[];
   myArtifactKind: ArtifactKind;
   mySeatIndex: number;
+  armedHideSeatIndex: number | null;
   targetCount: number;
   foundSeatIndices: number[];
   hiddenSeatIndices: number[];
@@ -83,6 +84,7 @@ export type DiveHudTelemetry = {
   flashlightDistMeters: number | null;
   hasStartedMoving: boolean;
   nearbyBottle: BottleMessage | null;
+  aimedBottle: BottleMessage | null;
 };
 
 export type PendingHideSubmission = {
@@ -101,6 +103,7 @@ export type SimCallbacks = {
   onHidePlaced: (submission: PendingHideSubmission) => void;
   onSonarPinged: (pingsUsed: number) => void;
   onFlashlightFound?: () => void;
+  onBottleClicked?: (bottle: BottleMessage) => void;
   onTargetCollected: (event: {
     seatIndex: number;
     kind: ArtifactKind;
@@ -123,6 +126,7 @@ export class DiveSimulation {
   private targetCount = 4;
   private mySeatIndex = 0;
   private myArtifactKind: ArtifactKind = 'flower_pot';
+  private armedHideSeatIndex: number | null = null;
   private foundSeatIndices: number[] = [];
   private hiddenSeatIndices: number[] = [];
   private myHiddenPlacements: ArtifactPlacement[] = [];
@@ -154,6 +158,7 @@ export class DiveSimulation {
   private lastHideReason: string | null = null;
   private lastHideCraftPreview = 0;
   private lastCollectHit: { seatIndex: number; kind: ArtifactKind } | null = null;
+  private lastAimedBottle: BottleMessage | null = null;
   private lastFlashlightAim = false;
   private ghostTrailPoints: Array<[number, number, number]> = [];
   private nextGhostSampleSec = 0;
@@ -218,6 +223,7 @@ export class DiveSimulation {
     this.myHiddenPlacements = [...(params.myHiddenPlacements ?? [])];
     this.sonarPingsUsed = Math.max(0, params.sonarPingsUsed);
     this.matchPhase = params.phase;
+    this.armedHideSeatIndex = params.phase === 'hide' ? this.mySeatIndex : null;
 
     if (params.resetPosition) {
       this.pos.set(this.dive.spawn.x, this.dive.spawn.y, this.dive.spawn.z);
@@ -259,10 +265,53 @@ export class DiveSimulation {
     const safe = Math.max(0, Math.min(3, Math.round(seatIndex)));
     this.mySeatIndex = safe;
     this.myArtifactKind = getArtifactForSeat(safe).id;
+    if (this.matchPhase === 'hide' || this.armedHideSeatIndex !== null) {
+      this.armedHideSeatIndex = safe;
+    }
+  }
+
+  /**
+   * Arms a found relic for live placement right in the middle of seeking (or toggles off to resume seeking).
+   * In 'hide' phase (all 4 found), switches which relic is held in hand.
+   */
+  toggleArmHideSeat(seatIndex: number): number | null {
+    const safe = Math.max(0, Math.min(3, Math.round(seatIndex)));
+    if (this.matchPhase === 'completed') return null;
+    if (this.matchPhase === 'seek') {
+      if (!this.foundSeatIndices.includes(safe)) return null;
+      if (this.armedHideSeatIndex === safe) {
+        this.armedHideSeatIndex = null;
+        this.world.setHidePreview(null, null, null, 0, false);
+        return null;
+      }
+      this.armedHideSeatIndex = safe;
+      this.mySeatIndex = safe;
+      this.myArtifactKind = getArtifactForSeat(safe).id;
+      return safe;
+    }
+    if (this.matchPhase === 'hide') {
+      this.mySeatIndex = safe;
+      this.myArtifactKind = getArtifactForSeat(safe).id;
+      this.armedHideSeatIndex = safe;
+      return safe;
+    }
+    return null;
+  }
+
+  disarmHideMode(): void {
+    if (this.matchPhase === 'seek') {
+      this.armedHideSeatIndex = null;
+      this.world.setHidePreview(null, null, null, 0, false);
+    }
+  }
+
+  getArmedHideSeat(): number | null {
+    return this.armedHideSeatIndex;
   }
 
   markMatchCompleted(): void {
     this.matchPhase = 'completed';
+    this.armedHideSeatIndex = null;
     this.world.setHidePreview(null, null, null, 0, false);
   }
 
@@ -382,7 +431,21 @@ export class DiveSimulation {
       }
     }
 
-    if (this.matchPhase === 'hide') {
+    // Direct tap/click on a floating '?' Found-Spot Bottle opens its note popup even right after transitioning to Hide!
+    if (this.matchPhase !== 'completed') {
+      const bRay = this.computeRayFromNdc(ndcX, ndcY);
+      const qBottle = this.world.raycastBottle(bRay.origin, bRay.dir, COLLECT_REACH_M);
+      if (qBottle && qBottle.needsMessage) {
+        this.callbacks.onBottleClicked?.(qBottle);
+        return true;
+      }
+    }
+
+    const isPlacingNow =
+      this.matchPhase === 'hide' ||
+      (this.matchPhase === 'seek' && this.armedHideSeatIndex !== null);
+
+    if (isPlacingNow) {
       // Place at the EXACT 1:1 surface point, normal & yaw of the blue preview hologram!
       let hit = this.lastHideValid && this.lastHideHit ? this.lastHideHit : null;
       let placeYaw = this.lastHideValid && this.lastHideHit ? this.lastHideYaw : this.yaw + Math.PI;
@@ -450,20 +513,25 @@ export class DiveSimulation {
           ...this.myHiddenPlacements.filter((p) => p.seatIndex !== placedSeat),
           previewPlacement,
         ];
-        if (this.hiddenSeatIndices.length >= 4) {
+        if (this.matchPhase === 'seek') {
+          // Placed mid-dive while still finding remaining relics -> disarm cleanly so seeking resumes!
+          this.armedHideSeatIndex = null;
+        } else if (this.hiddenSeatIndices.length >= 4) {
           this.matchPhase = 'completed';
+          this.armedHideSeatIndex = null;
           this.audio.playSurfaceSuccess();
         } else {
-          // Advance hand to the next unhidden relic so diver can optionally hide more or tap FINISH!
+          // Advance hand to the next unhidden relic so diver can hide more or tap FINISH!
           const nextSeat = [0, 1, 2, 3].find((i) => !this.hiddenSeatIndices.includes(i));
           if (nextSeat !== undefined) {
             this.mySeatIndex = nextSeat;
             this.myArtifactKind = getArtifactForSeat(nextSeat).id;
+            this.armedHideSeatIndex = nextSeat;
           }
         }
       } else {
-        // Legacy hide-first mode fallback
         this.matchPhase = 'seek';
+        this.armedHideSeatIndex = null;
         this.seekTimeSec = 0;
         this.sonarCooldownSec = 0;
         this.sonarRevealSec = 0;
@@ -482,7 +550,19 @@ export class DiveSimulation {
       if (!hit) {
         hit = this.findClosestFrontTarget(7.5);
       }
-      if (!hit) return false;
+      if (!hit) {
+        // Check if player tapped/clicked a floating '?' or reveal bottle right in the water!
+        let bottleHit = this.world.raycastBottle(ray.origin, ray.dir, COLLECT_REACH_M);
+        if (!bottleHit && (Math.abs(ndcX) > 0.01 || Math.abs(ndcY) > 0.01)) {
+          const centerRay = this.computeRayFromNdc(0, 0);
+          bottleHit = this.world.raycastBottle(centerRay.origin, centerRay.dir, COLLECT_REACH_M);
+        }
+        if (bottleHit) {
+          this.callbacks.onBottleClicked?.(bottleHit);
+          return true;
+        }
+        return false;
+      }
       if (this.foundSeatIndices.includes(hit.seatIndex)) return false;
 
       this.foundSeatIndices.push(hit.seatIndex);
@@ -495,12 +575,23 @@ export class DiveSimulation {
 
       if (this.foundSeatIndices.length >= this.targetCount) {
         if (this.seekFirstMode) {
-          // Step 1 complete (all 4 found!) -> seamlessly enter Step 2 (Re-Hide & Ragebait!)
-          this.matchPhase = 'hide';
-          this.world.syncTargetArtifacts([], []);
+          if (this.hiddenSeatIndices.length >= 4) {
+            this.matchPhase = 'completed';
+            this.armedHideSeatIndex = null;
+          } else {
+            // All 4 found! Enter 'hide' phase & arm first unhidden relic (forces hiding if none hidden yet!)
+            this.matchPhase = 'hide';
+            const firstUnhidden =
+              [0, 1, 2, 3].find((i) => !this.hiddenSeatIndices.includes(i)) ?? 0;
+            this.mySeatIndex = firstUnhidden;
+            this.myArtifactKind = getArtifactForSeat(firstUnhidden).id;
+            this.armedHideSeatIndex = firstUnhidden;
+            this.world.syncTargetArtifacts([], []);
+          }
           this.audio.playSurfaceSuccess();
         } else {
           this.matchPhase = 'completed';
+          this.armedHideSeatIndex = null;
           this.audio.playSurfaceSuccess();
         }
       } else {
@@ -688,13 +779,17 @@ export class DiveSimulation {
       );
     }
 
-    // Hide-phase real-time placement preview
+    // Real-time 1:1 placement preview whenever in 'hide' phase OR armed mid-dive with a found relic!
     this.lastHideHit = null;
     this.lastHideValid = false;
     this.lastHideReason = null;
     this.lastHideCraftPreview = 0;
 
-    if (this.matchPhase === 'hide') {
+    const isPlacingNow =
+      this.matchPhase === 'hide' ||
+      (this.matchPhase === 'seek' && this.armedHideSeatIndex !== null);
+
+    if (isPlacingNow) {
       const ray = this.computeRayFromNdc(aimX, aimY);
       const hit = this.world.raycastHideSurface(ray.origin, ray.dir, HIDE_REACH_M);
       if (hit) {
@@ -719,7 +814,7 @@ export class DiveSimulation {
           check.valid
         );
       } else {
-        this.lastHideReason = 'Swim close & aim at a seabed, rock, wreck, or coral surface';
+        this.lastHideReason = 'Swim close & aim at a rock, wreck, plane, or coral surface (or tap relic icon to keep searching)';
         this.world.setHidePreview(null, null, null, 0, false);
       }
     } else {
@@ -807,7 +902,8 @@ export class DiveSimulation {
         this.hydrophoneTimerSec = 0;
       }
 
-      if (this.matchPhase === 'seek') {
+      this.lastAimedBottle = null;
+      if (this.matchPhase === 'seek' && !isPlacingNow) {
         // Close-range reticle Collect raycast check (<= 18m) + immediate nearby grab prompt
         const ray = this.computeRayFromNdc(aimX, aimY);
         const cHit =
@@ -815,7 +911,16 @@ export class DiveSimulation {
           this.findClosestFrontTarget(6.5);
         if (cHit && !this.foundSeatIndices.includes(cHit.seatIndex)) {
           this.lastCollectHit = { seatIndex: cHit.seatIndex, kind: cHit.kind };
+        } else {
+          this.lastAimedBottle = this.world.raycastBottle(ray.origin, ray.dir, COLLECT_REACH_M);
         }
+      }
+    }
+    if (!this.lastAimedBottle && isPlacingNow) {
+      const bRay = this.computeRayFromNdc(aimX, aimY);
+      const qHit = this.world.raycastBottle(bRay.origin, bRay.dir, COLLECT_REACH_M);
+      if (qHit?.needsMessage) {
+        this.lastAimedBottle = qHit;
       }
     }
 
@@ -893,6 +998,7 @@ export class DiveSimulation {
       compassLandmarks,
       myArtifactKind: this.myArtifactKind,
       mySeatIndex: this.mySeatIndex,
+      armedHideSeatIndex: this.armedHideSeatIndex,
       targetCount: this.targetCount,
       foundSeatIndices: [...this.foundSeatIndices],
       hiddenSeatIndices: [...this.hiddenSeatIndices],
@@ -905,13 +1011,13 @@ export class DiveSimulation {
       hydrophoneStrength01,
       canHideAtAim:
         !this.lastFlashlightAim &&
-        this.matchPhase === 'hide' &&
+        isPlacingNow &&
         this.lastHideHit !== null &&
         this.lastHideValid,
-      hideBlockedReason: this.matchPhase === 'hide' ? this.lastHideReason : null,
+      hideBlockedReason: isPlacingNow ? this.lastHideReason : null,
       aimCraftScorePreview: this.lastHideCraftPreview,
-      canCollectAtAim: !this.lastFlashlightAim && this.lastCollectHit !== null,
-      collectTargetKind: this.lastCollectHit?.kind ?? null,
+      canCollectAtAim: !this.lastFlashlightAim && !isPlacingNow && this.lastCollectHit !== null,
+      collectTargetKind: !isPlacingNow ? (this.lastCollectHit?.kind ?? null) : null,
       hasFlashlight: this.world.hasFlashlight(),
       torchOn: this.world.isTorchOn(),
       lightPhase: this.world.getLightPhase(),
@@ -919,6 +1025,7 @@ export class DiveSimulation {
       flashlightDistMeters,
       hasStartedMoving: this.hasStartedMoving,
       nearbyBottle,
+      aimedBottle: this.lastAimedBottle,
     };
   }
 

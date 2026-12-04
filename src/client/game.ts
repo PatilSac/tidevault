@@ -1335,20 +1335,26 @@ function syncSquadHeaderUI(): void {
 
 function renderBoardListInto(
   container: HTMLElement | null,
-  board: ReadonlyArray<LeaderboardEntry>
+  board: ReadonlyArray<LeaderboardEntry>,
+  boardKind: 'trench' | 'cumulative' | 'weekly' = activeBoardTab
 ): void {
   if (!container) return;
   container.innerHTML = '';
-  if (board.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'board-row';
-    empty.textContent = 'No scores logged yet — be the first challenger!';
-    container.appendChild(empty);
-    return;
-  }
-  for (const entry of board) {
+  const meLower = playerState.username.toLowerCase();
+
+  const appendRow = (
+    entry: {
+      rankLabel: string;
+      username: string;
+      divesText: string;
+      rightText: string;
+      snoovatarUrl?: string | null;
+      isMe: boolean;
+      isPinnedSelf?: boolean;
+    }
+  ): void => {
     const row = document.createElement('div');
-    row.className = `board-row ${entry.username === playerState.username ? 'me' : ''}`;
+    row.className = `board-row${entry.isMe ? ' me' : ''}${entry.isPinnedSelf ? ' is-my-pin' : ''}`;
 
     const left = document.createElement('span');
     left.className = 'podium-user-wrap';
@@ -1360,14 +1366,75 @@ function renderBoardListInto(
       left.appendChild(img);
     }
     const txt = document.createElement('span');
-    txt.textContent = `#${entry.rank} u/${entry.username} (${entry.groupsCompleted} dives)`;
+    txt.className = 'board-user-text';
+    txt.textContent = `${entry.rankLabel} u/${entry.username}${entry.divesText}`;
     left.appendChild(txt);
 
     const right = document.createElement('span');
     right.className = 'podium-score';
-    right.textContent = `${entry.medal} · ${entry.score.toLocaleString()}`;
+    right.textContent = entry.rightText;
     row.append(left, right);
     container.appendChild(row);
+  };
+
+  if (board.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'board-row';
+    empty.textContent = 'No scores logged yet — be the first challenger!';
+    container.appendChild(empty);
+  } else {
+    const top4 = board.slice(0, 4);
+    for (const entry of top4) {
+      appendRow({
+        rankLabel: `#${entry.rank}`,
+        username: entry.username,
+        divesText: ` (${entry.groupsCompleted}d)`,
+        rightText: `${entry.medal} · ${entry.score.toLocaleString()}`,
+        snoovatarUrl: entry.snoovatarUrl ?? null,
+        isMe: entry.username.toLowerCase() === meLower,
+      });
+    }
+  }
+
+  // Always show current player's own points right below Top 4 when they are outside Top 4
+  const inTop4 = board.slice(0, 4).some((e) => e.username.toLowerCase() === meLower);
+  if (!inTop4) {
+    const meOnBoard = board.find((e) => e.username.toLowerCase() === meLower);
+    if (meOnBoard) {
+      appendRow({
+        rankLabel: `#${meOnBoard.rank}`,
+        username: meOnBoard.username,
+        divesText: ` (${meOnBoard.groupsCompleted}d)`,
+        rightText: `${meOnBoard.medal} · ${meOnBoard.score.toLocaleString()}`,
+        snoovatarUrl: meOnBoard.snoovatarUrl ?? honorsState.snoovatarUrl ?? null,
+        isMe: true,
+        isPinnedSelf: true,
+      });
+    } else {
+      const myScore =
+        boardKind === 'trench'
+          ? (playerState.trenchBestScore ?? 0)
+          : boardKind === 'cumulative'
+            ? playerState.cumulativeTodayScore
+            : playerState.allTimeScore;
+      const myRankLabel =
+        boardKind === 'trench' && playerState.trenchRank
+          ? `#${playerState.trenchRank}`
+          : 'YOU';
+      const myDives =
+        boardKind === 'trench'
+          ? playerState.groupsCompletedInTrench
+          : playerState.groupsCompletedToday;
+      appendRow({
+        rankLabel: myRankLabel,
+        username: playerState.username,
+        divesText: myDives > 0 ? ` (${myDives}d)` : '',
+        rightText: `${myScore.toLocaleString()} pts`,
+        snoovatarUrl: honorsState.snoovatarUrl ?? null,
+        isMe: true,
+        isPinnedSelf: true,
+      });
+    }
   }
 }
 
@@ -1400,7 +1467,8 @@ function renderLobbyOverlay(skipRefresh = false): void {
       ? trenchLeaderboard
       : activeBoardTab === 'cumulative'
         ? cumulativeLeaderboard
-        : weeklyLeaderboard
+        : weeklyLeaderboard,
+    activeBoardTab
   );
 
   closeAllOverlays(lobbyOverlay);
@@ -2283,7 +2351,7 @@ function renderBanterInbox(): void {
 function renderDebriefBanterPresets(): void {
   if (!debriefBanterPresets) return;
   debriefBanterPresets.innerHTML = '';
-  for (const preset of PLAYFUL_BANTER_PRESETS.slice(0, 4)) {
+  for (const preset of PLAYFUL_BANTER_PRESETS.slice(0, 3)) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'banter-preset-chip';
@@ -2537,7 +2605,10 @@ function openDiveGuideOverlay(): void {
     }
   }
   if (insightsStatusRow) {
-    insightsStatusRow.classList.add('hidden');
+    insightsStatusRow.classList.remove('hidden');
+  }
+  if (loadingStage) {
+    loadingStage.textContent = 'Reef ready — tap Dive in Reef to swim!';
   }
   if (insightsReadyBtn) {
     insightsReadyBtn.disabled = false;
@@ -3614,7 +3685,8 @@ function renderDebriefBoard(): void {
       ? trenchLeaderboard
       : activeBoardTab === 'cumulative'
         ? cumulativeLeaderboard
-        : weeklyLeaderboard
+        : weeklyLeaderboard,
+    activeBoardTab
   );
 }
 

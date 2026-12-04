@@ -190,7 +190,8 @@ export type BuiltOceanWorld = {
     yaw: number,
     valid: boolean
   ) => void;
-  setMyPlacedArtifact: (placement: ArtifactPlacement) => void;
+  setMyPlacedArtifact: (placement: ArtifactPlacement, keepExisting?: boolean) => void;
+  clearMyPlacedArtifacts: () => void;
   syncTargetArtifacts: (
     targets: ReadonlyArray<ArtifactPlacement>,
     foundSeatIndices: ReadonlyArray<number>
@@ -2928,21 +2929,21 @@ export async function buildOceanWorldAsync(
 
   const isSpotClearAndVisible = (seat: THREE.Vector3, normal: THREE.Vector3): boolean => {
     if (seat.y >= SURFACE_Y - 1.35) return false;
-    // Ensure body protruding outward along normal stays in open water (not poking back into rock)
-    const pMid = seat.clone().addScaledVector(normal, 0.55);
-    const pTop = seat.clone().addScaledVector(normal, 1.15);
-    if (terrain.sampleSDF(pMid.x, pMid.y, pMid.z) < 0.08) return false;
-    if (terrain.sampleSDF(pTop.x, pTop.y, pTop.z) < 0.0) return false;
+    // Keep body protruding outward along normal in open water (allow snug overhangs, wrecks & crevices!)
+    const pMid = seat.clone().addScaledVector(normal, 0.42);
+    const pTop = seat.clone().addScaledVector(normal, 0.85);
+    if (terrain.sampleSDF(pMid.x, pMid.y, pMid.z) < 0.04) return false;
+    if (terrain.sampleSDF(pTop.x, pTop.y, pTop.z) < -0.04) return false;
 
-    // Ensure no opposing rock wall/boulder pinches right in front of the artifact
+    // Ensure no solid wall pinches immediately against the relic face
     const outwardOrigin = seat.clone().addScaledVector(normal, 0.14);
-    const outwardBlock = raycastAllSolid(outwardOrigin, normal, 0.05, 1.18);
+    const outwardBlock = raycastAllSolid(outwardOrigin, normal, 0.05, 0.78);
     if (outwardBlock) return false;
 
-    // Ensure clear visibility from 2.2m outside looking straight at the artifact face
-    const outsideOrigin = seat.clone().addScaledVector(normal, 2.2);
+    // Ensure clear sightline from 1.15m in front of the artifact face (keeps under-hull & inside-wreck spots valid!)
+    const outsideOrigin = seat.clone().addScaledVector(normal, 1.15);
     const inwardDir = normal.clone().negate();
-    const occluder = raycastAllSolid(outsideOrigin, inwardDir, 0.05, 1.92);
+    const occluder = raycastAllSolid(outsideOrigin, inwardDir, 0.05, 0.92);
     if (occluder) return false;
 
     return true;
@@ -2961,15 +2962,39 @@ export async function buildOceanWorldAsync(
     if (baseN.lengthSq() < 1e-4) baseN.set(0, 1, 0);
     else baseN.normalize();
 
-    // Phase 1: Exact exterior surface re-seat along normal (handles human placements & Desktop<->Mobile mesh diffs!)
-    const probeOut = rawPt.clone().addScaledVector(baseN, 2.6);
-    if (terrain.sampleSDF(probeOut.x, probeOut.y, probeOut.z) > 0.25) {
+    // Phase 0: Tight exact-spot verification (preserves exact human placements inside tight wrecks, crevices & overhangs!)
+    const tightProbe = rawPt.clone().addScaledVector(baseN, 0.72);
+    if (terrain.sampleSDF(tightProbe.x, tightProbe.y, tightProbe.z) > 0.05) {
       const inwardDir = baseN.clone().negate();
-      const seatHit = raycastAllSolid(probeOut, inwardDir, 0.05, 4.4);
+      const exactHit = raycastAllSolid(tightProbe, inwardDir, 0.04, 1.65);
+      if (
+        exactHit &&
+        exactHit.point.distanceTo(rawPt) <= 0.95 &&
+        exactHit.normal.dot(baseN) > 0.25
+      ) {
+        const candSeat = exactHit.point.clone().addScaledVector(exactHit.normal, SURFACE_SEAT_OFFSET);
+        if (isSpotClearAndVisible(candSeat, exactHit.normal)) {
+          return {
+            x: candSeat.x,
+            y: candSeat.y,
+            z: candSeat.z,
+            nx: exactHit.normal.x,
+            ny: exactHit.normal.y,
+            nz: exactHit.normal.z,
+          };
+        }
+      }
+    }
+
+    // Phase 1: Exterior surface re-seat along normal (handles Desktop<->Mobile mesh diffs & sneaky wall/wreck niches!)
+    const probeOut = rawPt.clone().addScaledVector(baseN, 2.2);
+    if (terrain.sampleSDF(probeOut.x, probeOut.y, probeOut.z) > 0.15) {
+      const inwardDir = baseN.clone().negate();
+      const seatHit = raycastAllSolid(probeOut, inwardDir, 0.05, 5.2);
       if (
         seatHit &&
-        seatHit.point.distanceTo(rawPt) <= 1.75 &&
-        seatHit.normal.dot(baseN) > 0.35
+        seatHit.point.distanceTo(rawPt) <= 3.2 &&
+        seatHit.normal.dot(baseN) > 0.22
       ) {
         const candSeat = seatHit.point.clone().addScaledVector(seatHit.normal, SURFACE_SEAT_OFFSET);
         if (isSpotClearAndVisible(candSeat, seatHit.normal)) {
@@ -3078,21 +3103,25 @@ export async function buildOceanWorldAsync(
       pt.y = Math.min(SURFACE_Y - 2.2, pt.y);
     }
 
-    // Phase 3: Re-seat cleanly ON TOP OF the nearest visible exterior 3D surface (never buried, never floating!)
+    // Phase 3: Re-seat cleanly ON the nearest wall/wreck/overhang/surface (preferring intended sneaky orientation over flat floor!)
     const downDir = new THREE.Vector3(0, -1, 0);
     const channelCx = getChannelCenterX(pt.z, dive);
-    const towardWall = new THREE.Vector3(Math.sign(pt.x - channelCx) || 1, -0.42, 0).normalize();
-    const probeDirs: THREE.Vector3[] = [downDir];
+    const towardWall = new THREE.Vector3(Math.sign(pt.x - channelCx) || 1, -0.22, 0).normalize();
+    const probeDirs: THREE.Vector3[] = [];
     if (Math.abs(baseN.y) < 0.88) {
       probeDirs.push(baseN.clone().negate());
+      probeDirs.push(towardWall);
     }
-    probeDirs.push(towardWall);
+    probeDirs.push(downDir);
+    if (Math.abs(baseN.y) >= 0.88) {
+      probeDirs.push(towardWall);
+    }
 
-    // Elevate slightly before downward raycast so we land on top of boulders/ledges cleanly
-    const elevatedPt = new THREE.Vector3(pt.x, Math.min(SURFACE_Y - 1.8, pt.y + 1.6), pt.z);
+    // Elevate slightly before downward raycast only when probing downward
+    const elevatedPt = new THREE.Vector3(pt.x, Math.min(SURFACE_Y - 1.8, pt.y + 1.2), pt.z);
     for (const dir of probeDirs) {
       const origin = dir === downDir ? elevatedPt : pt;
-      const gHit = raycastAllSolid(origin, dir, 0.12, 18.0);
+      const gHit = raycastAllSolid(origin, dir, 0.1, 18.0);
       if (gHit && gHit.point.y < SURFACE_Y - 1.55) {
         const seat = gHit.point.clone().addScaledVector(gHit.normal, SURFACE_SEAT_OFFSET);
         if (isSpotClearAndVisible(seat, gHit.normal)) {
@@ -3161,35 +3190,52 @@ export async function buildOceanWorldAsync(
     previewMat.uniforms.uValid!.value = valid ? 1.0 : 0.0;
   };
 
-  let myPlacedGroup: THREE.Group | null = null;
-  let myPlacedMat: THREE.ShaderMaterial | null = null;
-  const setMyPlacedArtifact = (placement: ArtifactPlacement): void => {
-    if (myPlacedGroup) {
-      scene.remove(myPlacedGroup);
-      disposeGroupGeometries(myPlacedGroup);
+  const myPlacedEntries: Array<{
+    seatIndex: number;
+    group: THREE.Group;
+    mat: THREE.ShaderMaterial;
+  }> = [];
+
+  const clearMyPlacedArtifacts = (): void => {
+    for (const e of myPlacedEntries) {
+      scene.remove(e.group);
+      disposeGroupGeometries(e.group);
+      e.mat.dispose();
     }
-    if (myPlacedMat) myPlacedMat.dispose();
-    const safeSpot = resolveVisibleArtifactSpot(
-      placement.x,
-      placement.y,
-      placement.z,
-      placement.nx,
-      placement.ny,
-      placement.nz
-    );
-    const seed = safeSpot.x * 0.13 + safeSpot.z * 0.07 + placement.seatIndex * 1.7;
-    myPlacedMat = createCamoArtifactMaterial(
+    myPlacedEntries.length = 0;
+  };
+
+  /**
+   * Places the player's own hidden relic at the EXACT 1:1 surface point & normal
+   * shown by the blue preview hologram — never teleported or pushed away!
+   */
+  const setMyPlacedArtifact = (placement: ArtifactPlacement, keepExisting = false): void => {
+    if (!keepExisting) {
+      clearMyPlacedArtifacts();
+    } else {
+      const prevIdx = myPlacedEntries.findIndex((e) => e.seatIndex === placement.seatIndex);
+      if (prevIdx >= 0) {
+        const prev = myPlacedEntries[prevIdx]!;
+        scene.remove(prev.group);
+        disposeGroupGeometries(prev.group);
+        prev.mat.dispose();
+        myPlacedEntries.splice(prevIdx, 1);
+      }
+    }
+    const seed = placement.x * 0.13 + placement.z * 0.07 + placement.seatIndex * 1.7;
+    const mat = createCamoArtifactMaterial(
       palette,
       sharedUniforms,
       placement.surfaceType,
       placement.kind,
       seed
     );
-    myPlacedGroup = buildArtifactMesh(placement.kind, myPlacedMat);
-    myPlacedGroup.scale.setScalar(ARTIFACT_WORLD_SCALE);
-    myPlacedGroup.position.set(safeSpot.x, safeSpot.y, safeSpot.z);
-    alignGroupToNormal(myPlacedGroup, safeSpot.nx, safeSpot.ny, safeSpot.nz, placement.yaw);
-    scene.add(myPlacedGroup);
+    const grp = buildArtifactMesh(placement.kind, mat);
+    grp.scale.setScalar(ARTIFACT_WORLD_SCALE);
+    grp.position.set(placement.x, placement.y, placement.z);
+    alignGroupToNormal(grp, placement.nx, placement.ny, placement.nz, placement.yaw);
+    scene.add(grp);
+    myPlacedEntries.push({ seatIndex: placement.seatIndex, group: grp, mat });
   };
 
   const targets: TargetArtifactVisual[] = [];
@@ -3855,8 +3901,7 @@ export async function buildOceanWorldAsync(
     clearGhostTrails();
     for (const d of disposables) d.dispose();
     if (previewGroup) disposeGroupGeometries(previewGroup);
-    if (myPlacedGroup) disposeGroupGeometries(myPlacedGroup);
-    if (myPlacedMat) myPlacedMat.dispose();
+    clearMyPlacedArtifacts();
     for (const tv of targets) disposeTargetVisual(tv);
     for (const b of bursts) {
       b.points.geometry.dispose();
@@ -3887,6 +3932,7 @@ export async function buildOceanWorldAsync(
     raycastHideSurface,
     setHidePreview,
     setMyPlacedArtifact,
+    clearMyPlacedArtifacts,
     syncTargetArtifacts,
     syncMessageBottles,
     syncGhostTrails,

@@ -60,7 +60,10 @@ export type DiveHudTelemetry = {
   headingDeg: number;
   compassLandmarks: CompassLandmarkPip[];
   myArtifactKind: ArtifactKind;
+  mySeatIndex: number;
+  targetCount: number;
   foundSeatIndices: number[];
+  hiddenSeatIndices: number[];
   sonarCooldownSecRemaining: number;
   sonarPingsUsed: number;
   sonarActive: boolean;
@@ -83,6 +86,7 @@ export type DiveHudTelemetry = {
 };
 
 export type PendingHideSubmission = {
+  seatIndex: number;
   x: number;
   y: number;
   z: number;
@@ -115,9 +119,13 @@ export class DiveSimulation {
   private world: BuiltOceanWorld;
 
   private matchPhase: SimMatchPhase = 'roam';
+  private seekFirstMode = true;
+  private targetCount = 4;
   private mySeatIndex = 0;
   private myArtifactKind: ArtifactKind = 'flower_pot';
   private foundSeatIndices: number[] = [];
+  private hiddenSeatIndices: number[] = [];
+  private myHiddenPlacements: ArtifactPlacement[] = [];
 
   private pos = new THREE.Vector3();
   private vel = new THREE.Vector3();
@@ -141,6 +149,7 @@ export class DiveSimulation {
   private aimNdc = new THREE.Vector2(0, 0);
   private raycasterTmp = new THREE.Raycaster();
   private lastHideHit: HideSurfaceHit | null = null;
+  private lastHideYaw = 0;
   private lastHideValid = false;
   private lastHideReason: string | null = null;
   private lastHideCraftPreview = 0;
@@ -191,14 +200,22 @@ export class DiveSimulation {
     phase: SimMatchPhase;
     mySeatIndex: number;
     myPlacement: ArtifactPlacement | null;
+    myHiddenPlacements?: ReadonlyArray<ArtifactPlacement>;
+    hiddenSeatIndices?: ReadonlyArray<number>;
     targetPlacements: ReadonlyArray<ArtifactPlacement>;
     foundSeatIndices: ReadonlyArray<number>;
+    totalTargets?: number;
+    seekFirstMode?: boolean;
     sonarPingsUsed: number;
     resetPosition?: boolean;
   }): void {
+    this.seekFirstMode = params.seekFirstMode ?? true;
+    this.targetCount = Math.max(1, params.totalTargets ?? params.targetPlacements.length);
     this.mySeatIndex = params.mySeatIndex;
     this.myArtifactKind = getArtifactForSeat(params.mySeatIndex).id;
     this.foundSeatIndices = [...params.foundSeatIndices];
+    this.hiddenSeatIndices = [...(params.hiddenSeatIndices ?? [])];
+    this.myHiddenPlacements = [...(params.myHiddenPlacements ?? [])];
     this.sonarPingsUsed = Math.max(0, params.sonarPingsUsed);
     this.matchPhase = params.phase;
 
@@ -220,17 +237,33 @@ export class DiveSimulation {
       this.world.resetFlashlightPickup();
     }
 
-    if (params.myPlacement) {
-      this.world.setMyPlacedArtifact(params.myPlacement);
+    this.world.clearMyPlacedArtifacts();
+    if (this.myHiddenPlacements.length > 0) {
+      for (const hp of this.myHiddenPlacements) {
+        this.world.setMyPlacedArtifact(hp, true);
+      }
+    } else if (params.myPlacement) {
+      this.world.setMyPlacedArtifact(params.myPlacement, false);
     }
 
     if (params.phase === 'hide') {
-      // Clear opposing targets visually until after player finishes hiding so Step 1 stays uncluttered
+      // Clear collected targets visually so Step 2 (Re-Hide) is crystal clean
       this.world.syncTargetArtifacts([], []);
     } else {
       this.world.setHidePreview(null, null, null, 0, false);
       this.world.syncTargetArtifacts(params.targetPlacements, params.foundSeatIndices);
     }
+  }
+
+  setActiveHideSeat(seatIndex: number): void {
+    const safe = Math.max(0, Math.min(3, Math.round(seatIndex)));
+    this.mySeatIndex = safe;
+    this.myArtifactKind = getArtifactForSeat(safe).id;
+  }
+
+  markMatchCompleted(): void {
+    this.matchPhase = 'completed';
+    this.world.setHidePreview(null, null, null, 0, false);
   }
 
   syncMessageBottles(bottles: ReadonlyArray<BottleMessage>): void {
@@ -243,6 +276,10 @@ export class DiveSimulation {
 
   getGhostTrailPoints(): Array<[number, number, number]> {
     return this.ghostTrailPoints.slice(0, 16);
+  }
+
+  getSeekElapsedSec(): number {
+    return Math.max(1, Number(this.seekTimeSec.toFixed(1)));
   }
 
   getDiverPosition(): { x: number; y: number; z: number } {
@@ -346,15 +383,32 @@ export class DiveSimulation {
     }
 
     if (this.matchPhase === 'hide') {
-      const ray = this.computeRayFromNdc(ndcX, ndcY);
-      const hit = this.world.raycastHideSurface(ray.origin, ray.dir, HIDE_REACH_M);
+      // Place at the EXACT 1:1 surface point, normal & yaw of the blue preview hologram!
+      let hit = this.lastHideValid && this.lastHideHit ? this.lastHideHit : null;
+      let placeYaw = this.lastHideValid && this.lastHideHit ? this.lastHideYaw : this.yaw + Math.PI;
+      if (!hit) {
+        const ray = this.computeRayFromNdc(ndcX, ndcY);
+        const fresh = this.world.raycastHideSurface(ray.origin, ray.dir, HIDE_REACH_M);
+        if (fresh && fresh.surfaceClear) {
+          hit = fresh;
+          placeYaw = this.yaw + Math.PI;
+        }
+      }
       if (!hit || !hit.surfaceClear) return false;
 
-      const check = validateArtifactPlacement(hit.point, this.dive, [], this.mySeatIndex);
+      const check = validateArtifactPlacement(
+        hit.point,
+        this.dive,
+        this.myHiddenPlacements,
+        this.mySeatIndex
+      );
       if (!check.valid) return false;
 
-      const yaw = Number((this.yaw + Math.PI).toFixed(2));
+      const yaw = Number(placeYaw.toFixed(2));
+      const placedSeat = this.mySeatIndex;
+      const placedKind = this.myArtifactKind;
       const submission: PendingHideSubmission = {
+        seatIndex: placedSeat,
         x: Number(hit.point.x.toFixed(2)),
         y: Number(hit.point.y.toFixed(2)),
         z: Number(hit.point.z.toFixed(2)),
@@ -366,9 +420,16 @@ export class DiveSimulation {
       };
 
       const previewPlacement: ArtifactPlacement = {
-        seatIndex: this.mySeatIndex,
-        kind: this.myArtifactKind,
-        ...submission,
+        seatIndex: placedSeat,
+        kind: placedKind,
+        x: submission.x,
+        y: submission.y,
+        z: submission.z,
+        nx: submission.nx,
+        ny: submission.ny,
+        nz: submission.nz,
+        yaw: submission.yaw,
+        surfaceType: submission.surfaceType,
         craftScore: computeHideCraftScore(
           { x: submission.x, y: submission.y, z: submission.z, ny: submission.ny, surfaceType: submission.surfaceType },
           this.dive
@@ -377,15 +438,36 @@ export class DiveSimulation {
       };
 
       this.world.setHidePreview(null, null, null, 0, false);
-      this.world.setMyPlacedArtifact(previewPlacement);
+      this.world.setMyPlacedArtifact(previewPlacement, this.seekFirstMode);
       this.world.spawnPickupSpark(hit.point, 0x5eead4, 24);
       this.audio.playHidePlaced();
 
-      // Switch immediately into Step 2 (Seek Phase)
-      this.matchPhase = 'seek';
-      this.seekTimeSec = 0;
-      this.sonarCooldownSec = 0; // Start Seek with 1 Sonar ping ready!
-      this.sonarRevealSec = 0;
+      if (this.seekFirstMode) {
+        if (!this.hiddenSeatIndices.includes(placedSeat)) {
+          this.hiddenSeatIndices.push(placedSeat);
+        }
+        this.myHiddenPlacements = [
+          ...this.myHiddenPlacements.filter((p) => p.seatIndex !== placedSeat),
+          previewPlacement,
+        ];
+        if (this.hiddenSeatIndices.length >= 4) {
+          this.matchPhase = 'completed';
+          this.audio.playSurfaceSuccess();
+        } else {
+          // Advance hand to the next unhidden relic so diver can optionally hide more or tap FINISH!
+          const nextSeat = [0, 1, 2, 3].find((i) => !this.hiddenSeatIndices.includes(i));
+          if (nextSeat !== undefined) {
+            this.mySeatIndex = nextSeat;
+            this.myArtifactKind = getArtifactForSeat(nextSeat).id;
+          }
+        }
+      } else {
+        // Legacy hide-first mode fallback
+        this.matchPhase = 'seek';
+        this.seekTimeSec = 0;
+        this.sonarCooldownSec = 0;
+        this.sonarRevealSec = 0;
+      }
       this.callbacks.onHidePlaced(submission);
       return true;
     }
@@ -411,9 +493,16 @@ export class DiveSimulation {
         this.world.spawnPickupSpark(targetVisual.group.position, 0x38bdf8, 36);
       }
 
-      if (this.foundSeatIndices.length >= 3) {
-        this.matchPhase = 'completed';
-        this.audio.playSurfaceSuccess();
+      if (this.foundSeatIndices.length >= this.targetCount) {
+        if (this.seekFirstMode) {
+          // Step 1 complete (all 4 found!) -> seamlessly enter Step 2 (Re-Hide & Ragebait!)
+          this.matchPhase = 'hide';
+          this.world.syncTargetArtifacts([], []);
+          this.audio.playSurfaceSuccess();
+        } else {
+          this.matchPhase = 'completed';
+          this.audio.playSurfaceSuccess();
+        }
       } else {
         this.audio.playArtifactFound();
       }
@@ -610,9 +699,10 @@ export class DiveSimulation {
       const hit = this.world.raycastHideSurface(ray.origin, ray.dir, HIDE_REACH_M);
       if (hit) {
         const check = hit.surfaceClear
-          ? validateArtifactPlacement(hit.point, this.dive, [], this.mySeatIndex)
+          ? validateArtifactPlacement(hit.point, this.dive, this.myHiddenPlacements, this.mySeatIndex)
           : { valid: false, reason: 'Too tight inside stone seam — aim at an open rock, sand, coral, or wreck face' };
         this.lastHideHit = hit;
+        this.lastHideYaw = this.yaw + Math.PI;
         this.lastHideValid = check.valid;
         this.lastHideReason = check.reason ?? null;
         if (check.valid) {
@@ -625,7 +715,7 @@ export class DiveSimulation {
           this.myArtifactKind,
           hit.point,
           hit.normal,
-          this.yaw + Math.PI,
+          this.lastHideYaw,
           check.valid
         );
       } else {
@@ -802,7 +892,10 @@ export class DiveSimulation {
       headingDeg: Math.round(headingDeg),
       compassLandmarks,
       myArtifactKind: this.myArtifactKind,
+      mySeatIndex: this.mySeatIndex,
+      targetCount: this.targetCount,
       foundSeatIndices: [...this.foundSeatIndices],
+      hiddenSeatIndices: [...this.hiddenSeatIndices],
       sonarCooldownSecRemaining: Math.ceil(this.sonarCooldownSec),
       sonarPingsUsed: this.sonarPingsUsed,
       sonarActive: this.sonarRevealSec > 0,

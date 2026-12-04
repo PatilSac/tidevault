@@ -1330,9 +1330,12 @@ body {
 }
 
 body.modal-open .hud-compass,
+body.modal-open .challenge-banner,
 body.modal-open .mission-banner,
 body.modal-open .sonar-strip,
 body.modal-open .hydrophone-pill,
+body.modal-open .hider-reveal-toast,
+body.modal-open .finish-hide-btn,
 body.modal-open .controls-toast,
 body.modal-open .swipe-look-cue,
 body.modal-open .crosshair,
@@ -2366,6 +2369,58 @@ body.world-loading .hud {
   gap: 7px;
   padding-top: 6px;
   border-top: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+.challenge-banner {
+  pointer-events: none;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(161, 98, 7, 0.92), rgba(88, 28, 135, 0.9));
+  border: 1.5px solid rgba(250, 204, 21, 0.92);
+  color: #fef9c3;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-align: center;
+  max-width: 94vw;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.hider-reveal-toast {
+  pointer-events: none;
+  padding: 7px 14px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(14, 74, 110, 0.96), rgba(88, 28, 135, 0.92));
+  border: 1.5px solid rgba(250, 204, 21, 0.88);
+  color: #fef9c3;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.32;
+  text-align: center;
+  max-width: min(460px, 92vw);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.finish-hide-btn {
+  pointer-events: auto;
+  border: 1.5px solid rgba(254, 240, 138, 0.95);
+  border-radius: 999px;
+  padding: 9px 18px;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  color: #031d2b;
+  background: linear-gradient(135deg, #fde047 0%, #5eead4 65%, #38bdf8 100%);
+  box-shadow: 0 8px 24px rgba(34, 211, 238, 0.48);
+  cursor: pointer;
+}
+
+.finish-hide-btn:hover {
+  filter: brightness(1.08);
+}
+
+.relic-slot {
+  cursor: pointer;
 }
 
 .mission-banner.challenge-prep {

@@ -10,6 +10,7 @@ import {
 } from '@devvit/web/server';
 import {
   ARTIFACT_CATALOG,
+  ARTIFACT_SLOTS,
   GROUP_MAX_PLAYERS,
   SURFACE_Y,
   WORLD_HALF_X,
@@ -61,6 +62,8 @@ import type {
   DropBottleResponse,
   EquipFlairRequest,
   EquipFlairResponse,
+  FinishDiveRequest,
+  FinishDiveResponse,
   GhostTrailRecord,
   HuntInviteSummary,
   JoinGroupRequest,
@@ -73,10 +76,12 @@ import type {
   RateHideResponse,
   ReportFoundRequest,
   ReportFoundResponse,
+  RevealedRelicHider,
   ShareCommentRequest,
   ShareCommentResponse,
   StartCounterHuntRequest,
   StartCounterHuntResponse,
+  StartNewDiveResponse,
   StartupActivityItem,
   SubmitHideRequest,
   SubmitHideResponse,
@@ -88,11 +93,37 @@ import type {
   TrenchBountySpot,
   TrenchInitResponse,
   TrenchSummaryStats,
+  UpdateTeaseRequest,
+  UpdateTeaseResponse,
 } from '../../shared/api';
 
 type ErrorResponse = {
   status: 'error';
   message: string;
+};
+
+type SeekTargetMeta = {
+  relicId: string | null;
+  hiderUserKey: string | null;
+  hiderUsername: string | null;
+  teaseNote: string;
+  trenchId: string | null;
+  sourceGroupId: string | null;
+  placedAtMs: number | null;
+};
+
+type PersistentRelicRecord = {
+  relicId: string;
+  kind: ArtifactKind;
+  seatIndex: number;
+  hiderUserKey: string;
+  hiderUsername: string;
+  teaseNote: string;
+  placement: ArtifactPlacement;
+  trenchId: string;
+  sourceGroupId: string;
+  placedAtMs: number;
+  findsCount: number;
 };
 
 type GroupSeatRecord = {
@@ -102,12 +133,12 @@ type GroupSeatRecord = {
   humanUsername: string | null;
   joinedAtMs: number | null;
   placement: ArtifactPlacement;
-  placementIsHuman: boolean; // True when this seat's human squadmate hid their own real relic
-  poolSourceUsername?: string | null; // Real diver from Trench Human-Hide Pool filling an open seat until a squadmate joins
+  placementIsHuman: boolean; // True when this seat's human diver hid their own real relic
+  poolSourceUsername?: string | null;
   hideSubmittedAtMs: number | null;
   seekStartedAtMs: number | null;
   foundTargetSeats: number[];
-  huntedHideVersionBySeat?: Record<string, string>; // Tracks exact hideVersion already hunted per seat for Counter-Hunts
+  huntedHideVersionBySeat?: Record<string, string>;
   counterHuntBonusTotal?: number;
   sonarPingsUsed: number;
   seekTimeSec: number;
@@ -118,6 +149,14 @@ type GroupSeatRecord = {
   tippedSeats?: number[];
   ghostTrail?: Array<[number, number, number]>;
   findsByOthersCount?: number;
+  // Seek-4-Relics-First -> Re-Hide & Ragebait session fields
+  phaseMode?: 'seek_first';
+  seekTargets?: ArtifactPlacement[];
+  seekTargetMeta?: Record<string, SeekTargetMeta>;
+  rehiddenPlacements?: Record<string, ArtifactPlacement>;
+  rehiddenRelicIds?: Array<{ kind: ArtifactKind; relicId: string }>;
+  challengeHostUsername?: string | null;
+  challengeNote?: string | null;
 };
 
 type TrenchPoolHideRecord = {
@@ -371,6 +410,409 @@ async function createOpenGroup(trenchId: string, dive: DailyDiveSpec): Promise<G
   return group;
 }
 
+/**
+ * Persistent Living Relic Vault (NO TTL):
+ * Stores human-hidden relics across 4-hour trench windows and across days indefinitely
+ * so even when player traffic is quiet, unfound relics remain discoverable by the next diver!
+ */
+const MAX_VAULT_RELICS_PER_KIND = 48;
+
+async function saveRelicToPersistentVault(record: PersistentRelicRecord): Promise<void> {
+  if (!record.hiderUsername || record.hiderUsername === 'diver') return;
+  const vaultKey = `tv:vault:relics:${record.kind}`;
+  try {
+    await redis.hSet(vaultKey, { [record.relicId]: JSON.stringify(record) });
+    // Prune ONLY if vault exceeds cap, evicting oldest ALREADY-FOUND records first so unfound relics persist indefinitely!
+    const all = await redis.hGetAll(vaultKey);
+    const entries = Object.entries(all);
+    if (entries.length > MAX_VAULT_RELICS_PER_KIND) {
+      const parsed: Array<{ id: string; findsCount: number; placedAtMs: number }> = [];
+      for (const [id, raw] of entries) {
+        try {
+          const obj = JSON.parse(raw) as PersistentRelicRecord;
+          parsed.push({
+            id,
+            findsCount: Number(obj.findsCount) || 0,
+            placedAtMs: Number(obj.placedAtMs) || 0,
+          });
+        } catch {
+          parsed.push({ id, findsCount: 999, placedAtMs: 0 });
+        }
+      }
+      parsed.sort((a, b) => {
+        // Already-found entries evicted before unfound entries
+        const aFound = a.findsCount > 0 ? 0 : 1;
+        const bFound = b.findsCount > 0 ? 0 : 1;
+        if (aFound !== bFound) return aFound - bFound;
+        return a.placedAtMs - b.placedAtMs;
+      });
+      const toEvict = parsed.slice(0, entries.length - MAX_VAULT_RELICS_PER_KIND).map((x) => x.id);
+      if (toEvict.length > 0) {
+        await redis.hDel(vaultKey, toEvict);
+      }
+    }
+  } catch {
+    // Non-fatal vault write
+  }
+}
+
+async function markVaultRelicFound(kind: ArtifactKind, relicId: string): Promise<void> {
+  const vaultKey = `tv:vault:relics:${kind}`;
+  try {
+    const raw = await redis.hGet(vaultKey, relicId);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as PersistentRelicRecord;
+    parsed.findsCount = (Number(parsed.findsCount) || 0) + 1;
+    await redis.hSet(vaultKey, { [relicId]: JSON.stringify(parsed) });
+  } catch {
+    // Non-fatal vault count update
+  }
+}
+
+async function updateVaultRelicTease(
+  kind: ArtifactKind,
+  relicId: string,
+  teaseNote: string
+): Promise<void> {
+  const vaultKey = `tv:vault:relics:${kind}`;
+  try {
+    const raw = await redis.hGet(vaultKey, relicId);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as PersistentRelicRecord;
+    parsed.teaseNote = teaseNote;
+    await redis.hSet(vaultKey, { [relicId]: JSON.stringify(parsed) });
+  } catch {
+    // Non-fatal tease update
+  }
+}
+
+async function loadPersistentVaultForKind(kind: ArtifactKind): Promise<PersistentRelicRecord[]> {
+  try {
+    const rawMap = await redis.hGetAll(`tv:vault:relics:${kind}`);
+    const out: PersistentRelicRecord[] = [];
+    for (const raw of Object.values(rawMap)) {
+      try {
+        const parsed = JSON.parse(raw) as PersistentRelicRecord;
+        if (
+          parsed &&
+          typeof parsed.relicId === 'string' &&
+          typeof parsed.hiderUsername === 'string' &&
+          parsed.placement &&
+          typeof parsed.placement.x === 'number'
+        ) {
+          out.push(parsed);
+        }
+      } catch {
+        // Ignore malformed vault entry
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Selects the 4 hidden relics for a diver's Seek-First dive:
+ * 1) Priority challenge relics (if accepting a rival's challenge!)
+ * 2) Live background cohort teammates' real hides in this trench
+ * 3) Persistent Living Relic Vault hides (unfound hides from ANY window or earlier day prioritized!)
+ * 4) Sneaky tucked-away default spots (inside wrecks, under hulls/wings, wall pockets) ONLY if no human hide exists yet.
+ */
+async function buildSeekFourTargetsForPlayer(params: {
+  dive: DailyDiveSpec;
+  cohortGroup: GroupRecord;
+  mySeatIndex: number;
+  userKey: string;
+  username: string;
+  priorityByKind?: Partial<Record<ArtifactKind, PersistentRelicRecord>>;
+}): Promise<{
+  seekTargets: ArtifactPlacement[];
+  seekTargetMeta: Record<string, SeekTargetMeta>;
+}> {
+  const { dive, cohortGroup, mySeatIndex, userKey, username, priorityByKind } = params;
+  const meLower = username.toLowerCase();
+
+  const [foundDoneMap, ...vaultLists] = await Promise.all([
+    redis.hGetAll(`tv:urelicsdone:${userKey}`),
+    ...ARTIFACT_SLOTS.map((kind) => loadPersistentVaultForKind(kind)),
+  ]);
+
+  // Sneaky deterministic defaults as fallback when no human hide exists for an artifact kind
+  const sneakyDefaults = generateBotPlacementsForGroup(
+    dive,
+    (cohortGroup.groupSeq * 2654435761 + mySeatIndex * 97531 + Date.now()) >>> 0
+  );
+
+  const chosenPlacements: ArtifactPlacement[] = [];
+  const seekTargetMeta: Record<string, SeekTargetMeta> = {};
+  const usedHiders = new Set<string>();
+
+  for (let seatIdx = 0; seatIdx < GROUP_MAX_PLAYERS; seatIdx++) {
+    const kind = ARTIFACT_SLOTS[seatIdx]!;
+    let pickedPlacement: ArtifactPlacement | null = null;
+    let pickedMeta: SeekTargetMeta = {
+      relicId: null,
+      hiderUserKey: null,
+      hiderUsername: null,
+      teaseNote: '',
+      trenchId: dive.trenchId,
+      sourceGroupId: cohortGroup.groupId,
+      placedAtMs: null,
+    };
+
+    const fitsSpacing = (p: ArtifactPlacement): boolean => {
+      for (const prev of chosenPlacements) {
+        const d = Math.hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z);
+        if (d < 10) return false;
+      }
+      return true;
+    };
+
+    // 1. Challenge priority relic (e.g., u/Alice challenged you!)
+    const prio = priorityByKind?.[kind];
+    if (
+      prio &&
+      prio.hiderUserKey !== userKey &&
+      prio.hiderUsername.toLowerCase() !== meLower
+    ) {
+      pickedPlacement = { ...prio.placement, seatIndex: seatIdx, kind };
+      pickedMeta = {
+        relicId: prio.relicId,
+        hiderUserKey: prio.hiderUserKey,
+        hiderUsername: prio.hiderUsername,
+        teaseNote: prio.teaseNote,
+        trenchId: prio.trenchId,
+        sourceGroupId: prio.sourceGroupId,
+        placedAtMs: prio.placedAtMs,
+      };
+      usedHiders.add(prio.hiderUsername.toLowerCase());
+    }
+
+    // 2. Active background cohort teammate's real hide in this trench
+    if (!pickedPlacement) {
+      const cohortMate = cohortGroup.seats.find(
+        (s) =>
+          s.humanUserKey !== null &&
+          s.humanUserKey !== userKey &&
+          s.humanUsername !== null &&
+          s.humanUsername.toLowerCase() !== meLower &&
+          (s.rehiddenPlacements?.[String(seatIdx)] || (s.seatIndex === seatIdx && s.placementIsHuman))
+      );
+      if (cohortMate && cohortMate.humanUsername) {
+        const matePlace =
+          cohortMate.rehiddenPlacements?.[String(seatIdx)] ?? cohortMate.placement;
+        const cand: ArtifactPlacement = { ...matePlace, seatIndex: seatIdx, kind };
+        if (fitsSpacing(cand)) {
+          const mateRelicRef = cohortMate.rehiddenRelicIds?.find((r) => r.kind === kind);
+          const vaultEntry = mateRelicRef
+            ? (vaultLists[seatIdx] ?? []).find((v) => v.relicId === mateRelicRef.relicId)
+            : null;
+          if (!vaultEntry || foundDoneMap[vaultEntry.relicId] !== '1') {
+            pickedPlacement = cand;
+            pickedMeta = {
+              relicId: vaultEntry?.relicId ?? mateRelicRef?.relicId ?? null,
+              hiderUserKey: cohortMate.humanUserKey,
+              hiderUsername: cohortMate.humanUsername,
+              teaseNote: vaultEntry?.teaseNote ?? '',
+              trenchId: cohortGroup.trenchId,
+              sourceGroupId: cohortGroup.groupId,
+              placedAtMs: cohortMate.hideSubmittedAtMs,
+            };
+            usedHiders.add(cohortMate.humanUsername.toLowerCase());
+          }
+        }
+      }
+    }
+
+    // 3. Persistent Living Relic Vault (unfound hides from ANY window or earlier day!)
+    if (!pickedPlacement) {
+      const pool = (vaultLists[seatIdx] ?? []).filter(
+        (r) =>
+          r.hiderUserKey !== userKey &&
+          r.hiderUsername.toLowerCase() !== meLower &&
+          foundDoneMap[r.relicId] !== '1'
+      );
+      pool.sort((a, b) => {
+        // Unfound relics (findsCount === 0) ALWAYS come before already-found ones!
+        const aUnfound = a.findsCount === 0 ? 0 : 1;
+        const bUnfound = b.findsCount === 0 ? 0 : 1;
+        if (aUnfound !== bUnfound) return aUnfound - bUnfound;
+        // Prefer distinct hiders across the 4 relics for maximum variety
+        const aNewUser = usedHiders.has(a.hiderUsername.toLowerCase()) ? 1 : 0;
+        const bNewUser = usedHiders.has(b.hiderUsername.toLowerCase()) ? 1 : 0;
+        if (aNewUser !== bNewUser) return aNewUser - bNewUser;
+        // Prefer exact same trench terrain first, then oldest unfound cross-day hides so nobody waits forever
+        const aSameTrench = a.trenchId === dive.trenchId ? 0 : 1;
+        const bSameTrench = b.trenchId === dive.trenchId ? 0 : 1;
+        if (aSameTrench !== bSameTrench) return aSameTrench - bSameTrench;
+        return aUnfound === 0 ? a.placedAtMs - b.placedAtMs : b.placedAtMs - a.placedAtMs;
+      });
+      for (const rec of pool) {
+        const cand: ArtifactPlacement = { ...rec.placement, seatIndex: seatIdx, kind };
+        if (fitsSpacing(cand)) {
+          pickedPlacement = cand;
+          pickedMeta = {
+            relicId: rec.relicId,
+            hiderUserKey: rec.hiderUserKey,
+            hiderUsername: rec.hiderUsername,
+            teaseNote: rec.teaseNote,
+            trenchId: rec.trenchId,
+            sourceGroupId: rec.sourceGroupId,
+            placedAtMs: rec.placedAtMs,
+          };
+          usedHiders.add(rec.hiderUsername.toLowerCase());
+          break;
+        }
+      }
+    }
+
+    // 4. Sneaky tucked-away default spot (wrecks, under hulls/wings, wall crevices) when no human hide exists yet
+    if (!pickedPlacement) {
+      const def = sneakyDefaults[seatIdx]!;
+      pickedPlacement = { ...def, seatIndex: seatIdx, kind };
+    }
+
+    chosenPlacements.push(pickedPlacement);
+    seekTargetMeta[String(seatIdx)] = pickedMeta;
+  }
+
+  return { seekTargets: chosenPlacements, seekTargetMeta };
+}
+
+/**
+ * Automatically assigns a diver into a live background 4-diver cohort (zero squad picker UI!)
+ * and builds their fresh 4-relic Seek-First dive session.
+ */
+async function startFreshSeekFirstDive(params: {
+  trenchId: string;
+  dive: DailyDiveSpec;
+  userKey: string;
+  username: string;
+  priorityByKind?: Partial<Record<ArtifactKind, PersistentRelicRecord>>;
+  challengeHostUsername?: string | null;
+  challengeNote?: string | null;
+  preferredGroupId?: string | null;
+}): Promise<{ group: GroupRecord; seatIndex: number }> {
+  const {
+    trenchId,
+    dive,
+    userKey,
+    username,
+    priorityByKind,
+    challengeHostUsername,
+    challengeNote,
+    preferredGroupId,
+  } = params;
+
+  let group: GroupRecord | null = null;
+  let claimedSeat = -1;
+
+  // Try preferred group first (e.g., joining a challenger's background cohort if seats open)
+  if (preferredGroupId) {
+    const loaded = await loadGroup(preferredGroupId);
+    if (
+      loaded &&
+      loaded.trenchId === trenchId &&
+      !loaded.seats.some((s) => s.humanUserKey === userKey)
+    ) {
+      const lockKey = `tv:seatlock:${loaded.groupId}`;
+      for (let i = 0; i < GROUP_MAX_PLAYERS; i++) {
+        if (loaded.seats[i]!.humanUserKey !== null) continue;
+        const won = await redis.hSetNX(lockKey, String(i), userKey);
+        if (won === 1) {
+          claimedSeat = i;
+          group = loaded;
+          await redis.expire(lockKey, TRENCH_KEY_TTL_SEC);
+          break;
+        }
+      }
+    }
+  }
+
+  // Otherwise join an open background cohort in this 4-hour trench (auto-forming groups of 4 in the background!)
+  if (!group || claimedSeat < 0) {
+    const openCandidates = await ensureAndListOpenGroups(trenchId, dive, userKey);
+    for (const cand of openCandidates) {
+      const loaded = await loadGroup(cand.groupId);
+      if (!loaded || loaded.seats.some((s) => s.humanUserKey === userKey)) continue;
+      const lockKey = `tv:seatlock:${loaded.groupId}`;
+      for (let i = 0; i < GROUP_MAX_PLAYERS; i++) {
+        if (loaded.seats[i]!.humanUserKey !== null) continue;
+        const won = await redis.hSetNX(lockKey, String(i), userKey);
+        if (won === 1) {
+          claimedSeat = i;
+          group = loaded;
+          await redis.expire(lockKey, TRENCH_KEY_TTL_SEC);
+          break;
+        }
+      }
+      if (group && claimedSeat >= 0) break;
+    }
+  }
+
+  // Fallback: create a brand-new background cohort
+  if (!group || claimedSeat < 0) {
+    const created = await createOpenGroup(trenchId, dive);
+    await redis.hSetNX(`tv:seatlock:${created.groupId}`, '0', userKey);
+    await redis.expire(`tv:seatlock:${created.groupId}`, TRENCH_KEY_TTL_SEC);
+    group = created;
+    claimedSeat = 0;
+  }
+
+  const { seekTargets, seekTargetMeta } = await buildSeekFourTargetsForPlayer({
+    dive,
+    cohortGroup: group,
+    mySeatIndex: claimedSeat,
+    userKey,
+    username,
+    ...(priorityByKind ? { priorityByKind } : {}),
+  });
+
+  const now = Date.now();
+  const seat = group.seats[claimedSeat]!;
+  seat.humanUserKey = userKey;
+  seat.humanUsername = username;
+  seat.joinedAtMs = now;
+  seat.seekStartedAtMs = now;
+  seat.phaseMode = 'seek_first';
+  seat.seekTargets = seekTargets;
+  seat.seekTargetMeta = seekTargetMeta;
+  seat.foundTargetSeats = [];
+  seat.rehiddenPlacements = {};
+  seat.rehiddenRelicIds = [];
+  seat.placementIsHuman = false;
+  seat.completedAtMs = null;
+  seat.challengeHostUsername = challengeHostUsername ?? null;
+  seat.challengeNote = challengeNote ?? null;
+
+  await saveSeatRecord(group.groupId, seat);
+
+  const freshest = (await loadGroup(group.groupId)) ?? group;
+  const activeRefKey = `tv:uactive:${trenchId}:${userKey}`;
+  const openKey = `tv:open:${trenchId}`;
+  const nextHumanCount = countHumans(freshest);
+
+  const ops: Promise<unknown>[] = [
+    redis.set(activeRefKey, JSON.stringify({ groupId: freshest.groupId, seatIndex: claimedSeat }), {
+      expiration: new Date(now + TRENCH_KEY_TTL_SEC * 1000),
+    }),
+  ];
+  if (nextHumanCount >= GROUP_MAX_PLAYERS) {
+    ops.push(redis.zRem(openKey, [freshest.groupId]));
+  } else {
+    ops.push(
+      redis.zAdd(openKey, {
+        member: freshest.groupId,
+        score: openSortScore(nextHumanCount, freshest.groupSeq),
+      })
+    );
+  }
+  await Promise.all(ops);
+
+  return { group: freshest, seatIndex: claimedSeat };
+}
+
 async function recordHideToTrenchPool(
   trenchId: string,
   userKey: string,
@@ -580,6 +1022,100 @@ function buildActiveGroupSession(
     options?.isCounterHunt && options.counterHuntSeats && options.counterHuntSeats.length > 0
   );
   const counterHuntSeats = isCounterHunt ? [...(options?.counterHuntSeats ?? [])] : [];
+  const isSeekFirst = mySeat.phaseMode === 'seek_first' && Array.isArray(mySeat.seekTargets) && mySeat.seekTargets.length === 4;
+
+  if (isSeekFirst && !isCounterHunt) {
+    const seekTargets = mySeat.seekTargets!;
+    const foundSet = new Set(mySeat.foundTargetSeats);
+    const rehiddenMap = mySeat.rehiddenPlacements ?? {};
+    const hiddenSeatIndices = Object.keys(rehiddenMap)
+      .map((k) => Number.parseInt(k, 10))
+      .filter((n) => Number.isFinite(n) && n >= 0 && n < GROUP_MAX_PLAYERS);
+    const myHiddenPlacements = hiddenSeatIndices.map((idx) => ({ ...rehiddenMap[String(idx)]! }));
+
+    // Step 1: Seek all 4 relics -> Step 2: Re-Hide 1..4 relics -> Completed
+    const phase: 'hide' | 'seek' | 'completed' =
+      mySeat.completedAtMs !== null
+        ? 'completed'
+        : mySeat.foundTargetSeats.length < GROUP_MAX_PLAYERS
+          ? 'seek'
+          : 'hide';
+
+    // ONLY reveal hider usernames for relics ALREADY uncovered by this diver (zero pre-find bot/human leak!)
+    const revealedHiders: RevealedRelicHider[] = [];
+    const metaMap = mySeat.seekTargetMeta ?? {};
+    for (const foundIdx of mySeat.foundTargetSeats) {
+      const m = metaMap[String(foundIdx)];
+      const p = seekTargets.find((t) => t.seatIndex === foundIdx);
+      if (m && m.hiderUsername && p) {
+        revealedHiders.push({
+          seatIndex: foundIdx,
+          kind: p.kind,
+          username: m.hiderUsername,
+          teaseNote: m.teaseNote,
+          depthMeters: Math.round(Math.max(4, -p.y)),
+          zoneHint: p.zoneHint,
+          ...(m.trenchId && m.trenchId !== group.trenchId ? { isFromEarlierWindow: true } : {}),
+        });
+      }
+    }
+
+    const ghostTrails: GhostTrailRecord[] = group.seats
+      .filter(
+        (s) =>
+          s.seatIndex !== mySeatIndex &&
+          s.humanUsername &&
+          Array.isArray(s.ghostTrail) &&
+          s.ghostTrail.length >= 2
+      )
+      .map((s) => ({
+        seatIndex: s.seatIndex,
+        username: s.humanUsername as string,
+        points: s.ghostTrail!.slice(0, 16),
+      }));
+
+    // Pick next unhidden relic to hold in Step 2 (preferring one whose rival you just cracked!)
+    let activeHideSeat = mySeatIndex;
+    if (phase === 'hide') {
+      const crackedFirst = revealedHiders.find((r) => !hiddenSeatIndices.includes(r.seatIndex));
+      const anyUnhidden = [0, 1, 2, 3].find((i) => !hiddenSeatIndices.includes(i));
+      activeHideSeat = crackedFirst?.seatIndex ?? anyUnhidden ?? mySeatIndex;
+    }
+
+    const craftSum = myHiddenPlacements.reduce((acc, p, idx) => {
+      return acc + (idx === 0 ? p.craftScore : Math.round(p.craftScore * 0.35));
+    }, 0);
+    const totalScore =
+      mySeat.seekTotalScore + craftSum + mySeat.hideDefenseScore + (mySeat.counterHuntBonusTotal ?? 0);
+
+    return {
+      trenchId: group.trenchId,
+      groupId: group.groupId,
+      groupName: group.groupName,
+      mySeatIndex: activeHideSeat,
+      myArtifactKind: getArtifactForSeat(activeHideSeat).id,
+      phase,
+      humanMembers,
+      openSeatsCount: Math.max(0, GROUP_MAX_PLAYERS - humanMembers.length),
+      myPlacement: myHiddenPlacements[myHiddenPlacements.length - 1] ?? null,
+      myHiddenPlacements,
+      hiddenSeatIndices,
+      totalTargets: GROUP_MAX_PLAYERS,
+      targetPlacements: seekTargets.map((p) => ({ ...p })),
+      revealedHiders,
+      foundSeatIndices: [...foundSet],
+      tippedSeatIndices: [...(mySeat.tippedSeats ?? [])],
+      bottles: group.bottles,
+      ghostTrails,
+      ...(mySeat.challengeHostUsername ? { challengeHostUsername: mySeat.challengeHostUsername } : {}),
+      ...(mySeat.challengeNote ? { challengeNote: mySeat.challengeNote } : {}),
+      seekStartedAtMs: mySeat.seekStartedAtMs,
+      sonarPingsUsed: mySeat.sonarPingsUsed,
+      hideDefenseScore: mySeat.hideDefenseScore,
+      seekTotalScore: mySeat.seekTotalScore,
+      totalScore,
+    };
+  }
 
   const phase: 'hide' | 'seek' | 'completed' = isCounterHunt
     ? 'seek'
@@ -641,6 +1177,7 @@ function buildActiveGroupSession(
     humanMembers,
     openSeatsCount: Math.max(0, GROUP_MAX_PLAYERS - humanMembers.length),
     myPlacement: mySeat.placementIsHuman ? { ...mySeat.placement } : null,
+    totalTargets: targetSeats.length,
     targetPlacements,
     targetHiders,
     foundSeatIndices,
@@ -1239,13 +1776,41 @@ async function listCounterHuntOpportunities(
       continue;
     }
     const mySeatIdx = grp.seats.findIndex((s) => s.humanUserKey === userKey);
+    const ts = Number.parseInt(rawMap[gid] ?? '0', 10) || grp.createdAtMs;
+
     if (mySeatIdx < 0) {
-      staleIds.push(gid);
+      // Cross-cohort Counter-Hunt: another diver found one of our relics and re-hid it in their own dive!
+      const rehideHiders: CounterHuntOpportunity['newHiders'] = [];
+      for (const s of grp.seats) {
+        if (!s.humanUserKey || s.humanUserKey === userKey || !s.humanUsername) continue;
+        const placements = Object.values(s.rehiddenPlacements ?? {});
+        const list = placements.length > 0 ? placements : s.placementIsHuman ? [s.placement] : [];
+        for (const p of list) {
+          rehideHiders.push({
+            seatIndex: p.seatIndex,
+            username: s.humanUsername,
+            kind: p.kind,
+            depthMeters: Math.round(Math.max(4, -p.y)),
+            zoneHint: p.zoneHint,
+          });
+        }
+      }
+      if (rehideHiders.length === 0) {
+        staleIds.push(gid);
+        continue;
+      }
+      results.push({
+        groupId: grp.groupId,
+        groupName: grp.groupName,
+        trenchId: grp.trenchId,
+        newHiders: rehideHiders.slice(0, 4),
+        createdAtMs: ts,
+      });
       continue;
     }
     const mySeat = grp.seats[mySeatIdx]!;
     if (mySeat.completedAtMs === null) {
-      // Wait until their initial seek finishes before surfacing as Counter-Hunt
+      // Wait until their initial run finishes before surfacing as Counter-Hunt
       continue;
     }
     const pendingSeats = findPendingCounterHuntSeats({
@@ -1272,7 +1837,6 @@ async function listCounterHuntOpportunities(
       staleIds.push(gid);
       continue;
     }
-    const ts = Number.parseInt(rawMap[gid] ?? '0', 10) || grp.createdAtMs;
     results.push({
       groupId: grp.groupId,
       groupName: grp.groupName,
@@ -2088,8 +2652,420 @@ api.post('/group/join', async (c) => {
   }
 });
 
-api.post('/group/hide', async (c) => {
+/**
+ * Finalizes a Seek-4-then-Re-Hide dive once the diver has uncovered all 4 relics
+ * and re-hidden at least 1 relic into the Persistent Living Relic Vault.
+ */
+async function finalizeSeekFirstDive(params: {
+  postId: string;
+  subredditName: string | undefined;
+  userId: string | undefined;
+  userKey: string;
+  username: string;
+  trench: ReturnType<typeof getTrenchSlotInfo>;
+  dive: DailyDiveSpec;
+  group: GroupRecord;
+  seatIdx: number;
+  teaseNote?: string | null;
+}): Promise<{
+  breakdown: ReturnType<typeof calculateGroupScore>;
+  shareText: string;
+  isNewTrenchBest: boolean;
+  isNewTrenchCrown: boolean;
+  crackedHiders: RevealedRelicHider[];
+  placedRelicIds: string[];
+  player: DiverTrenchStats;
+  honors: DiverHonorsState;
+  newlyEarnedHonors: RedditHonorId[];
+  trenchLeaderboard: LeaderboardEntry[];
+  cumulativeLeaderboard: LeaderboardEntry[];
+  weeklyLeaderboard: LeaderboardEntry[];
+  openGroups: OpenGroupSummary[];
+  closestRivals: RankedRivalPeer[];
+  huntInvites: HuntInviteSummary[];
+  counterHunts: CounterHuntOpportunity[];
+}> {
+  const {
+    postId,
+    subredditName,
+    userId,
+    userKey,
+    username,
+    trench,
+    dive,
+    group,
+    seatIdx,
+    teaseNote,
+  } = params;
+  const mySeat = group.seats[seatIdx]!;
+  const cleanTease =
+    typeof teaseNote === 'string' ? teaseNote.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+
+  const placedRelicRefs = mySeat.rehiddenRelicIds ?? [];
+  if (cleanTease.length > 0 && placedRelicRefs.length > 0) {
+    await Promise.all(
+      placedRelicRefs.map((ref) => updateVaultRelicTease(ref.kind, ref.relicId, cleanTease))
+    );
+  }
+
+  const rehiddenList = Object.values(mySeat.rehiddenPlacements ?? {});
+  const totalCraft = rehiddenList.reduce(
+    (sum, p, i) => sum + (i === 0 ? p.craftScore : Math.round(p.craftScore * 0.35)),
+    0
+  );
+  const firstRehidden = rehiddenList[0] ?? mySeat.placement;
+  const firstSeatIdx = firstRehidden?.seatIndex ?? seatIdx;
+
+  const isFirstFinish = mySeat.completedAtMs === null;
+  if (isFirstFinish) {
+    mySeat.completedAtMs = Date.now();
+  }
+
+  const prevSeekTotal = mySeat.seekTotalScore;
+  const computed = calculateGroupScore({
+    mySeatIndex: firstSeatIdx,
+    foundCount: Math.max(mySeat.foundTargetSeats.length, GROUP_MAX_PLAYERS),
+    targetCount: GROUP_MAX_PLAYERS,
+    seekTimeSec: mySeat.seekTimeSec || 45,
+    sonarPingsUsed: mySeat.sonarPingsUsed,
+    hideCraftScore: Math.max(totalCraft, mySeat.placementIsHuman ? mySeat.placement.craftScore : 0),
+    hideDefenseScore: mySeat.hideDefenseScore,
+    completedAll: true,
+    modifierBonus: dive.modifier.completionBonusPts + (mySeat.counterHuntBonusTotal ?? 0),
+    bountyBonus: mySeat.challengeHostUsername ? 250 : 0,
+  });
+  mySeat.seekTotalScore = computed.seekTotalScore;
+  await saveSeatRecord(group.groupId, mySeat);
+
+  const deltaPts = isFirstFinish
+    ? Math.max(0, computed.seekTotalScore - prevSeekTotal) + Math.max(0, totalCraft)
+    : 0;
+  const boards = await updatePlayerScoreBoards({
+    trenchId: group.trenchId,
+    dateKey: dive.dateKey,
+    userKey,
+    username,
+    groupTotalScore: computed.totalScore,
+    deltaIncrementalScore: deltaPts,
+    hideScore: computed.hideTotalScore,
+    medal: computed.rank,
+    groupsCompletedIncrement: isFirstFinish ? 1 : 0,
+  });
+
+  if (boards.isNewTrenchCrown && boards.dethronedUsername && isRedditPostId(postId)) {
+    void maybeNotifyCrownDethroned({
+      postId,
+      trenchId: group.trenchId,
+      trenchName: dive.trenchName,
+      prevLeaderUsername: boards.dethronedUsername,
+      newLeaderUsername: username,
+      newScore: computed.totalScore,
+      prevScore: boards.dethronedScore,
+    });
+  }
+
+  await redis.del(`tv:uactive:${group.trenchId}:${userKey}`);
+  const doneKey = `tv:ubdone:${group.trenchId}:${userKey}`;
+  await Promise.all([
+    redis.hSet(doneKey, { [group.groupId]: '1' }),
+    redis.expire(doneKey, TRENCH_KEY_TTL_SEC),
+  ]);
+
+  const streakInfo = await updateDiverStreakAndPassport(userKey, dive.dateKey, dive.biome);
+
+  // Collect all real Redditors whose relics this player cracked during Step 1!
+  const crackedHiders: RevealedRelicHider[] = [];
+  const metaMap = mySeat.seekTargetMeta ?? {};
+  const targets = mySeat.seekTargets ?? [];
+  for (const foundIdx of mySeat.foundTargetSeats) {
+    const m = metaMap[String(foundIdx)];
+    const p = targets.find((t) => t.seatIndex === foundIdx);
+    if (m && m.hiderUsername && p) {
+      crackedHiders.push({
+        seatIndex: foundIdx,
+        kind: p.kind,
+        username: m.hiderUsername,
+        teaseNote: m.teaseNote,
+        depthMeters: Math.round(Math.max(4, -p.y)),
+        zoneHint: p.zoneHint,
+        ...(m.trenchId && m.trenchId !== group.trenchId ? { isFromEarlierWindow: true } : {}),
+      });
+    }
+  }
+  const crackedNames = Array.from(new Set(crackedHiders.map((h) => h.username)));
+
+  const shareText = buildGroupShareText({
+    dive,
+    groupName: dive.trenchName,
+    mySeatIndex: firstSeatIdx,
+    teammates: crackedNames,
+    seekTimeSec: mySeat.seekTimeSec || 45,
+    sonarPingsUsed: mySeat.sonarPingsUsed,
+    breakdown: computed,
+    placementHint: firstRehidden
+      ? {
+          surfaceType: firstRehidden.surfaceType,
+          depthMeters: Math.round(Math.max(4, -firstRehidden.y)),
+          zoneHint: firstRehidden.zoneHint,
+        }
+      : null,
+    customQuip: cleanTease || null,
+  });
+
+  let honors = await getDiverHonorsState(userKey, username, userId);
+  const honorEval = evaluateExceptionalHonors({
+    prevEarned: honors.earnedHonors,
+    breakdown: computed,
+    isNewTrenchCrown: boards.isNewTrenchCrown,
+    currentStreakDays: streakInfo.currentStreakDays,
+    biomesVisitedCount: streakInfo.visitedBiomes.length,
+    crackedBounty: Boolean(mySeat.challengeHostUsername),
+  });
+  if (honorEval.newlyEarned.length > 0) {
+    honors = { ...honors, earnedHonors: honorEval.earnedHonors };
+    await redis.hSet(`tv:honors:${userKey}`, {
+      earned: JSON.stringify(honorEval.earnedHonors),
+    });
+  }
+
+  if (boards.isNewTrenchCrown) {
+    void recordStartupActivity(group.trenchId, {
+      username,
+      kind: 'crown',
+      text: `stole the #1 Reef Crown with ${computed.totalScore.toLocaleString()} pts! 👑`,
+    });
+  } else {
+    void recordStartupActivity(group.trenchId, {
+      username,
+      kind: 'complete',
+      text: `found all 4 relics in ${Math.round(mySeat.seekTimeSec || 45)}s & re-hid ${rehiddenList.length} (${computed.rank}-Rank · ${computed.totalScore.toLocaleString()} pts)`,
+    });
+  }
+
+  if (boards.isNewTrenchCrown && subredditName && username !== 'diver' && isRedditPostId(postId)) {
+    void reddit
+      .setPostFlair({
+        subredditName,
+        postId,
+        text: `👑 Reef #1: u/${username} (${computed.totalScore.toLocaleString()} pts)`,
+        backgroundColor: '#0ea5e9',
+        textColor: 'light',
+      })
+      .catch(() => {});
+  }
+
+  const weekKeyNow = getUtcWeekKey(trench.dateKey);
+  const [player, openGroups, closestPeerInfo, counterHunts] = await Promise.all([
+    getDiverTrenchStats(group.trenchId, dive.dateKey, userKey, username),
+    ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+    getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKeyNow, username),
+    listCounterHuntOpportunities(trench.trenchId, userKey),
+  ]);
+  const huntInvites = await listRelevantHuntInvites({
+    trenchId: trench.trenchId,
+    dateKey: trench.dateKey,
+    weekKey: weekKeyNow,
+    username,
+    userKey,
+    preloadedLadder: closestPeerInfo.ladder,
+  });
+
+  return {
+    breakdown: computed,
+    shareText,
+    isNewTrenchBest: boards.isNewTrenchBest,
+    isNewTrenchCrown: boards.isNewTrenchCrown,
+    crackedHiders,
+    placedRelicIds: placedRelicRefs.map((r) => r.relicId),
+    player,
+    honors,
+    newlyEarnedHonors: honorEval.newlyEarned,
+    trenchLeaderboard: boards.trenchLeaderboard,
+    cumulativeLeaderboard: boards.cumulativeLeaderboard,
+    weeklyLeaderboard: boards.weeklyLeaderboard,
+    openGroups,
+    closestRivals: closestPeerInfo.rivals,
+    huntInvites,
+    counterHunts,
+  };
+}
+
+api.post('/dive/new', async (c) => {
   const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const weekKey = getUtcWeekKey(trench.dateKey);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    void recordUsernameToUserId(username, userId);
+
+    const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
+    if (existingActive) {
+      await vacateOrSuspendActiveSeat(trench.trenchId, userKey, existingActive);
+      await redis.del(`tv:uactive:${trench.trenchId}:${userKey}`);
+    }
+
+    const started = await startFreshSeekFirstDive({
+      trenchId: trench.trenchId,
+      dive,
+      userKey,
+      username,
+    });
+
+    const [closestPeerInfo, counterHunts] = await Promise.all([
+      getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKey, username),
+      listCounterHuntOpportunities(trench.trenchId, userKey),
+    ]);
+    const huntInvites = await listRelevantHuntInvites({
+      trenchId: trench.trenchId,
+      dateKey: trench.dateKey,
+      weekKey,
+      username,
+      userKey,
+      preloadedLadder: closestPeerInfo.ladder,
+    });
+
+    return c.json<StartNewDiveResponse>({
+      type: 'start-new-dive',
+      ok: true,
+      activeGroup: buildActiveGroupSession(started.group, started.seatIndex),
+      closestRivals: closestPeerInfo.rivals,
+      huntInvites,
+      counterHunts,
+    });
+  } catch (error) {
+    console.error('API /dive/new error:', error);
+    return c.json<ErrorResponse>(
+      {
+        status: 'error',
+        message: error instanceof Error ? error.message : 'Failed to start dive',
+      },
+      500
+    );
+  }
+});
+
+api.post('/group/finish', async (c) => {
+  const { postId, subredditName, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const body = await c.req.json<FinishDiveRequest>();
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+
+    const group = await loadGroup(body.groupId);
+    if (!group) {
+      return c.json<ErrorResponse>({ status: 'error', message: 'Dive session not found' }, 404);
+    }
+    const seatIdx = group.seats.findIndex((s) => s.humanUserKey === userKey);
+    if (seatIdx < 0) {
+      return c.json<ErrorResponse>({ status: 'error', message: 'Not in this dive session' }, 403);
+    }
+    const mySeat = group.seats[seatIdx]!;
+    const hiddenCount = Object.keys(mySeat.rehiddenPlacements ?? {}).length;
+    if (hiddenCount === 0 && !mySeat.placementIsHuman) {
+      return c.json<ErrorResponse>(
+        { status: 'error', message: 'Hide at least 1 relic before finishing!' },
+        400
+      );
+    }
+
+    const res = await finalizeSeekFirstDive({
+      postId,
+      subredditName,
+      userId,
+      userKey,
+      username,
+      trench,
+      dive,
+      group,
+      seatIdx,
+      teaseNote: body.teaseNote ?? null,
+    });
+
+    return c.json<FinishDiveResponse>({
+      type: 'finish-dive',
+      ok: true,
+      breakdown: res.breakdown,
+      shareText: res.shareText,
+      isNewTrenchBest: res.isNewTrenchBest,
+      isNewTrenchCrown: res.isNewTrenchCrown,
+      crackedHiders: res.crackedHiders,
+      placedRelicIds: res.placedRelicIds,
+      player: res.player,
+      honors: res.honors,
+      newlyEarnedHonors: res.newlyEarnedHonors,
+      trenchLeaderboard: res.trenchLeaderboard,
+      cumulativeLeaderboard: res.cumulativeLeaderboard,
+      weeklyLeaderboard: res.weeklyLeaderboard,
+      closestRivals: res.closestRivals,
+      huntInvites: res.huntInvites,
+      counterHunts: res.counterHunts,
+    });
+  } catch (error) {
+    console.error('API /group/finish error:', error);
+    return c.json<ErrorResponse>(
+      {
+        status: 'error',
+        message: error instanceof Error ? error.message : 'Failed to finish dive',
+      },
+      500
+    );
+  }
+});
+
+api.post('/relic/tease', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const body = await c.req.json<UpdateTeaseRequest>();
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const cleanTease = (body.teaseNote ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const group = await loadGroup(body.groupId);
+    if (!group) {
+      return c.json<UpdateTeaseResponse>({
+        type: 'update-tease',
+        ok: false,
+        message: 'Could not find that dive session.',
+      });
+    }
+    const mySeat = group.seats.find((s) => s.humanUserKey === userKey);
+    const refs = mySeat?.rehiddenRelicIds ?? [];
+    if (refs.length === 0) {
+      return c.json<UpdateTeaseResponse>({
+        type: 'update-tease',
+        ok: false,
+        message: 'Hide a relic first to attach a tease message!',
+      });
+    }
+    await Promise.all(refs.map((r) => updateVaultRelicTease(r.kind, r.relicId, cleanTease)));
+    return c.json<UpdateTeaseResponse>({
+      type: 'update-tease',
+      ok: true,
+      message: '😈 Ragebait taunt attached — the next diver who finds your relic will see it!',
+    });
+  } catch (error) {
+    console.error('API /relic/tease error:', error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: 'Failed to save tease message' },
+      500
+    );
+  }
+});
+
+api.post('/group/hide', async (c) => {
+  const { postId, subredditName, userId } = context;
   if (!postId) {
     return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
   }
@@ -2103,24 +3079,34 @@ api.post('/group/hide', async (c) => {
 
     const group = await loadGroup(body.groupId);
     if (!group) {
-      return c.json<ErrorResponse>({ status: 'error', message: 'Squad not found' }, 404);
+      return c.json<ErrorResponse>({ status: 'error', message: 'Dive session not found' }, 404);
     }
 
     const seatIdx = group.seats.findIndex((s) => s.humanUserKey === userKey);
     if (seatIdx < 0) {
-      return c.json<ErrorResponse>({ status: 'error', message: 'You are not in this squad' }, 403);
+      return c.json<ErrorResponse>({ status: 'error', message: 'You are not in this dive' }, 403);
     }
 
     const mySeat = group.seats[seatIdx]!;
+    const isSeekFirst = mySeat.phaseMode === 'seek_first';
+    const hideSeatIdx =
+      isSeekFirst && typeof body.seatIndex === 'number'
+        ? Math.max(0, Math.min(GROUP_MAX_PLAYERS - 1, Math.round(body.seatIndex)))
+        : seatIdx;
+    const hideKind = getArtifactForSeat(hideSeatIdx).id;
+
     const p = body.placement;
-    const otherPlacements = group.seats
-      .filter((s) => s.seatIndex !== seatIdx)
-      .map((s) => s.placement);
+    const otherPlacements = isSeekFirst
+      ? Object.entries(mySeat.rehiddenPlacements ?? {})
+          .filter(([k]) => Number.parseInt(k, 10) !== hideSeatIdx)
+          .map(([, val]) => val)
+      : group.seats.filter((s) => s.seatIndex !== seatIdx).map((s) => s.placement);
+
     const check = validateArtifactPlacement(
       { x: p.x, y: p.y, z: p.z },
       dive,
       otherPlacements,
-      seatIdx
+      hideSeatIdx
     );
     if (!check.valid) {
       return c.json<ErrorResponse>(
@@ -2136,8 +3122,8 @@ api.post('/group/hide', async (c) => {
     const surfaceType = normalizeSurfaceType(p.surfaceType);
 
     const sanitizedPlacement: ArtifactPlacement = {
-      seatIndex: seatIdx,
-      kind: mySeat.kind,
+      seatIndex: hideSeatIdx,
+      kind: hideKind,
       x: Number(p.x.toFixed(2)),
       y: Number(p.y.toFixed(2)),
       z: Number(p.z.toFixed(2)),
@@ -2151,17 +3137,49 @@ api.post('/group/hide', async (c) => {
     };
     sanitizedPlacement.craftScore = computeHideCraftScore(sanitizedPlacement, dive);
 
+    const now = Date.now();
+    const cleanTease =
+      typeof body.teaseNote === 'string'
+        ? body.teaseNote.replace(/\s+/g, ' ').trim().slice(0, 120)
+        : '';
+
     const prevHideCraft = mySeat.placementIsHuman ? mySeat.placement.craftScore : 0;
     mySeat.placement = sanitizedPlacement;
     mySeat.placementIsHuman = true;
     mySeat.poolSourceUsername = null;
-    mySeat.hideSubmittedAtMs = Date.now();
+    mySeat.hideSubmittedAtMs = now;
     if (!mySeat.seekStartedAtMs) {
-      mySeat.seekStartedAtMs = mySeat.hideSubmittedAtMs;
+      mySeat.seekStartedAtMs = now;
+    }
+
+    // Always store in the Persistent Living Relic Vault (NO TTL — persists across windows & days until found!)
+    const relicId = `${group.trenchId}:${group.groupId}:${hideSeatIdx}:${now}`;
+    const vaultRecord: PersistentRelicRecord = {
+      relicId,
+      kind: hideKind,
+      seatIndex: hideSeatIdx,
+      hiderUserKey: userKey,
+      hiderUsername: username,
+      teaseNote: cleanTease,
+      placement: sanitizedPlacement,
+      trenchId: group.trenchId,
+      sourceGroupId: group.groupId,
+      placedAtMs: now,
+      findsCount: 0,
+    };
+    await saveRelicToPersistentVault(vaultRecord);
+
+    if (isSeekFirst) {
+      if (!mySeat.rehiddenPlacements) mySeat.rehiddenPlacements = {};
+      if (!mySeat.rehiddenRelicIds) mySeat.rehiddenRelicIds = [];
+      mySeat.rehiddenPlacements[String(hideSeatIdx)] = sanitizedPlacement;
+      mySeat.rehiddenRelicIds = [
+        ...mySeat.rehiddenRelicIds.filter((r) => r.kind !== hideKind),
+        { kind: hideKind, relicId },
+      ];
     }
 
     await saveSeatRecord(group.groupId, mySeat);
-    await hydrateBotSeatsFromTrenchPool(group, userKey);
     void recordHideToTrenchPool(group.trenchId, userKey, username, sanitizedPlacement).catch(() => {});
     void upsertBountySpot(group.trenchId, group, mySeat).catch(() => {});
     void registerCounterHuntsForEarlierMates({
@@ -2171,12 +3189,105 @@ api.post('/group/hide', async (c) => {
       newHiderKey: userKey,
       newHiderUsername: username,
     }).catch(() => {});
-    const artMeta = ARTIFACT_CATALOG[mySeat.kind];
+
+    // Notify any real player whose relic we just cracked & re-hid!
+    const artMeta = ARTIFACT_CATALOG[hideKind];
+    if (isSeekFirst && isRedditPostId(postId)) {
+      const crackedMeta = mySeat.seekTargetMeta?.[String(hideSeatIdx)];
+      if (
+        crackedMeta &&
+        crackedMeta.hiderUserKey &&
+        crackedMeta.hiderUserKey !== userKey
+      ) {
+        const chKey = `tv:uchunts:${group.trenchId}:${crackedMeta.hiderUserKey}`;
+        void Promise.all([
+          redis.hSet(chKey, { [group.groupId]: String(now) }),
+          redis.expire(chKey, TRENCH_KEY_TTL_SEC),
+        ]).catch(() => {});
+        void maybeNotifyHider({
+          postId,
+          groupId: group.groupId,
+          targetUserKey: crackedMeta.hiderUserKey,
+          kindTag: `rehide_${hideSeatIdx}_${now}`,
+          title: `😈 u/${username} found your ${artMeta.emoji} & re-hid it!`,
+          body: cleanTease
+            ? `u/${username} says: "${cleanTease}" — tap to hunt their new spot!`
+            : `u/${username} tucked ${artMeta.emoji} ${artMeta.shortName} somewhere new (${sanitizedPlacement.craftScore} craft) — tap to hunt it back!`,
+          directPostLink: true,
+        });
+      }
+    }
+
     void recordStartupActivity(group.trenchId, {
       username,
       kind: 'hide',
       text: `hid ${artMeta.emoji} ${artMeta.shortName} ${Math.round(Math.max(4, -sanitizedPlacement.y))}m deep (${sanitizedPlacement.craftScore} craft) — dares you to find it`,
     });
+
+    if (isSeekFirst) {
+      const hiddenCount = Object.keys(mySeat.rehiddenPlacements ?? {}).length;
+      if (hiddenCount >= GROUP_MAX_PLAYERS) {
+        const fin = await finalizeSeekFirstDive({
+          postId,
+          subredditName,
+          userId,
+          userKey,
+          username,
+          trench,
+          dive,
+          group,
+          seatIdx,
+          teaseNote: cleanTease || null,
+        });
+        return c.json<SubmitHideResponse>({
+          type: 'submit-hide',
+          ok: true,
+          canFinishNow: true,
+          completedMatch: true,
+          placedRelicId: relicId,
+          activeGroup: buildActiveGroupSession(group, seatIdx),
+          breakdown: fin.breakdown,
+          shareText: fin.shareText,
+          isNewTrenchBest: fin.isNewTrenchBest,
+          isNewTrenchCrown: fin.isNewTrenchCrown,
+          honors: fin.honors,
+          newlyEarnedHonors: fin.newlyEarnedHonors,
+          crackedHiders: fin.crackedHiders,
+          player: fin.player,
+          trenchLeaderboard: fin.trenchLeaderboard,
+          cumulativeLeaderboard: fin.cumulativeLeaderboard,
+          weeklyLeaderboard: fin.weeklyLeaderboard,
+          openGroups: fin.openGroups,
+          closestRivals: fin.closestRivals,
+          huntInvites: fin.huntInvites,
+          counterHunts: fin.counterHunts,
+        });
+      }
+
+      const [player, tLb, cLb, wLb] = await Promise.all([
+        getDiverTrenchStats(group.trenchId, dive.dateKey, userKey, username),
+        readLeaderboard(`tv:trench_lb:${group.trenchId}`, `tv:trench_meta:${group.trenchId}`),
+        readLeaderboard(`tv:cumul_lb:${dive.dateKey}`, `tv:cumul_meta:${dive.dateKey}`),
+        readLeaderboard(
+          `tv:week_lb:${getUtcWeekKey(dive.dateKey)}`,
+          `tv:week_meta:${getUtcWeekKey(dive.dateKey)}`
+        ),
+      ]);
+      return c.json<SubmitHideResponse>({
+        type: 'submit-hide',
+        ok: true,
+        canFinishNow: true,
+        completedMatch: false,
+        placedRelicId: relicId,
+        activeGroup: buildActiveGroupSession(group, seatIdx),
+        player,
+        trenchLeaderboard: tLb,
+        cumulativeLeaderboard: cLb,
+        weeklyLeaderboard: wLb,
+      });
+    }
+
+    await hydrateBotSeatsFromTrenchPool(group, userKey);
 
     const craftDelta = Math.max(0, sanitizedPlacement.craftScore - prevHideCraft);
     const hideScoreNow = sanitizedPlacement.craftScore + mySeat.hideDefenseScore;
@@ -2217,6 +3328,7 @@ api.post('/group/hide', async (c) => {
     return c.json<SubmitHideResponse>({
       type: 'submit-hide',
       ok: true,
+      placedRelicId: relicId,
       activeGroup: buildActiveGroupSession(group, seatIdx),
       player,
       trenchLeaderboard: boards.trenchLeaderboard,
@@ -2353,12 +3465,173 @@ api.post('/group/found', async (c) => {
       return c.json<ErrorResponse>({ status: 'error', message: 'Not in this squad' }, 403);
     }
 
+    const mySeat = group.seats[mySeatIdx]!;
+    const isSeekFirst =
+      mySeat.phaseMode === 'seek_first' &&
+      Array.isArray(mySeat.seekTargets) &&
+      mySeat.seekTargets.length === GROUP_MAX_PLAYERS &&
+      mySeat.completedAtMs === null;
+
     const targetIdx = Math.round(body.targetSeatIndex);
-    if (targetIdx < 0 || targetIdx >= GROUP_MAX_PLAYERS || targetIdx === mySeatIdx) {
+    if (
+      targetIdx < 0 ||
+      targetIdx >= GROUP_MAX_PLAYERS ||
+      (!isSeekFirst && targetIdx === mySeatIdx)
+    ) {
       return c.json<ErrorResponse>({ status: 'error', message: 'Invalid target artifact' }, 400);
     }
 
-    const mySeat = group.seats[mySeatIdx]!;
+    if (isSeekFirst) {
+      const rawElapsed = Math.max(1, Math.min(3600, Number(body.seekElapsedSec) || 0));
+      const serverMinElapsed = mySeat.seekStartedAtMs
+        ? Math.max(1, (Date.now() - mySeat.seekStartedAtMs) / 1000 - 4)
+        : 1;
+      const elapsedSec = Number(Math.max(rawElapsed, serverMinElapsed).toFixed(1));
+      const pings = Math.max(
+        mySeat.sonarPingsUsed,
+        Math.min(99, Math.round(body.sonarPingsUsed) || 0)
+      );
+      mySeat.sonarPingsUsed = pings;
+      mySeat.seekTimeSec = Math.max(mySeat.seekTimeSec, elapsedSec);
+
+      const wasAlreadyFound = mySeat.foundTargetSeats.includes(targetIdx);
+      if (!wasAlreadyFound) {
+        mySeat.foundTargetSeats.push(targetIdx);
+      }
+
+      if (Array.isArray(body.ghostTrailPoints) && body.ghostTrailPoints.length >= 2) {
+        const sanitizedTrail: Array<[number, number, number]> = [];
+        for (const pt of body.ghostTrailPoints.slice(0, 16)) {
+          if (
+            Array.isArray(pt) &&
+            pt.length === 3 &&
+            Number.isFinite(pt[0]) &&
+            Number.isFinite(pt[1]) &&
+            Number.isFinite(pt[2])
+          ) {
+            sanitizedTrail.push([
+              Number(Math.max(-WORLD_HALF_X, Math.min(WORLD_HALF_X, pt[0])).toFixed(1)),
+              Number(Math.max(-54, Math.min(SURFACE_Y - 1, pt[1])).toFixed(1)),
+              Number(Math.max(-WORLD_HALF_Z, Math.min(WORLD_HALF_Z, pt[2])).toFixed(1)),
+            ]);
+          }
+        }
+        if (sanitizedTrail.length >= 2) {
+          mySeat.ghostTrail = sanitizedTrail;
+        }
+      }
+
+      const targetPlacement = mySeat.seekTargets!.find((p) => p.seatIndex === targetIdx);
+      const targetMeta = mySeat.seekTargetMeta?.[String(targetIdx)];
+      let revealedHider: RevealedRelicHider | null = null;
+
+      if (targetMeta && targetMeta.hiderUsername && targetPlacement) {
+        revealedHider = {
+          seatIndex: targetIdx,
+          kind: targetPlacement.kind,
+          username: targetMeta.hiderUsername,
+          teaseNote: targetMeta.teaseNote,
+          depthMeters: Math.round(Math.max(4, -targetPlacement.y)),
+          zoneHint: targetPlacement.zoneHint,
+          ...(targetMeta.trenchId && targetMeta.trenchId !== group.trenchId
+            ? { isFromEarlierWindow: true }
+            : {}),
+        };
+
+        if (!wasAlreadyFound) {
+          if (targetMeta.relicId) {
+            void markVaultRelicFound(targetPlacement.kind, targetMeta.relicId).catch(() => {});
+            void redis
+              .hSet(`tv:urelicsdone:${userKey}`, { [targetMeta.relicId]: '1' })
+              .catch(() => {});
+          }
+          // Award real Hide Defense points to the original diver who hid this relic!
+          if (
+            targetMeta.hiderUserKey &&
+            targetMeta.hiderUserKey !== userKey &&
+            !mySeat.awardedDefenseToSeats.includes(targetIdx)
+          ) {
+            mySeat.awardedDefenseToSeats.push(targetIdx);
+            const defenseAward = computeSingleSeekDefenseAward(elapsedSec, pings);
+            void updatePlayerScoreBoards({
+              trenchId: group.trenchId,
+              dateKey: dive.dateKey,
+              userKey: targetMeta.hiderUserKey,
+              username: targetMeta.hiderUsername,
+              groupTotalScore: defenseAward,
+              deltaIncrementalScore: defenseAward,
+              hideScore: defenseAward,
+              medal: 'C',
+              groupsCompletedIncrement: 0,
+            }).catch(() => {});
+
+            if (isRedditPostId(postId)) {
+              const artDef = ARTIFACT_CATALOG[targetPlacement.kind];
+              const pingsText = pings >= 2 ? ` after burning ${pings} sonar pings` : '';
+              void maybeNotifyHider({
+                postId,
+                groupId: targetMeta.sourceGroupId ?? group.groupId,
+                targetUserKey: targetMeta.hiderUserKey,
+                kindTag: `cracked_${targetMeta.relicId ?? targetIdx}`,
+                title: `🎯 u/${username} found your ${artDef.emoji} (+${defenseAward} Defense Pts)`,
+                body: `u/${username} uncovered your ${artDef.shortName}${pingsText}! Check if they re-hid it to taunt you back.`,
+                directPostLink: true,
+              });
+            }
+          }
+        }
+      }
+
+      const readyToRehide = mySeat.foundTargetSeats.length >= GROUP_MAX_PLAYERS;
+      await saveSeatRecord(group.groupId, mySeat);
+
+      const weekKeyNow = getUtcWeekKey(trench.dateKey);
+      const [player, honors, tLb, cLb, wLb, openGroups, bounties, closestPeerInfo, counterHunts] =
+        await Promise.all([
+          getDiverTrenchStats(group.trenchId, dive.dateKey, userKey, username),
+          getDiverHonorsState(userKey, username, userId),
+          readLeaderboard(`tv:trench_lb:${group.trenchId}`, `tv:trench_meta:${group.trenchId}`),
+          readLeaderboard(`tv:cumul_lb:${dive.dateKey}`, `tv:cumul_meta:${dive.dateKey}`),
+          readLeaderboard(`tv:week_lb:${weekKeyNow}`, `tv:week_meta:${weekKeyNow}`),
+          ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+          listTopBounties(trench.trenchId, username, userKey),
+          getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKeyNow, username),
+          listCounterHuntOpportunities(trench.trenchId, userKey),
+        ]);
+      const huntInvites = await listRelevantHuntInvites({
+        trenchId: trench.trenchId,
+        dateKey: trench.dateKey,
+        weekKey: weekKeyNow,
+        username,
+        userKey,
+        preloadedLadder: closestPeerInfo.ladder,
+      });
+
+      return c.json<ReportFoundResponse>({
+        type: 'report-found',
+        ok: true,
+        activeGroup: buildActiveGroupSession(group, mySeatIdx),
+        completedMatch: false,
+        readyToRehide,
+        revealedHider,
+        isNewTrenchBest: false,
+        isNewTrenchCrown: false,
+        breakdown: null,
+        shareText: null,
+        player,
+        honors,
+        newlyEarnedHonors: [],
+        trenchLeaderboard: tLb,
+        cumulativeLeaderboard: cLb,
+        weeklyLeaderboard: wLb,
+        openGroups,
+        bounties,
+        closestRivals: closestPeerInfo.rivals,
+        huntInvites,
+        counterHunts,
+      });
+    }
+
     const targetSeat = group.seats[targetIdx]!;
     const isCounterHuntRun = mySeat.completedAtMs !== null;
 
@@ -2862,12 +4135,13 @@ api.post('/group/rate-hide', async (c) => {
     if (mySeatIdx < 0) {
       return c.json<ErrorResponse>({ status: 'error', message: 'Not in this squad' }, 403);
     }
+    const mySeat = group.seats[mySeatIdx]!;
+    const isSeekFirst = mySeat.phaseMode === 'seek_first';
     const targetIdx = Math.round(body.targetSeatIndex);
-    if (targetIdx < 0 || targetIdx >= GROUP_MAX_PLAYERS || targetIdx === mySeatIdx) {
-      return c.json<ErrorResponse>({ status: 'error', message: 'Invalid seat target' }, 400);
+    if (targetIdx < 0 || targetIdx >= GROUP_MAX_PLAYERS || (!isSeekFirst && targetIdx === mySeatIdx)) {
+      return c.json<ErrorResponse>({ status: 'error', message: 'Invalid target relic' }, 400);
     }
 
-    const mySeat = group.seats[mySeatIdx]!;
     const targetSeat = group.seats[targetIdx]!;
     const tipped = mySeat.tippedSeats ?? [];
     if (tipped.includes(targetIdx)) {
@@ -2885,7 +4159,36 @@ api.post('/group/rate-hide', async (c) => {
     await saveSeatRecord(group.groupId, mySeat);
 
     const TIP_BONUS = 150;
-    if (targetSeat.placementIsHuman && targetSeat.humanUserKey && targetSeat.humanUsername) {
+    let tippedName: string | null = null;
+    if (isSeekFirst) {
+      const seekMeta = mySeat.seekTargetMeta?.[String(targetIdx)];
+      if (seekMeta && seekMeta.hiderUserKey && seekMeta.hiderUsername && seekMeta.hiderUserKey !== userKey) {
+        tippedName = seekMeta.hiderUsername;
+        await updatePlayerScoreBoards({
+          trenchId: group.trenchId,
+          dateKey: dive.dateKey,
+          userKey: seekMeta.hiderUserKey,
+          username: seekMeta.hiderUsername,
+          groupTotalScore: TIP_BONUS,
+          deltaIncrementalScore: TIP_BONUS,
+          hideScore: TIP_BONUS,
+          medal: 'C',
+          groupsCompletedIncrement: 0,
+        });
+        if (isRedditPostId(postId)) {
+          void maybeNotifyHider({
+            postId,
+            groupId: seekMeta.sourceGroupId ?? group.groupId,
+            targetUserKey: seekMeta.hiderUserKey,
+            kindTag: `tip_${targetIdx}_${seekMeta.relicId ?? ''}`,
+            title: `🎭 Sneakiest Spot Award (+${TIP_BONUS} pts!)`,
+            body: `u/${username} rated your ${getArtifactForSeat(targetIdx).shortName} spot Sneakiest Spot!`,
+            directPostLink: true,
+          });
+        }
+      }
+    } else if (targetSeat.placementIsHuman && targetSeat.humanUserKey && targetSeat.humanUsername) {
+      tippedName = targetSeat.humanUsername;
       const defKey = `tv:grpdef:${group.groupId}`;
       const newDefTotal = await redis.hIncrBy(defKey, String(targetIdx), TIP_BONUS);
       await redis.expire(defKey, TRENCH_KEY_TTL_SEC);
@@ -2912,7 +4215,8 @@ api.post('/group/rate-hide', async (c) => {
           targetUserKey: targetSeat.humanUserKey,
           kindTag: `tip_${targetIdx}`,
           title: `🎭 Sneakiest Spot Award (+${TIP_BONUS} pts!)`,
-          body: `u/${username} rated your ${getArtifactForSeat(targetIdx).shortName} spot Sneakiest Spot in ${group.groupName}!`,
+          body: `u/${username} rated your ${getArtifactForSeat(targetIdx).shortName} spot Sneakiest Spot!`,
+          directPostLink: true,
         });
       }
 
@@ -2930,7 +4234,9 @@ api.post('/group/rate-hide', async (c) => {
       ok: true,
       bonusAwarded: TIP_BONUS,
       activeGroup: buildActiveGroupSession(group, mySeatIdx),
-      message: `🎭 Tipped +${TIP_BONUS} Sneakiest Spot honor to your squadmate!`,
+      message: tippedName
+        ? `🎭 Tipped +${TIP_BONUS} Sneakiest Spot honor to u/${tippedName}!`
+        : `🎭 +${TIP_BONUS} Sneakiest Spot honor logged!`,
     });
   } catch (error) {
     console.error('API /group/rate-hide error:', error);
@@ -3281,10 +4587,10 @@ api.post('/share-comment', async (c) => {
       body.mediaDataUrl && !mediaAttached ? ' (text only — media skipped by sub)' : mediaAttached ? ' with visual clue!' : '';
     const message = isReply
       ? parentAuthor && parentAuthor !== 'diver' && parentAuthor !== username
-        ? `Replied under u/${parentAuthor}'s squad thread${mediaSuffix}`
-        : `Added reply to your squad comment thread${mediaSuffix}`
+        ? `Replied under u/${parentAuthor}'s reef thread${mediaSuffix}`
+        : `Added reply to the reef thread${mediaSuffix}`
       : validThreadGroupId
-        ? `Started your squad thread on Reddit${mediaSuffix}`
+        ? `Posted your tease to the reef thread${mediaSuffix}`
         : `Comment posted to the Reddit thread${mediaSuffix}`;
 
     return c.json<ShareCommentResponse>({
@@ -3331,16 +4637,19 @@ api.post('/hunt-invite/create', async (c) => {
     );
 
     // Hide-First Challenge Rule:
-    // 1. Prefer an open squad where the inviter ALREADY hid a real relic (including a squad they just finished on the End Screen!).
-    // 2. If they haven't hidden yet in an open squad, seat them in one and return `requiresHideFirst: true` so
-    //    they hide their relic first and the challenge posts automatically the instant they hide!
+    // 1. Prefer any dive session in this trench where the inviter ALREADY hid a real relic (even if cohort has 4 humans!).
+    // 2. If they haven't hidden yet, seat them in a fresh Seek-First dive or return `requiresHideFirst: true`.
     let targetGroup: GroupRecord | null = null;
     let mySeatIdx = 0;
 
     if (typeof body.groupId === 'string' && body.groupId.trim().length > 0) {
       const requested = await loadGroup(body.groupId.trim());
-      if (requested && requested.trenchId === trench.trenchId && countHumans(requested) < GROUP_MAX_PLAYERS) {
-        const seated = requested.seats.findIndex((s) => s.humanUserKey === userKey && s.placementIsHuman);
+      if (requested && requested.trenchId === trench.trenchId) {
+        const seated = requested.seats.findIndex(
+          (s) =>
+            s.humanUserKey === userKey &&
+            (s.placementIsHuman || Object.keys(s.rehiddenPlacements ?? {}).length > 0)
+        );
         if (seated >= 0) {
           targetGroup = requested;
           mySeatIdx = seated;
@@ -3349,48 +4658,18 @@ api.post('/hunt-invite/create', async (c) => {
     }
 
     const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
-    if (!targetGroup && existingActive && countHumans(existingActive.group) < GROUP_MAX_PLAYERS) {
+    if (!targetGroup && existingActive) {
       const activeSeat = existingActive.group.seats[existingActive.seatIndex];
-      if (activeSeat?.placementIsHuman) {
+      if (
+        activeSeat &&
+        (activeSeat.placementIsHuman || Object.keys(activeSeat.rehiddenPlacements ?? {}).length > 0)
+      ) {
         targetGroup = existingActive.group;
         mySeatIdx = existingActive.seatIndex;
       }
     }
 
     if (!targetGroup) {
-      // Inviter has not yet hidden a real relic in an open squad -> prepare a ready squad & ask client to Hide First!
-      let prepGroup: GroupRecord;
-      let prepSeatIdx = 0;
-      if (existingActive && !existingActive.isCounterHunt && countHumans(existingActive.group) < GROUP_MAX_PLAYERS) {
-        prepGroup = existingActive.group;
-        prepSeatIdx = existingActive.seatIndex;
-      } else {
-        if (existingActive) {
-          await vacateOrSuspendActiveSeat(trench.trenchId, userKey, existingActive);
-        }
-        const created = await createOpenGroup(trench.trenchId, dive);
-        const seat0 = created.seats[0]!;
-        seat0.humanUserKey = userKey;
-        seat0.humanUsername = username;
-        seat0.joinedAtMs = Date.now();
-        await Promise.all([
-          redis.hSetNX(`tv:seatlock:${created.groupId}`, '0', userKey),
-          redis.expire(`tv:seatlock:${created.groupId}`, TRENCH_KEY_TTL_SEC),
-          saveSeatRecord(created.groupId, seat0),
-          redis.set(
-            `tv:uactive:${trench.trenchId}:${userKey}`,
-            JSON.stringify({ groupId: created.groupId, seatIndex: 0 }),
-            { expiration: new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000) }
-          ),
-          redis.zAdd(`tv:open:${trench.trenchId}`, {
-            member: created.groupId,
-            score: openSortScore(1, created.groupSeq),
-          }),
-        ]);
-        await hydrateBotSeatsFromTrenchPool(created, userKey);
-        prepGroup = created;
-        prepSeatIdx = 0;
-      }
       const [openGroups, huntInvites, counterHunts] = await Promise.all([
         ensureAndListOpenGroups(trench.trenchId, dive, userKey),
         listRelevantHuntInvites({
@@ -3407,9 +4686,11 @@ api.post('/hunt-invite/create', async (c) => {
         type: 'create-hunt-invite',
         ok: false,
         requiresHideFirst: true,
-        message: 'Hide your relic first — your Challenge posts automatically the instant you hide it!',
+        message: 'Find the 4 relics & hide yours first — then challenge rivals to crack your spot!',
         invite: null,
-        activeGroup: buildActiveGroupSession(prepGroup, prepSeatIdx),
+        activeGroup: existingActive
+          ? buildActiveGroupSession(existingActive.group, existingActive.seatIndex)
+          : null,
         openGroups,
         huntInvites,
         counterHunts,
@@ -3418,31 +4699,47 @@ api.post('/hunt-invite/create', async (c) => {
     }
 
     const hostSeat = targetGroup.seats[mySeatIdx]!;
-    const hostArt = ARTIFACT_CATALOG[hostSeat.kind];
-    const hostDepthM = Math.round(Math.max(4, -hostSeat.placement.y));
+    const rehiddenEntries = Object.values(hostSeat.rehiddenPlacements ?? {});
+    const primaryHide = rehiddenEntries[0] ?? hostSeat.placement;
+    const hostArt = ARTIFACT_CATALOG[primaryHide.kind];
+    const hostDepthM = Math.round(Math.max(4, -primaryHide.y));
 
     const customNote =
       typeof body.note === 'string' && body.note.trim().length > 0
         ? body.note.replace(/\s+/g, ' ').trim().slice(0, 120)
-        : `Can you find my hidden ${hostArt.emoji} ${hostArt.shortName} in ${dive.trenchName}?`;
+        : `Bet you swim right past my hidden ${hostArt.emoji} ${hostArt.shortName} in ${dive.trenchName}!`;
 
-    const invitedUsernames = closestPeerInfo.rivals.map((r) => r.username);
+    // Also attach this ragebait message directly onto every persistent vault relic the host just hid!
+    const hostVaultRefs = hostSeat.rehiddenRelicIds ?? [];
+    if (hostVaultRefs.length > 0 && typeof body.note === 'string' && body.note.trim().length > 0) {
+      await Promise.all(
+        hostVaultRefs.map((ref) => updateVaultRelicTease(ref.kind, ref.relicId, customNote))
+      );
+    }
+
+    // Tag closest 3 ranked rivals PLUS any real diver whose relic we just cracked!
+    const crackedHiderNames = Object.values(hostSeat.seekTargetMeta ?? {})
+      .map((m) => m.hiderUsername)
+      .filter((u): u is string => typeof u === 'string' && u.length > 0 && u.toLowerCase() !== username.toLowerCase());
+    const invitedUsernames = Array.from(
+      new Set([...crackedHiderNames, ...closestPeerInfo.rivals.map((r) => r.username)])
+    ).slice(0, 3);
     const invitedRanksAtInvite: Record<string, number | null> = {};
     for (const r of closestPeerInfo.rivals) {
       invitedRanksAtInvite[r.username] = r.rank;
     }
 
-    // Build Reddit Challenge comment featuring the host's real hidden relic + Counter-Hunt promise!
+    // Build Reddit Challenge comment featuring the host's real hidden relic + ragebait tease!
     const tagList =
       invitedUsernames.length > 0
         ? invitedUsernames.map((u) => `u/${u}`).join(' ')
         : 'fellow divers';
     const rankTag = closestPeerInfo.myRank !== null ? ` (Rank #${closestPeerInfo.myRank})` : '';
     const commentText =
-      `🤿 **Rival Hide Challenge — ${targetGroup.groupName}**\n\n` +
-      `u/${username}${rankTag} hid their **${hostArt.emoji} ${hostArt.shortName}** (~${hostDepthM}m deep) and challenges ${tagList} in **${dive.trenchName}**!\n\n` +
+      `🤿 **Tidevault Hide Challenge — ${dive.trenchName}**\n\n` +
+      `u/${username}${rankTag} hid **${hostArt.emoji} ${hostArt.shortName}** (~${hostDepthM}m deep) and dares ${tagList} to find it!\n\n` +
       `> "${customNote}"\n\n` +
-      `**How it works:** Open Tidevault above & tap **🤝 JOIN u/${username}'s HUNT** (or **🏆 Ranks → 🤝 Challenges**) to hunt u/${username}'s real spot and hide your own relic back — u/${username} will get a **⚔️ Counter-Hunt** to find yours too!`;
+      `**Accept the challenge:** Open Tidevault above & tap **⚔️ HUNT u/${username}'S REEF** (or **🏆 Ranks → ⚔️ Challenges**) to find it, re-hide it somewhere sneakier, and taunt them back!`;
 
     let postedCommentId: string | null = null;
     let commentPosted = false;
@@ -3589,7 +4886,7 @@ api.post('/hunt-invite/accept', async (c) => {
         {
           type: 'accept-hunt-invite',
           ok: false,
-          message: 'That hunt invite was from an older 4-hour trench — pick a live squad below!',
+          message: 'That challenge was from an older 4-hour trench — dive into the live reef below!',
           activeGroup: null,
           openGroups,
           bounties,
@@ -3601,92 +4898,80 @@ api.post('/hunt-invite/accept', async (c) => {
 
     const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
     if (existingActive) {
-      if (existingActive.group.groupId === invite.groupId) {
-        const [openGroups, huntInvites] = await Promise.all([
+      if (
+        existingActive.group.seats[existingActive.seatIndex]?.challengeHostUsername?.toLowerCase() ===
+        invite.inviterUsername.toLowerCase()
+      ) {
+        const [openGroups, huntInvites, counterHunts] = await Promise.all([
           ensureAndListOpenGroups(trench.trenchId, dive, userKey),
           listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
+          listCounterHuntOpportunities(trench.trenchId, userKey),
         ]);
         return c.json<AcceptHuntInviteResponse>({
           type: 'accept-hunt-invite',
           ok: true,
-          message: `Resuming ${existingActive.group.groupName}!`,
+          message: `⚔️ Resuming u/${invite.inviterUsername}'s Challenge!`,
           activeGroup: buildActiveGroupSession(existingActive.group, existingActive.seatIndex),
           openGroups,
           huntInvites,
+          counterHunts,
         });
       }
-      // Seamlessly vacate unstarted auto-joined seat or suspend in-progress seat so invitees can ALWAYS join!
       await vacateOrSuspendActiveSeat(trench.trenchId, userKey, existingActive);
+      await redis.del(`tv:uactive:${trench.trenchId}:${userKey}`);
     }
 
-    const group = await loadGroup(invite.groupId);
-    if (!group || group.trenchId !== trench.trenchId) {
-      const [openGroups, huntInvites] = await Promise.all([
-        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
-        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
-      ]);
-      return c.json<AcceptHuntInviteResponse>(
-        {
-          type: 'accept-hunt-invite',
-          ok: false,
-          message: 'That hunt squad expired — join a live squad below!',
-          activeGroup: null,
-          openGroups,
-          huntInvites,
-        },
-        404
-      );
+    // Collect the challenger's REAL hidden relic(s) from their source group & persistent vault!
+    const priorityByKind: Partial<Record<ArtifactKind, PersistentRelicRecord>> = {};
+    const sourceGrp = await loadGroup(invite.groupId);
+    const hostSeat = sourceGrp?.seats.find(
+      (s) =>
+        s.humanUserKey === invite.inviterUserKey ||
+        (s.humanUsername && s.humanUsername.toLowerCase() === invite.inviterUsername.toLowerCase())
+    );
+    if (hostSeat) {
+      const hostRehidden = Object.values(hostSeat.rehiddenPlacements ?? {});
+      const hostPlacements =
+        hostRehidden.length > 0
+          ? hostRehidden
+          : hostSeat.placementIsHuman
+            ? [hostSeat.placement]
+            : [];
+      for (const hp of hostPlacements) {
+        const matchingRef = hostSeat.rehiddenRelicIds?.find((r) => r.kind === hp.kind);
+        priorityByKind[hp.kind] = {
+          relicId:
+            matchingRef?.relicId ??
+            `${invite.trenchId}:${invite.groupId}:${hp.seatIndex}:${hostSeat.hideSubmittedAtMs ?? invite.createdAtMs}`,
+          kind: hp.kind,
+          seatIndex: hp.seatIndex,
+          hiderUserKey: invite.inviterUserKey,
+          hiderUsername: invite.inviterUsername,
+          teaseNote: invite.note,
+          placement: hp,
+          trenchId: invite.trenchId,
+          sourceGroupId: invite.groupId,
+          placedAtMs: hostSeat.hideSubmittedAtMs ?? invite.createdAtMs,
+          findsCount: 0,
+        };
+      }
     }
 
-    const doneMap = await redis.hGetAll(`tv:ubdone:${trench.trenchId}:${userKey}`);
-    const alreadySeatedIdx = group.seats.findIndex((s) => s.humanUserKey === userKey);
-    if (
-      (alreadySeatedIdx >= 0 && group.seats[alreadySeatedIdx]!.completedAtMs !== null) ||
-      doneMap[group.groupId] === '1'
-    ) {
-      const [openGroups, bounties, huntInvites] = await Promise.all([
-        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
-        listTopBounties(trench.trenchId, username, userKey),
-        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
-      ]);
-      return c.json<AcceptHuntInviteResponse>(
-        {
-          type: 'accept-hunt-invite',
-          ok: false,
-          message: 'You already completed this hunt — pick a fresh squad or send a new invite!',
-          activeGroup: null,
-          openGroups,
-          bounties,
-          huntInvites,
-        },
-        409
-      );
+    // Fallback: also pull any persistent vault hide by the inviter if source group rolled over!
+    if (Object.keys(priorityByKind).length === 0) {
+      const vaults = await Promise.all(ARTIFACT_SLOTS.map((k) => loadPersistentVaultForKind(k)));
+      for (let i = 0; i < ARTIFACT_SLOTS.length; i++) {
+        const k = ARTIFACT_SLOTS[i]!;
+        const byHost = (vaults[i] ?? [])
+          .filter((r) => r.hiderUsername.toLowerCase() === invite.inviterUsername.toLowerCase())
+          .sort((a, b) => b.placedAtMs - a.placedAtMs)[0];
+        if (byHost) {
+          priorityByKind[k] = { ...byHost, teaseNote: invite.note || byHost.teaseNote };
+        }
+      }
     }
 
-    if (alreadySeatedIdx >= 0) {
-      const activeRefKey = `tv:uactive:${trench.trenchId}:${userKey}`;
-      await redis.set(
-        activeRefKey,
-        JSON.stringify({ groupId: group.groupId, seatIndex: alreadySeatedIdx }),
-        { expiration: new Date(Date.now() + TRENCH_KEY_TTL_SEC * 1000) }
-      );
-      const [openGroups, bounties, huntInvites] = await Promise.all([
-        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
-        listTopBounties(trench.trenchId, username, userKey),
-        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey }),
-      ]);
-      return c.json<AcceptHuntInviteResponse>({
-        type: 'accept-hunt-invite',
-        ok: true,
-        message: `Switched back to ${group.groupName}!`,
-        activeGroup: buildActiveGroupSession(group, alreadySeatedIdx),
-        openGroups,
-        bounties,
-        huntInvites,
-      });
-    }
-
-    // Check whether rankings drifted since invite was created (we STILL honor the invite cleanly!)
+    // Check whether rankings drifted since invite was created (we STILL honor the challenge cleanly!)
     const ladder = await readCombinedRankLadder(trench.trenchId, trench.dateKey, weekKey);
     const inviterNowClosest = selectClosestRankedRivals(ladder, invite.inviterUsername, 3);
     const meLower = username.toLowerCase();
@@ -3694,102 +4979,41 @@ api.post('/hunt-invite/accept', async (c) => {
       invite.invitedUsernames.some((u) => u.toLowerCase() === meLower) &&
       !inviterNowClosest.rivals.some((r) => r.username.toLowerCase() === meLower);
 
-    // Attempt atomic seat claim in invited squad
-    const seatsLockKey = `tv:seatlock:${group.groupId}`;
-    let claimedSeat = -1;
-    for (let i = 0; i < GROUP_MAX_PLAYERS; i++) {
-      if (group.seats[i]!.humanUserKey !== null) continue;
-      const won = await redis.hSetNX(seatsLockKey, String(i), userKey);
-      if (won === 1) {
-        claimedSeat = i;
-        break;
-      }
-    }
-    await redis.expire(seatsLockKey, TRENCH_KEY_TTL_SEC);
-
-    if (claimedSeat < 0) {
-      // Original 4/4 squad filled before invitee arrived — gracefully launch an overflow Bounty/Rematch hunt against the host!
-      await redis.zRem(`tv:open:${trench.trenchId}`, [group.groupId]);
-      const overflowGrp = await createBountyChallengeGroup({
-        trenchId: trench.trenchId,
-        sourceGroup: group,
-        challengerKey: userKey,
-        challengerName: username,
-        bountyTargetUsername: invite.inviterUsername,
-      });
-      const mySeat = Math.max(0, overflowGrp.seats.findIndex((s) => s.humanUserKey === userKey));
-      const [openGroups, bounties, huntInvites] = await Promise.all([
-        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
-        listTopBounties(trench.trenchId, username, userKey),
-        listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey, preloadedLadder: ladder }),
-      ]);
-      return c.json<AcceptHuntInviteResponse>({
-        type: 'accept-hunt-invite',
-        ok: true,
-        overflowedToNewHunt: true,
-        rankShifted,
-        message: `${group.groupName} filled 4/4 — launched an Overflow Hunt against u/${invite.inviterUsername}'s hideout!`,
-        activeGroup: buildActiveGroupSession(overflowGrp, mySeat),
-        openGroups,
-        bounties,
-        huntInvites,
-      });
-    }
-
-    const seat = group.seats[claimedSeat]!;
-    seat.humanUserKey = userKey;
-    seat.humanUsername = username;
-    seat.joinedAtMs = Date.now();
-    await saveSeatRecord(group.groupId, seat);
-
-    const freshest = (await loadGroup(group.groupId)) ?? group;
-    await hydrateBotSeatsFromTrenchPool(freshest, userKey);
-    const activeRefKey = `tv:uactive:${trench.trenchId}:${userKey}`;
-    const openKey = `tv:open:${trench.trenchId}`;
-    const nextHumanCount = countHumans(freshest);
-
-    const ops: Promise<unknown>[] = [
-      redis.set(activeRefKey, JSON.stringify({ groupId: freshest.groupId, seatIndex: claimedSeat })),
-    ];
-    if (nextHumanCount >= GROUP_MAX_PLAYERS) {
-      ops.push(redis.zRem(openKey, [freshest.groupId]));
-    } else {
-      ops.push(
-        redis.zAdd(openKey, {
-          member: freshest.groupId,
-          score: openSortScore(nextHumanCount, freshest.groupSeq),
-        })
-      );
-    }
-    await Promise.all(ops);
-    await redis.expire(activeRefKey, TRENCH_KEY_TTL_SEC);
-
-    void realtime
-      .send(`tv_grp_${freshest.groupId}`, {
-        type: 'roster-update',
-        groupId: freshest.groupId,
-        humanMembers: freshest.seats
-          .map((s) => s.humanUsername)
-          .filter((u): u is string => Boolean(u)),
-      })
-      .catch(() => {});
+    // Launch a fresh Seek-4 dive with u/inviter's real hidden relic(s) guaranteed inside & unmistakable HUD banner!
+    const started = await startFreshSeekFirstDive({
+      trenchId: trench.trenchId,
+      dive,
+      userKey,
+      username,
+      priorityByKind,
+      challengeHostUsername: invite.inviterUsername,
+      challengeNote: invite.note,
+      preferredGroupId: invite.groupId,
+    });
 
     const [openGroups, bounties, huntInvites, counterHunts] = await Promise.all([
       ensureAndListOpenGroups(trench.trenchId, dive, userKey),
       listTopBounties(trench.trenchId, username, userKey),
-      listRelevantHuntInvites({ trenchId: trench.trenchId, dateKey: trench.dateKey, weekKey, username, userKey, preloadedLadder: ladder }),
+      listRelevantHuntInvites({
+        trenchId: trench.trenchId,
+        dateKey: trench.dateKey,
+        weekKey,
+        username,
+        userKey,
+        preloadedLadder: ladder,
+      }),
       listCounterHuntOpportunities(trench.trenchId, userKey),
     ]);
 
     const driftNote = rankShifted
-      ? ' (Ranks shifted since invite — Cross-Rank Hunt honored!)'
+      ? ' (Ranks shifted since invite — Cross-Rank Challenge honored!)'
       : '';
     return c.json<AcceptHuntInviteResponse>({
       type: 'accept-hunt-invite',
       ok: true,
       rankShifted,
-      message: `Joined u/${invite.inviterUsername}'s squad ${freshest.groupName}! Hide your relic, then hunt theirs!${driftNote}`,
-      activeGroup: buildActiveGroupSession(freshest, claimedSeat),
+      message: `⚔️ Accepted u/${invite.inviterUsername}'s Challenge! Find all 4 relics (including theirs), then re-hide & taunt back!${driftNote}`,
+      activeGroup: buildActiveGroupSession(started.group, started.seatIndex),
       openGroups,
       bounties,
       huntInvites,
@@ -3831,7 +5055,7 @@ api.post('/counter-hunt/start', async (c) => {
         {
           type: 'start-counter-hunt',
           ok: false,
-          message: 'That Counter-Hunt was from an older 4-hour trench — pick a live squad below!',
+          message: 'That Counter-Hunt was from an older 4-hour trench — dive into the live reef!',
           activeGroup: null,
           openGroups,
           counterHunts,
@@ -3842,21 +5066,76 @@ api.post('/counter-hunt/start', async (c) => {
 
     const mySeatIdx = group.seats.findIndex((s) => s.humanUserKey === userKey);
     if (mySeatIdx < 0) {
+      // Cross-cohort Counter-Hunt: launch a fresh Seek-4 dive containing the rival's newly re-hidden relic(s)!
+      const priorityByKind: Partial<Record<ArtifactKind, PersistentRelicRecord>> = {};
+      let rivalHostName: string | null = null;
+      for (const s of group.seats) {
+        if (!s.humanUserKey || s.humanUserKey === userKey || !s.humanUsername) continue;
+        const list = Object.values(s.rehiddenPlacements ?? {});
+        const hides = list.length > 0 ? list : s.placementIsHuman ? [s.placement] : [];
+        if (hides.length > 0 && !rivalHostName) rivalHostName = s.humanUsername;
+        for (const hp of hides) {
+          const ref = s.rehiddenRelicIds?.find((r) => r.kind === hp.kind);
+          priorityByKind[hp.kind] = {
+            relicId: ref?.relicId ?? `${group.trenchId}:${group.groupId}:${hp.seatIndex}:${s.hideSubmittedAtMs ?? Date.now()}`,
+            kind: hp.kind,
+            seatIndex: hp.seatIndex,
+            hiderUserKey: s.humanUserKey,
+            hiderUsername: s.humanUsername,
+            teaseNote: '',
+            placement: hp,
+            trenchId: group.trenchId,
+            sourceGroupId: group.groupId,
+            placedAtMs: s.hideSubmittedAtMs ?? Date.now(),
+            findsCount: 0,
+          };
+        }
+      }
+      await redis.hDel(`tv:uchunts:${trench.trenchId}:${userKey}`, [group.groupId]);
+      if (Object.keys(priorityByKind).length === 0) {
+        const [openGroups, counterHunts] = await Promise.all([
+          ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+          listCounterHuntOpportunities(trench.trenchId, userKey),
+        ]);
+        return c.json<StartCounterHuntResponse>({
+          type: 'start-counter-hunt',
+          ok: false,
+          message: 'That rival hide has already been cleared — starting a fresh dive!',
+          activeGroup: null,
+          openGroups,
+          counterHunts,
+        });
+      }
+
+      const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
+      if (existingActive) {
+        await vacateOrSuspendActiveSeat(trench.trenchId, userKey, existingActive);
+        await redis.del(`tv:uactive:${trench.trenchId}:${userKey}`);
+      }
+
+      const started = await startFreshSeekFirstDive({
+        trenchId: trench.trenchId,
+        dive,
+        userKey,
+        username,
+        priorityByKind,
+        challengeHostUsername: rivalHostName,
+        challengeNote: rivalHostName ? `Counter-Hunting u/${rivalHostName}'s re-hidden relic!` : null,
+      });
       const [openGroups, counterHunts] = await Promise.all([
         ensureAndListOpenGroups(trench.trenchId, dive, userKey),
         listCounterHuntOpportunities(trench.trenchId, userKey),
       ]);
-      return c.json<StartCounterHuntResponse>(
-        {
-          type: 'start-counter-hunt',
-          ok: false,
-          message: 'You are not seated in that squad.',
-          activeGroup: null,
-          openGroups,
-          counterHunts,
-        },
-        403
-      );
+      return c.json<StartCounterHuntResponse>({
+        type: 'start-counter-hunt',
+        ok: true,
+        message: rivalHostName
+          ? `⚔️ Counter-Hunting u/${rivalHostName}'s re-hidden relic!`
+          : '⚔️ Counter-Hunt live!',
+        activeGroup: buildActiveGroupSession(started.group, started.seatIndex),
+        openGroups,
+        counterHunts,
+      });
     }
 
     const mySeat = group.seats[mySeatIdx]!;

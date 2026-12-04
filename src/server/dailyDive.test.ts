@@ -444,3 +444,49 @@ void test('living squad Counter-Hunt detection unlocks newly hidden squadmates a
     [2, 3]
   );
 });
+
+void test('upgraded sneaky default hiding spots avoid open flat sand and Seek-4 scoring computes cleanly', () => {
+  const dive = buildDailyDive('2026-11-20-T3', 3);
+  for (let seedOffset = 0; seedOffset < 8; seedOffset++) {
+    const spots = generateBotPlacementsForGroup(dive, dive.seed ^ ((seedOffset + 1) * 7919));
+    assert.equal(spots.length, 4);
+    let nonSandCount = 0;
+    for (const p of spots) {
+      const check = validateArtifactPlacement(p, dive, spots, p.seatIndex);
+      assert.ok(check.valid, `Sneaky default spot invalid (${p.zoneHint}): ${check.reason ?? ''}`);
+      assert.ok(p.craftScore >= 500, `Sneaky default spot craftScore too low (${p.craftScore}) at ${p.zoneHint}`);
+      if (p.surfaceType !== 'sand') nonSandCount += 1;
+    }
+    assert.equal(nonSandCount, 4, 'All 4 default sneaky hides should use tucked-away rock/wood/coral cover');
+  }
+
+  const seekFourScore = calculateGroupScore({
+    mySeatIndex: 2,
+    foundCount: 4,
+    targetCount: 4,
+    seekTimeSec: 72.5,
+    sonarPingsUsed: 1,
+    hideCraftScore: 1120,
+    hideDefenseScore: 240,
+    completedAll: true,
+    modifierBonus: dive.modifier.completionBonusPts,
+  });
+  assert.equal(seekFourScore.targetCount, 4);
+  assert.equal(seekFourScore.foundCount, 4);
+  assert.equal(seekFourScore.artifactPoints, 2200);
+  assert.equal(seekFourScore.rank, 'S');
+  assert.ok(seekFourScore.styleBadges.includes('🔍 4/4 SEEKER'));
+
+  const share = buildGroupShareText({
+    dive,
+    groupName: 'Living Reef',
+    mySeatIndex: 2,
+    teammates: ['zara'],
+    seekTimeSec: 72.5,
+    sonarPingsUsed: 1,
+    breakdown: seekFourScore,
+    placementHint: { surfaceType: 'wood', depthMeters: 24, zoneHint: 'Crashed Plane Reef' },
+  });
+  assert.match(share, /all 4 relics|72\.5s/);
+  assert.match(share, /u\/zara/);
+});

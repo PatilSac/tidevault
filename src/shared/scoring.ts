@@ -50,6 +50,7 @@ export function computeSingleSeekDefenseAward(
 export function calculateGroupScore(params: {
   mySeatIndex: number;
   foundCount: number;
+  targetCount?: number;
   seekTimeSec: number;
   sonarPingsUsed: number;
   hideCraftScore: number;
@@ -58,7 +59,7 @@ export function calculateGroupScore(params: {
   modifierBonus?: number;
   bountyBonus?: number;
 }): GroupScoreBreakdown {
-  const targetCount = 3;
+  const targetCount = params.targetCount ?? (params.foundCount > 3 ? 4 : 3);
   const foundCount = Math.max(0, Math.min(targetCount, Math.round(params.foundCount)));
   const seekTime = Math.max(0, Number(params.seekTimeSec.toFixed(1)));
   const pings = Math.max(0, Math.round(params.sonarPingsUsed));
@@ -67,9 +68,10 @@ export function calculateGroupScore(params: {
   const modBonus = params.completedAll ? Math.max(0, Math.round(params.modifierBonus ?? 0)) : 0;
   const bountyBonus = Math.max(0, Math.round(params.bountyBonus ?? 0));
 
-  const artifactPoints = foundCount * 700;
+  const perRelicPts = targetCount === 4 ? 550 : 700;
+  const artifactPoints = foundCount * perRelicPts;
   const seekSpeedBonus = params.completedAll
-    ? Math.max(120, Math.round(1600 - seekTime * 4.4))
+    ? Math.max(120, Math.round(1600 - seekTime * 4.2))
     : 0;
   const extraPings = Math.max(0, pings - 1);
   const sonarBonus = params.completedAll ? Math.max(140, 800 - extraPings * 120) : 0;
@@ -88,7 +90,7 @@ export function calculateGroupScore(params: {
   }
 
   const styleBadges: string[] = [];
-  if (params.completedAll) styleBadges.push('🔍 3/3 SEEKER');
+  if (params.completedAll) styleBadges.push(`🔍 ${targetCount}/${targetCount} SEEKER`);
   if (bountyBonus > 0) styleBadges.push('💀 BOUNTY BREAKER');
   if (craft >= 1100) styleBadges.push('🪸 MASTER HIDER');
   if (defense >= 500) styleBadges.push('🛡️ ELUSIVE STASH');
@@ -229,23 +231,24 @@ export function buildGroupShareText(params: {
   const ladder = formatSpoilerLadder(placementHint);
   const quip = sanitizeQuip(customQuip);
 
+  const countWord = breakdown.targetCount === 4 ? 'all 4 relics' : 'all 3 relics';
   let achievementLine: string;
   if (sonarPingsUsed === 0) {
-    achievementLine = `swept all 3 relics in ${timeStr} with ZERO sonar pings (${scoreStr} pts)`;
+    achievementLine = `swept ${countWord} in ${timeStr} with ZERO sonar pings (${scoreStr} pts)`;
   } else if (seekTimeSec <= 45) {
     achievementLine = `speedran ${dive.trenchName} in a filthy ${timeStr} (${scoreStr} pts, Rank ${breakdown.rank})`;
   } else if (breakdown.hideCraftScore >= 900) {
-    achievementLine = `cleared ${groupName} in ${timeStr} (${scoreStr} pts) after setting a ${breakdown.hideCraftScore}-craft trap`;
+    achievementLine = `found ${countWord} in ${timeStr} (${scoreStr} pts) and re-hid a ${breakdown.hideCraftScore}-craft trap`;
   } else {
-    achievementLine = `tracked down all 3 relics in ${timeStr} (${sonarPingsUsed} sonar ping${sonarPingsUsed === 1 ? '' : 's'}, ${scoreStr} pts)`;
+    achievementLine = `tracked down ${countWord} in ${timeStr} (${sonarPingsUsed} sonar ping${sonarPingsUsed === 1 ? '' : 's'}, ${scoreStr} pts)`;
   }
 
   const mateDrag =
     teammates.length > 0
       ? teammates.map((u) => `u/${u}`).join(', ')
-      : 'whoever joins this squad next';
+      : 'whoever dives the reef next';
   const mateParens =
-    teammates.length > 0 ? ` (looking at you, ${mateDrag})` : '';
+    teammates.length > 0 ? ` (cracked ${mateDrag})` : '';
 
   if (mood === 'spoiler_ladder') {
     return `${groupName}: ${achievementLine}${mateParens} 🐒 Spoilers for my ${myRelic.emoji} ${myRelic.shortName}: ${ladder}.${quip}`;

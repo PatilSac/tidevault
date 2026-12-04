@@ -83,6 +83,16 @@ export type CounterHuntOpportunity = {
   createdAtMs: number;
 };
 
+export type RevealedRelicHider = {
+  seatIndex: number;
+  kind: ArtifactKind;
+  username: string;
+  teaseNote: string;
+  depthMeters: number;
+  zoneHint: string;
+  isFromEarlierWindow?: boolean;
+};
+
 export type ActiveGroupSession = {
   trenchId: string;
   groupId: string;
@@ -90,19 +100,25 @@ export type ActiveGroupSession = {
   mySeatIndex: number;
   myArtifactKind: ArtifactKind;
   phase: 'hide' | 'seek' | 'completed';
-  humanMembers: string[]; // real Reddit usernames currently grouped with you (including you)
-  openSeatsCount: number; // how many of the 4 slots do not yet have a real Redditor
+  humanMembers: string[]; // background cohort divers
+  openSeatsCount: number;
   myPlacement: ArtifactPlacement | null;
-  targetPlacements: ArtifactPlacement[]; // 3 opposing placements (same format whether human or bot!)
-  targetHiders?: TargetHiderInfo[]; // clear attribution: squadmate, real trench diver, or reef bot
-  foundSeatIndices: number[]; // opposing seats already found by me
-  tippedSeatIndices: number[]; // opposing seats thanked/rated as Sneakiest Spot
+  myHiddenPlacements?: ArtifactPlacement[]; // 1..4 relics re-hidden by this diver in Step 2
+  hiddenSeatIndices?: number[]; // seat indices (0..3) already re-hidden in Step 2
+  totalTargets?: number; // 4 in standard Seek-4-then-Re-Hide flow (or 1..4 in Counter-Hunt)
+  targetPlacements: ArtifactPlacement[]; // 4 hidden relics across the reef (no hider leak before found!)
+  targetHiders?: TargetHiderInfo[]; // optional post-reveal hider metadata
+  revealedHiders?: RevealedRelicHider[]; // real players whose relics you have ALREADY uncovered this dive!
+  foundSeatIndices: number[]; // relics already found by me
+  tippedSeatIndices: number[]; // relics thanked/rated as Sneakiest Spot
   bottles: BottleMessage[];
   ghostTrails?: GhostTrailRecord[];
   isBountyChallenge?: boolean;
   bountyTargetUsername?: string | null;
-  isCounterHunt?: boolean; // diving back into a completed squad to hunt newly hidden squadmate relic(s)
-  counterHuntSeats?: number[]; // specific new squadmate seat indices to hunt in this Counter-Hunt
+  challengeHostUsername?: string | null; // clearly displayed on HUD when hunting a rival's challenge!
+  challengeNote?: string | null;
+  isCounterHunt?: boolean; // diving back to hunt a rival's newly re-hidden relic(s)
+  counterHuntSeats?: number[]; // specific rival seat indices to hunt in this Counter-Hunt
   seekStartedAtMs: number | null;
   sonarPingsUsed: number;
   hideDefenseScore: number;
@@ -275,6 +291,8 @@ export type StartCounterHuntResponse = {
 export type SubmitHideRequest = {
   trenchId: string;
   groupId: string;
+  seatIndex?: number; // 0..3: lets diver choose any of the 4 relics to re-hide in Step 2!
+  teaseNote?: string | null;
   placement: Omit<ArtifactPlacement, 'seatIndex' | 'kind' | 'craftScore' | 'zoneHint'>;
 };
 
@@ -282,11 +300,74 @@ export type SubmitHideResponse = {
   type: 'submit-hide';
   ok: boolean;
   message?: string;
+  canFinishNow?: boolean;
+  completedMatch?: boolean;
+  placedRelicId?: string | null;
   activeGroup: ActiveGroupSession;
+  breakdown?: GroupScoreBreakdown | null;
+  shareText?: string | null;
+  isNewTrenchBest?: boolean;
+  isNewTrenchCrown?: boolean;
+  honors?: DiverHonorsState;
+  newlyEarnedHonors?: RedditHonorId[];
+  crackedHiders?: RevealedRelicHider[];
   player: DiverTrenchStats;
   trenchLeaderboard: LeaderboardEntry[];
   cumulativeLeaderboard: LeaderboardEntry[];
   weeklyLeaderboard?: LeaderboardEntry[];
+  openGroups?: OpenGroupSummary[];
+  closestRivals?: RankedRivalPeer[];
+  huntInvites?: HuntInviteSummary[];
+  counterHunts?: CounterHuntOpportunity[];
+};
+
+export type FinishDiveRequest = {
+  trenchId: string;
+  groupId: string;
+  teaseNote?: string | null;
+};
+
+export type FinishDiveResponse = {
+  type: 'finish-dive';
+  ok: boolean;
+  message?: string;
+  breakdown: GroupScoreBreakdown;
+  shareText: string;
+  isNewTrenchBest: boolean;
+  isNewTrenchCrown: boolean;
+  crackedHiders: RevealedRelicHider[];
+  placedRelicIds: string[];
+  player: DiverTrenchStats;
+  honors: DiverHonorsState;
+  newlyEarnedHonors: RedditHonorId[];
+  trenchLeaderboard: LeaderboardEntry[];
+  cumulativeLeaderboard: LeaderboardEntry[];
+  weeklyLeaderboard?: LeaderboardEntry[];
+  closestRivals: RankedRivalPeer[];
+  huntInvites: HuntInviteSummary[];
+  counterHunts: CounterHuntOpportunity[];
+};
+
+export type UpdateTeaseRequest = {
+  trenchId: string;
+  groupId: string;
+  teaseNote: string;
+};
+
+export type UpdateTeaseResponse = {
+  type: 'update-tease';
+  ok: boolean;
+  message: string;
+};
+
+export type StartNewDiveResponse = {
+  type: 'start-new-dive';
+  ok: boolean;
+  message?: string;
+  activeGroup: ActiveGroupSession;
+  closestRivals: RankedRivalPeer[];
+  huntInvites: HuntInviteSummary[];
+  counterHunts: CounterHuntOpportunity[];
 };
 
 export type SyncSeekRequest = {
@@ -316,6 +397,8 @@ export type ReportFoundResponse = {
   ok: boolean;
   activeGroup: ActiveGroupSession;
   completedMatch: boolean;
+  readyToRehide?: boolean; // true right after finding the 4th relic -> enters Step 2 (Re-Hide & Ragebait!)
+  revealedHider?: RevealedRelicHider | null; // live hider reveal when uncovering another Redditor's relic!
   isCounterHunt?: boolean;
   counterHuntBonusPts?: number;
   caughtRivalUsernames?: string[];

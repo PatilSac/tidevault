@@ -795,163 +795,186 @@ export function generateBotPlacementsForGroup(
   const rng = createRng((dive.seed ^ groupSeed ^ 0x9e3779b9) >>> 0);
   const placements: ArtifactPlacement[] = [];
 
-  // 8 varied hiding archetypes across sand bars, wrecks, coral arches, kelp groves & canyon ridges
+  // 10 genuinely sneaky, tucked-away architectural & cliff-niche hiding spots
+  // (inside wrecks, under hulls & plane wings, high vertical wall ledges, grotto recesses & + wing crevices — never out on open flat sand!)
   const archetypes: Array<{
-    buildPos: () => { x: number; yOffset: number; z: number; surfaceType: CamoSurfaceType; slopeNy: number };
+    buildPos: () => {
+      x: number;
+      yOffset: number;
+      z: number;
+      surfaceType: CamoSurfaceType;
+      customNormal?: [number, number, number];
+      slopeNy: number;
+    };
   }> = [
     {
-      // Near Sunken Brigantine or Submarine Hull
+      // 1. Inside the Breached Sunken Submarine's flooded mid-engine bay (not visible from outside!)
+      buildPos: () => {
+        const subZ = 70 + (rng() - 0.5) * 3.0;
+        const subX = getChannelCenterX(70, dive) + 6.5 + (rng() - 0.5) * 2.2;
+        return {
+          x: subX,
+          yOffset: 0.65 + rng() * 0.9,
+          z: subZ,
+          surfaceType: 'wood',
+          customNormal: [0, 0.95, 0.3],
+          slopeNy: 0.5,
+        };
+      },
+    },
+    {
+      // 2. Tucked deep underneath the Sunken Brigantine Shipwreck's tilted hull shadow / ribs
       buildPos: () => {
         const lm = dive.landmarks[0]!;
-        const ang = rng() * Math.PI * 2;
-        const rad = 3.5 + rng() * 5.0;
+        const cos = Math.cos(lm.yaw);
+        const sin = Math.sin(lm.yaw);
+        const localAlong = (rng() - 0.5) * 7.0;
+        const localSide = (rng() < 0.5 ? -1 : 1) * (1.8 + rng() * 1.4);
         return {
-          x: lm.x + Math.cos(ang) * rad,
+          x: lm.x + localAlong * cos - localSide * sin,
           yOffset: 0.35 + rng() * 1.4,
-          z: lm.z + Math.sin(ang) * rad,
+          z: lm.z + localAlong * sin + localSide * cos,
           surfaceType: 'wood',
-          slopeNy: 0.72,
+          customNormal: [-localSide * 0.35, 0.72, 0.25],
+          slopeNy: 0.45,
         };
       },
     },
     {
-      // Canyon Mountain Shelf / Ledge
-      buildPos: () => {
-        const z = -95 + (rng() - 0.5) * 180;
-        const side = rng() < 0.5 ? -1 : 1;
-        const cx = getChannelCenterX(z, dive);
-        const hw = getChannelHalfWidth(z, dive);
-        const x = cx + side * (hw + 6 + rng() * 14);
-        return {
-          x,
-          yOffset: 0.35 + rng() * 0.45,
-          z,
-          surfaceType: 'rock',
-          slopeNy: 0.65,
-        };
-      },
-    },
-    {
-      // Coral Reef Pocket near Kelp Cove or Ruins
-      buildPos: () => {
-        const z = dive.kelpCoveZ + (rng() - 0.5) * 26;
-        const cx = getChannelCenterX(z, dive);
-        const x = cx + dive.kelpCoveSide * (10 + rng() * 15);
-        return {
-          x,
-          yOffset: 0.35 + rng() * 0.4,
-          z,
-          surfaceType: 'coral',
-          slopeNy: 0.82,
-        };
-      },
-    },
-    {
-      // Deep North Basin / Leviathan Arch Sanctuary
-      buildPos: () => {
-        const lm = dive.landmarks[3]!;
-        const ang = rng() * Math.PI * 2;
-        const rad = 6 + rng() * 14;
-        return {
-          x: lm.x + Math.cos(ang) * rad,
-          yOffset: 0.4 + rng() * 0.6,
-          z: lm.z + Math.sin(ang) * rad,
-          surfaceType: 'rock',
-          slopeNy: 0.78,
-        };
-      },
-    },
-    {
-      // Sunken Archway Colonnade Base
-      buildPos: () => {
-        const lm = dive.landmarks[1]!;
-        const ang = rng() * Math.PI * 2;
-        const rad = 4 + rng() * 11;
-        return {
-          x: lm.x + Math.cos(ang) * rad,
-          yOffset: 0.35,
-          z: lm.z + Math.sin(ang) * rad,
-          surfaceType: 'rock',
-          slopeNy: 0.88,
-        };
-      },
-    },
-    {
-      // Magenta Grotto Flank
-      buildPos: () => {
-        const lm = dive.landmarks[2]!;
-        const ang = rng() * Math.PI * 2;
-        const rad = 5 + rng() * 10;
-        return {
-          x: lm.x + Math.cos(ang) * rad,
-          yOffset: 0.4,
-          z: lm.z + Math.sin(ang) * rad,
-          surfaceType: 'coral',
-          slopeNy: 0.68,
-        };
-      },
-    },
-    {
-      // South Reef Dunes behind Coral Bombs
-      buildPos: () => {
-        const z = 75 + rng() * 68;
-        const cx = getChannelCenterX(z, dive);
-        const side = rng() < 0.5 ? -1 : 1;
-        const x = cx + side * (11 + rng() * 12);
-        return {
-          x,
-          yOffset: 0.3,
-          z,
-          surfaceType: 'sand',
-          slopeNy: 0.94,
-        };
-      },
-    },
-    {
-      // Mid-Canyon East / West Cross-Wing Coral Cove (+ arms)
-      buildPos: () => {
-        const z = -4 + (rng() - 0.5) * 44;
-        const cx = getChannelCenterX(z, dive);
-        const side = rng() < 0.5 ? -1 : 1;
-        const x = cx + side * (42 + rng() * 34);
-        return {
-          x,
-          yOffset: 0.35 + rng() * 0.4,
-          z,
-          surfaceType: 'coral',
-          slopeNy: 0.82,
-        };
-      },
-    },
-    {
-      // Far North Crashed Plane Coral Reef Wreck
+      // 3. Inside / underneath the Crashed Vintage Twin-Prop Plane wing & cabin breach (Far North)
       buildPos: () => {
         const ps = getPlaneReefSpot(dive);
-        const ang = rng() * Math.PI * 2;
-        const rad = 5 + rng() * 11;
+        const underWing = rng() < 0.6;
+        const lx = underWing ? 0.5 + (rng() - 0.5) * 2.8 : -1.5 + (rng() - 0.5) * 3.0;
+        const lz = underWing ? (rng() < 0.5 ? -1 : 1) * (4.2 + rng() * 4.5) : (rng() - 0.5) * 1.8;
+        const cos = Math.cos(ps.yaw);
+        const sin = Math.sin(ps.yaw);
         return {
-          x: ps.x + Math.cos(ang) * rad,
-          yOffset: 0.4 + rng() * 0.6,
-          z: ps.z + Math.sin(ang) * rad,
+          x: ps.x + lx * cos - lz * sin,
+          yOffset: underWing ? 0.55 + rng() * 0.9 : 1.4 + rng() * 1.1,
+          z: ps.z + lx * sin + lz * cos,
           surfaceType: 'coral',
-          slopeNy: 0.78,
+          customNormal: [0, 0.86, 0.48],
+          slopeNy: 0.48,
         };
       },
     },
     {
-      // Mid-Canyon Reef Bench
+      // 4. High Steep Canyon Cliff Wall Pocket (perched 5m-10m UP vertical rock wall behind moss!)
       buildPos: () => {
-        const z = -15 + (rng() - 0.5) * 90;
-        const cx = getChannelCenterX(z, dive);
+        const z = -105 + rng() * 195;
         const side = rng() < 0.5 ? -1 : 1;
+        const cx = getChannelCenterX(z, dive);
         const hw = getChannelHalfWidth(z, dive);
-        const x = cx + side * (hw * 0.72 + rng() * 7);
+        const x = cx + side * (hw + 9 + rng() * 11);
         return {
           x,
-          yOffset: 0.32,
+          yOffset: 2.8 + rng() * 5.2,
+          z,
+          surfaceType: 'rock',
+          customNormal: [-side * 0.88, 0.42, (rng() - 0.5) * 0.3],
+          slopeNy: 0.35,
+        };
+      },
+    },
+    {
+      // 5. Deep inside the East or West Mid-Canyon + Wing behind side-canyon coral wall
+      buildPos: () => {
+        const z = -4 + (rng() - 0.5) * 38;
+        const cx = getChannelCenterX(z, dive);
+        const side = rng() < 0.5 ? -1 : 1;
+        const x = cx + side * (52 + rng() * 28);
+        return {
+          x,
+          yOffset: 1.4 + rng() * 3.8,
           z,
           surfaceType: 'coral',
-          slopeNy: 0.86,
+          customNormal: [-side * 0.72, 0.65, (rng() - 0.5) * 0.3],
+          slopeNy: 0.42,
+        };
+      },
+    },
+    {
+      // 6. Tucked deep inside Magenta Crystal Grotto back wall recess
+      buildPos: () => {
+        const lm = dive.landmarks[2]!;
+        const x = lm.x + dive.grottoSide * (2.5 + rng() * 4.5);
+        const z = lm.z + (rng() - 0.5) * 6.5;
+        return {
+          x,
+          yOffset: 1.8 + rng() * 3.4,
+          z,
+          surfaceType: 'coral',
+          customNormal: [-dive.grottoSide * 0.82, 0.52, (rng() - 0.5) * 0.25],
+          slopeNy: 0.4,
+        };
+      },
+    },
+    {
+      // 7. Wedged tightly against Sunken Archway Colonnade pillar / overhead lintel shadow
+      buildPos: () => {
+        const lm = dive.landmarks[1]!;
+        const side = rng() < 0.5 ? -1 : 1;
+        const x = lm.x + side * (2.4 + rng() * 3.8);
+        const z = lm.z + (rng() - 0.5) * 5.0;
+        return {
+          x,
+          yOffset: 1.6 + rng() * 3.5,
+          z,
+          surfaceType: 'rock',
+          customNormal: [-side * 0.78, 0.58, (rng() - 0.5) * 0.25],
+          slopeNy: 0.44,
+        };
+      },
+    },
+    {
+      // 8. Hidden behind Leviathan Monolith sanctuary fins (deep North rock shadow)
+      buildPos: () => {
+        const lm = dive.landmarks[3]!;
+        const ang = Math.PI + (rng() - 0.5) * 1.4; // back side facing away from South approach!
+        const rad = 3.2 + rng() * 5.2;
+        return {
+          x: lm.x + Math.cos(ang) * rad,
+          yOffset: 1.4 + rng() * 3.2,
+          z: lm.z + Math.sin(ang) * rad,
+          surfaceType: 'rock',
+          customNormal: [Math.cos(ang) * 0.75, 0.55, Math.sin(ang) * 0.75],
+          slopeNy: 0.44,
+        };
+      },
+    },
+    {
+      // 9. Nested inside tall Kelp Cove cliff crevice (draped in dense flowing kelp)
+      buildPos: () => {
+        const z = dive.kelpCoveZ + (rng() - 0.5) * 24;
+        const cx = getChannelCenterX(z, dive);
+        const hw = getChannelHalfWidth(z, dive);
+        const x = cx + dive.kelpCoveSide * (hw + 4 + rng() * 10);
+        return {
+          x,
+          yOffset: 1.6 + rng() * 4.0,
+          z,
+          surfaceType: 'coral',
+          customNormal: [-dive.kelpCoveSide * 0.8, 0.56, (rng() - 0.5) * 0.2],
+          slopeNy: 0.42,
+        };
+      },
+    },
+    {
+      // 10. Tucked behind South Reef Submarine stern / cliff spur pocket
+      buildPos: () => {
+        const z = 94 + rng() * 42;
+        const cx = getChannelCenterX(z, dive);
+        const hw = getChannelHalfWidth(z, dive);
+        const side = rng() < 0.5 ? -1 : 1;
+        const x = cx + side * (hw + 6 + rng() * 9);
+        return {
+          x,
+          yOffset: 2.2 + rng() * 4.4,
+          z,
+          surfaceType: 'rock',
+          customNormal: [-side * 0.84, 0.48, (rng() - 0.5) * 0.25],
+          slopeNy: 0.38,
         };
       },
     },
@@ -969,21 +992,27 @@ export function generateBotPlacementsForGroup(
     const entry = getArtifactForSeat(seat);
     let chosen: ArtifactPlacement | null = null;
 
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 24; attempt++) {
       const arch = archetypes[(seat * 2 + attempt) % archetypes.length]!;
       const raw = arch.buildPos();
       const clampedX = Math.max(-WORLD_HALF_X + 18, Math.min(WORLD_HALF_X - 18, raw.x));
       const clampedZ = Math.max(-WORLD_HALF_Z + 18, Math.min(WORLD_HALF_Z - 18, raw.z));
       const floor = getApproxTerrainSurfaceY(clampedX, clampedZ, dive);
-      const y = Math.min(SURFACE_Y - 2.6, floor + raw.yOffset + 0.25);
+      const y = Math.min(SURFACE_Y - 2.6, floor + raw.yOffset);
 
-      // Estimate surface normal from terrain gradient including spurs/shoals
-      const eps = 0.8;
-      const gx = getApproxTerrainSurfaceY(clampedX + eps, clampedZ, dive) - getApproxTerrainSurfaceY(clampedX - eps, clampedZ, dive);
-      const gz = getApproxTerrainSurfaceY(clampedX, clampedZ + eps, dive) - getApproxTerrainSurfaceY(clampedX, clampedZ - eps, dive);
-      const nxRaw = -gx / (2 * eps);
-      const nyRaw = Math.max(0.45, raw.slopeNy);
-      const nzRaw = -gz / (2 * eps);
+      let nxRaw: number;
+      let nyRaw: number;
+      let nzRaw: number;
+      if (raw.customNormal) {
+        [nxRaw, nyRaw, nzRaw] = raw.customNormal;
+      } else {
+        const eps = 0.8;
+        const gx = getApproxTerrainSurfaceY(clampedX + eps, clampedZ, dive) - getApproxTerrainSurfaceY(clampedX - eps, clampedZ, dive);
+        const gz = getApproxTerrainSurfaceY(clampedX, clampedZ + eps, dive) - getApproxTerrainSurfaceY(clampedX, clampedZ - eps, dive);
+        nxRaw = -gx / (2 * eps);
+        nyRaw = Math.max(0.35, raw.slopeNy);
+        nzRaw = -gz / (2 * eps);
+      }
       const nLen = Math.hypot(nxRaw, nyRaw, nzRaw) || 1;
 
       const candidate = {
@@ -1011,21 +1040,23 @@ export function generateBotPlacementsForGroup(
     }
 
     if (!chosen) {
-      const fallbackZ = 80 - seat * 65;
-      const fallbackX = getChannelCenterX(fallbackZ, dive) + (seat % 2 === 0 ? -12 : 12);
+      const fallbackZ = 75 - seat * 65;
+      const side = seat % 2 === 0 ? -1 : 1;
+      const hw = getChannelHalfWidth(fallbackZ, dive);
+      const fallbackX = getChannelCenterX(fallbackZ, dive) + side * (hw + 6);
       const floor = getApproxTerrainSurfaceY(fallbackX, fallbackZ, dive);
       chosen = {
         seatIndex: seat,
         kind: entry.id,
         x: Number(fallbackX.toFixed(1)),
-        y: Number(Math.min(SURFACE_Y - 2.5, floor + 0.5).toFixed(1)),
+        y: Number(Math.min(SURFACE_Y - 2.6, floor + 2.2).toFixed(1)),
         z: fallbackZ,
-        nx: 0,
-        ny: 1,
+        nx: Number((-side * 0.8).toFixed(3)),
+        ny: 0.6,
         nz: 0,
         yaw: Number((rng() * Math.PI * 2).toFixed(2)),
         surfaceType: seat % 2 === 0 ? 'rock' : 'coral',
-        craftScore: 720,
+        craftScore: 860,
         zoneHint: classifyZoneHint(fallbackX, fallbackZ, dive),
       };
     }

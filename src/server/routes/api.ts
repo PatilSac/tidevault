@@ -570,13 +570,13 @@ function sanitizeCamoProps(
     const y = Number(item.y);
     const z = Number(item.z);
     if (![x, y, z].every(Number.isFinite)) continue;
-    if (Math.hypot(x - anchor.x, y - anchor.y, z - anchor.z) > 6.5) continue;
+    if (Math.hypot(x - anchor.x, y - anchor.y, z - anchor.z) > 8.0) continue;
     const nx = Math.max(-1, Math.min(1, Number(item.nx) || 0));
     const ny = Math.max(-1, Math.min(1, Number(item.ny) || 1));
     const nz = Math.max(-1, Math.min(1, Number(item.nz) || 0));
     const nLen = Math.hypot(nx, ny, nz) || 1;
     const yaw = Number.isFinite(Number(item.yaw)) ? Number(item.yaw) : 0;
-    const scale = Math.max(0.55, Math.min(1.55, Number(item.scale) || 1));
+    const scale = Math.max(0.65, Math.min(2.15, Number(item.scale) || 1));
     out.push({
       kind,
       x: Number(x.toFixed(2)),
@@ -3709,7 +3709,9 @@ api.post('/group/hide', async (c) => {
             Math.max(-2.5, Math.min(2.5, Number(p.carrierLocalOffset[2].toFixed(2)))),
           ]
         : rawCarrierIdx !== undefined
-          ? [0, rawCarrierIdx < 6 ? 0.24 : 0.34, -0.06]
+          ? rawCarrierIdx < 6
+            ? [0.24, -0.16, -0.22]
+            : [0.16, -0.18, -0.06]
           : undefined;
 
     const check = validateArtifactPlacement(

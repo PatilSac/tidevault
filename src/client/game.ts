@@ -11,6 +11,7 @@ import {
   ARTIFACT_CATALOG,
   ARTIFACT_SLOTS,
   GROUP_MAX_PLAYERS,
+  MAX_CAMO_PROPS_PER_RELIC,
   OCEAN_ZONES,
   buildDailyDive,
   computeHideCraftScore,
@@ -3021,7 +3022,7 @@ async function handleCamoPropPlaced(ev: {
           activeGroup = data.activeGroup;
         }
         showCallout(
-          `${propLabel} camouflaging ${art.emoji} ${art.shortName} (${ev.camoProps.length}/4 cover · ${data.craftScore} craft)!`,
+          `${propLabel} camouflaging ${art.emoji} ${art.shortName} (${ev.camoProps.length}/${MAX_CAMO_PROPS_PER_RELIC} cover · ${data.craftScore} craft)!`,
           3000
         );
         return;
@@ -3031,7 +3032,7 @@ async function handleCamoPropPlaced(ev: {
     }
   }
   showCallout(
-    `${propLabel} camouflaging ${art.emoji} ${art.shortName} (${ev.camoProps.length}/4 cover props)!`,
+    `${propLabel} camouflaging ${art.emoji} ${art.shortName} (${ev.camoProps.length}/${MAX_CAMO_PROPS_PER_RELIC} cover props)!`,
     2800
   );
 }
@@ -4185,22 +4186,30 @@ function handleRelicDockSlotTap(seatIndex: number): void {
     return;
   }
 
+  const prevCover = sim.getCarriedCamoKind();
+  const coverNote = prevCover
+    ? `Set ${prevCover === 'coral' ? '🪸 Coral' : prevCover === 'kelp' ? '🌿 Kelp' : '🪨 Stone'} down here & `
+    : '';
+
   if (phase === 'hide') {
     activeGroup.mySeatIndex = entry.seatIndex;
     activeGroup.myArtifactKind = entry.id;
     sim.setActiveHideSeat(entry.seatIndex);
     syncSquadHeaderUI();
-    showCallout(`Holding ${entry.emoji} ${entry.shortName} — aim & tap any sneaky spot to hide!`, 2400);
+    showCallout(
+      `${coverNote}holding ${entry.emoji} ${entry.shortName} — aim & tap any sneaky spot to hide!`,
+      2800
+    );
     return;
   }
 
   // Simultaneous Seek + Tap-to-Hide: toggle placing this already-found relic anytime!
   const armed = sim.toggleArmHideSeat(entry.seatIndex);
-  if (armed) {
+  if (armed !== null) {
     activeGroup.mySeatIndex = entry.seatIndex;
     activeGroup.myArtifactKind = entry.id;
     showCallout(
-      `📍 Placing ${entry.emoji} ${entry.shortName} — aim at any sneaky spot & tap! (Tap icon again to resume seeking)`,
+      `${coverNote}placing ${entry.emoji} ${entry.shortName} — aim at rock, cover, or a Manta/Dolphin & tap!`,
       3000
     );
   } else {
@@ -4270,8 +4279,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (code === 'Escape' && sim) {
     if (sim.getCarriedCamoKind() !== null) {
-      sim.dropCarriedCamoProp();
-      showCallout('Dropped cover prop!', 1600);
+      const dropped = sim.dropCarriedCamoProp();
+      const lbl = dropped === 'coral' ? '🪸 Coral' : dropped === 'kelp' ? '🌿 Kelp' : '🪨 Stone';
+      showCallout(`Set ${lbl} down on the reef here!`, 1800);
     } else if (sim.getArmedHideSeat() !== null) {
       sim.disarmHideMode();
       syncSquadHeaderUI();
@@ -4502,8 +4512,9 @@ camoBtn?.addEventListener('click', (e) => {
   audio.unlockFromGesture();
   if (!sim) return;
   if (sim.getCarriedCamoKind() !== null) {
-    sim.dropCarriedCamoProp();
-    showCallout('Dropped cover prop!', 1600);
+    const dropped = sim.dropCarriedCamoProp();
+    const lbl = dropped === 'coral' ? '🪸 Coral' : dropped === 'kelp' ? '🌿 Kelp' : '🪨 Stone';
+    showCallout(`Set ${lbl} down on the reef here!`, 1800);
   } else {
     sim.tryCamoInteract(0, 0);
   }

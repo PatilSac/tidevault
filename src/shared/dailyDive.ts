@@ -11,7 +11,7 @@ export const HYDROPHONE_RANGE_M = 48;
 export const COLLECT_REACH_M = 18;
 export const HIDE_REACH_M = 15;
 export const CREATURE_CARRIER_COUNT = 14; // 0..5 Manta Rays, 6..13 Dolphins
-export const MAX_CAMO_PROPS_PER_RELIC = 4;
+export const MAX_CAMO_PROPS_PER_RELIC = 6;
 
 export type CarrierCreatureKind = 'manta' | 'dolphin';
 export type CamoPropKind = 'stone' | 'coral' | 'kelp';
@@ -787,7 +787,7 @@ export function computeHideCraftScore(
 
   // Moving sea-creature carriers & hand-placed camouflage cover earn high-craft stealth bonuses!
   const carrierBonus = typeof carrierIndex === 'number' ? 320 : 0;
-  const camoBonus = Math.min(MAX_CAMO_PROPS_PER_RELIC, camoProps?.length ?? 0) * 75;
+  const camoBonus = Math.min(4, camoProps?.length ?? 0) * 75;
 
   // Sheltered slopes, cliff ledges & crevices beat open flat sand
   const slopeBonus = Math.round((1 - Math.max(0, Math.min(1, Math.abs(ny)))) * 220);

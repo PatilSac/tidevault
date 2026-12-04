@@ -209,19 +209,21 @@ export type BuiltOceanWorld = {
     dir: THREE.Vector3,
     maxDist: number
   ) => MovablePropHit | null;
-  pickUpMovableProp: (id: string) => CamoPropKind | null;
+  pickUpMovableProp: (id: string) => { kind: CamoPropKind; scale: number } | null;
   setCamoPreview: (
     kind: CamoPropKind | null,
     pos: THREE.Vector3 | null,
     normal: THREE.Vector3 | null,
     yaw: number,
-    valid: boolean
+    valid: boolean,
+    scale?: number
   ) => void;
   placeCarriedCamoProp: (
     kind: CamoPropKind,
     pos: THREE.Vector3,
     normal: THREE.Vector3,
-    yaw: number
+    yaw: number,
+    scale?: number
   ) => CamoPropPlacement;
   getUserCamoPropsNear: (x: number, y: number, z: number, radiusM: number) => CamoPropPlacement[];
   getTargetWorldPosition: (seatIndex: number) => { x: number; y: number; z: number } | null;
@@ -230,7 +232,8 @@ export type BuiltOceanWorld = {
     pos: THREE.Vector3 | null,
     normal: THREE.Vector3 | null,
     yaw: number,
-    valid: boolean
+    valid: boolean,
+    isCarrier?: boolean
   ) => void;
   setMyPlacedArtifact: (placement: ArtifactPlacement, keepExisting?: boolean) => void;
   clearMyPlacedArtifacts: () => void;
@@ -2804,6 +2807,7 @@ export async function buildOceanWorldAsync(
 
   // 13. Exact Solid-World Triangle Raycaster + Hide Preview Ghost + Zero-Burial Guarantee
   const ARTIFACT_WORLD_SCALE = 1.85;
+  const CARRIER_ARTIFACT_SCALE = 0.76; // Smaller, sneaky silhouette when tucked under a swimming Manta/Dolphin!
   const SURFACE_SEAT_OFFSET = 0.08;
   const previewMat = createHidePreviewMaterial(sharedUniforms);
   disposables.push(previewMat);
@@ -3221,7 +3225,8 @@ export async function buildOceanWorldAsync(
     pos: THREE.Vector3 | null,
     normal: THREE.Vector3 | null,
     yaw: number,
-    valid: boolean
+    valid: boolean,
+    isCarrier = false
   ): void => {
     if (!kind || !pos || !normal) {
       if (previewGroup) previewGroup.visible = false;
@@ -3234,10 +3239,10 @@ export async function buildOceanWorldAsync(
       }
       previewKind = kind;
       previewGroup = buildArtifactMesh(kind, previewMat);
-      previewGroup.scale.setScalar(ARTIFACT_WORLD_SCALE);
       scene.add(previewGroup);
     }
     previewGroup.visible = true;
+    previewGroup.scale.setScalar(isCarrier ? CARRIER_ARTIFACT_SCALE : ARTIFACT_WORLD_SCALE);
     previewGroup.position.copy(pos);
     alignGroupToNormal(previewGroup, normal.x, normal.y, normal.z, yaw);
     previewMat.uniforms.uValid!.value = valid ? 1.0 : 0.0;
@@ -3295,20 +3300,24 @@ export async function buildOceanWorldAsync(
       .addScaledVector(creatureTmpRight, -sr);
 
     const heave = c.kind === 'manta' ? -0.08 * Math.sin(elapsed * 1.42 + c.seed * 4.7) : 0;
-    const lx = localOffset ? localOffset[0] : 0;
-    const ly = (localOffset ? localOffset[1] : c.kind === 'manta' ? 0.24 : 0.34) + heave;
-    const lz = localOffset ? localOffset[2] : c.kind === 'manta' ? -0.06 : 0.06;
+    const lx = localOffset ? localOffset[0] : c.kind === 'manta' ? 0.24 : 0.16;
+    const ly =
+      (localOffset ? localOffset[1] : c.kind === 'manta' ? -0.16 : -0.18) + heave;
+    const lz = localOffset ? localOffset[2] : c.kind === 'manta' ? -0.22 : -0.06;
 
     const mountPos = creatureTmpCenter
       .clone()
       .addScaledVector(creatureTmpBankRight, lx * c.scale)
       .addScaledVector(creatureTmpBankUp, ly * c.scale)
       .addScaledVector(creatureTmpFwd, lz * c.scale);
-    creatureTmpBasis.makeBasis(creatureTmpBankRight, creatureTmpBankUp, creatureTmpFwd);
+    // Flip underside/ventral mount flush beneath wing/belly so it's hidden from above!
+    const tuckedRight = creatureTmpBankRight.clone().negate();
+    const tuckedUp = creatureTmpBankUp.clone().negate();
+    creatureTmpBasis.makeBasis(tuckedRight, tuckedUp, creatureTmpFwd);
     const quaternion = new THREE.Quaternion().setFromRotationMatrix(creatureTmpBasis);
     return {
       mountPos,
-      upNormal: creatureTmpBankUp.clone().normalize(),
+      upNormal: tuckedUp.clone().normalize(),
       quaternion,
       center: creatureTmpCenter.clone(),
     };
@@ -3328,51 +3337,171 @@ export async function buildOceanWorldAsync(
     return true;
   };
 
-  // Movable Relic-Sized Reef Cover Props (pull stones, small coral & kelp tufts from elsewhere to camouflage your relic!)
+  // Large Movable Reef Cover Props:
+  // - Stones: enclosure-grade reef boulders (2.4–3.4m wide) matching world rockMat
+  // - Coral: dense multi-branch reef coral clusters (2.6–3.4m wide) matching world coralMat
+  // - Kelp: tall 4.5–6m vertical swaying giant-kelp curtains using the EXACT world kelpMat shader!
   const camoStoneGeo = ensureAoAttribute(buildErodedRockGeometry(dive.seed + 911, 2), 0.92);
   const camoCoralGeo = ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 919, false), 0.94);
-  const camoKelpBladeGeo = buildKelpStripGeometry(5);
-  const camoKelpMat = new THREE.MeshStandardMaterial({
-    color: 0x1d8a62,
-    emissive: 0x064e3b,
-    emissiveIntensity: 0.28,
-    roughness: 0.72,
-    metalness: 0.05,
-    side: THREE.DoubleSide,
-  });
-  disposables.push(camoStoneGeo, camoCoralGeo, camoKelpBladeGeo, camoKelpMat);
+  const camoKelpPreviewStalkGeo = new THREE.CylinderGeometry(0.08, 0.14, 4.2, 6, 1);
+  camoKelpPreviewStalkGeo.translate(0, 2.1, 0);
+  disposables.push(camoStoneGeo, camoCoralGeo, camoKelpPreviewStalkGeo);
 
-  const buildCamoPropObject = (kind: CamoPropKind, usePreviewMat = false): THREE.Group => {
+  const buildCamoSolidPropGroup = (
+    kind: 'stone' | 'coral',
+    usePreviewMat = false
+  ): THREE.Group => {
     const root = new THREE.Group();
     if (kind === 'stone') {
       const m = new THREE.Mesh(camoStoneGeo, usePreviewMat ? previewMat : rockMat);
-      m.scale.set(0.88, 0.68, 0.84);
-      m.position.y = 0.28;
-      root.add(m);
-    } else if (kind === 'coral') {
-      const m = new THREE.Mesh(camoCoralGeo, usePreviewMat ? previewMat : coralMat);
-      m.scale.setScalar(1.08);
-      m.position.y = 0.04;
+      m.scale.set(2.25, 1.85, 2.05);
+      m.position.y = 0.72;
       root.add(m);
     } else {
-      // Compact leafy kelp clump (5 gently fanned fronds around a small reef base)
-      const mat = usePreviewMat ? previewMat : camoKelpMat;
-      for (let f = 0; f < 5; f++) {
-        const blade = new THREE.Mesh(camoKelpBladeGeo, mat);
-        const ang = (f / 5) * Math.PI * 2;
-        blade.position.set(Math.cos(ang) * 0.16, 0.02, Math.sin(ang) * 0.16);
-        blade.rotation.set(0.28 + (f % 2) * 0.16, ang, (f - 2) * 0.12);
-        blade.scale.set(0.45, 1.1 + (f % 3) * 0.2, 0.45);
-        root.add(blade);
-      }
+      // Dense 3-branch reef coral screen large enough to conceal a relic behind it
+      const mat = usePreviewMat ? previewMat : coralMat;
+      const mainC = new THREE.Mesh(camoCoralGeo, mat);
+      mainC.scale.set(2.35, 2.25, 2.35);
+      mainC.position.y = 0.08;
+      const sideA = new THREE.Mesh(camoCoralGeo, mat);
+      sideA.scale.set(1.65, 1.75, 1.65);
+      sideA.position.set(0.68, 0.04, 0.34);
+      sideA.rotation.set(0.14, 1.9, -0.18);
+      const sideB = new THREE.Mesh(camoCoralGeo, mat);
+      sideB.scale.set(1.55, 1.6, 1.55);
+      sideB.position.set(-0.62, 0.04, -0.28);
+      sideB.rotation.set(-0.12, 4.1, 0.16);
+      root.add(mainC, sideA, sideB);
     }
     return root;
+  };
+
+  const buildKelpPreviewGroup = (): THREE.Group => {
+    const root = new THREE.Group();
+    for (let i = 0; i < 5; i++) {
+      const ang = (i / 5) * Math.PI * 2;
+      const r = i === 0 ? 0 : 0.45;
+      const m = new THREE.Mesh(camoKelpPreviewStalkGeo, previewMat);
+      m.position.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+      m.rotation.set((i % 2 === 0 ? 1 : -1) * 0.06, ang, 0.05);
+      m.scale.set(1.1, 0.85 + (i % 3) * 0.16, 1.1);
+      root.add(m);
+    }
+    return root;
+  };
+
+  // Authentic vertical swaying ocean kelp stand using the world's EXACT kelpMat shader (zero star shape or glow!)
+  const buildMovableVerticalKelpInstanced = (
+    p: CamoPropPlacement
+  ): { obj: THREE.Object3D; geo: THREE.BufferGeometry } => {
+    const kGeo = buildKelpStripGeometry(5);
+    const total = 18;
+    const cList = new Float32Array(total * 4);
+    const pList = new Float32Array(total * 4);
+    const inst = new THREE.InstancedMesh(kGeo, kelpMat, total);
+    inst.frustumCulled = false;
+
+    const kSeed = Math.abs(Math.round(p.x * 73 + p.z * 137 + p.yaw * 1000)) + 17;
+    const kRng = createRng(kSeed);
+    const stScale = Math.max(0.75, Math.min(1.65, p.scale));
+    const room = Math.max(2.6, SURFACE_Y - 1.4 - p.y);
+    const arr = inst.instanceMatrix.array as Float32Array;
+    let idx = 0;
+
+    const pushBlade = (
+      ox: number,
+      oy: number,
+      oz: number,
+      len: number,
+      yaw: number,
+      tilt: number,
+      width: number,
+      elev: number,
+      species: number,
+      droop: number
+    ): void => {
+      if (idx >= total) return;
+      const mOff = idx << 4;
+      arr[mOff] = 1;
+      arr[mOff + 5] = len;
+      arr[mOff + 10] = 1;
+      arr[mOff + 12] = ox;
+      arr[mOff + 13] = oy;
+      arr[mOff + 14] = oz;
+      arr[mOff + 15] = 1;
+      cList[idx * 4] = yaw;
+      cList[idx * 4 + 1] = tilt;
+      cList[idx * 4 + 2] = width;
+      cList[idx * 4 + 3] = elev;
+      pList[idx * 4] = species;
+      pList[idx * 4 + 1] = kRng();
+      pList[idx * 4 + 2] = kRng();
+      pList[idx * 4 + 3] = droop;
+      idx += 1;
+    };
+
+    // 4 vertical braided kelp stipe stalks rising 4.4–6.0m straight up
+    const stalkOffsets: ReadonlyArray<readonly [number, number]> = [
+      [0, 0],
+      [0.42, 0.28],
+      [-0.38, 0.32],
+      [0.12, -0.44],
+    ];
+    for (let s = 0; s < 4; s++) {
+      const [oxOff, ozOff] = stalkOffsets[s]!;
+      const cosY = Math.cos(p.yaw);
+      const sinY = Math.sin(p.yaw);
+      const sx = p.x + (oxOff * cosY - ozOff * sinY) * stScale;
+      const sz = p.z + (oxOff * sinY + ozOff * cosY) * stScale;
+      const stalkH = Math.min(room, (4.3 + kRng() * 1.6) * stScale);
+      pushBlade(
+        sx,
+        p.y,
+        sz,
+        stalkH,
+        p.yaw + s * 1.57,
+        0.05 + kRng() * 0.08,
+        0.22 * stScale,
+        0,
+        1,
+        0.16 + kRng() * 0.14
+      );
+    }
+
+    // 14 vertical/arching golden-olive & sea-jade kelp fronds creating a dense concealing curtain
+    for (let f = 0; f < 14; f++) {
+      const ang = p.yaw + f * 2.39996 + (kRng() - 0.5) * 0.35;
+      const radial = (0.18 + kRng() * 0.68) * stScale;
+      const fx = p.x + Math.cos(ang) * radial;
+      const fz = p.z + Math.sin(ang) * radial;
+      const elev = Math.min(room - 1.2, (0.25 + (f / 14) * 3.4) * stScale);
+      const frondLen = Math.min(room - elev + 0.6, (2.1 + kRng() * 1.45) * stScale);
+      const species = f % 3 === 0 ? 2 : 0;
+      pushBlade(
+        fx,
+        p.y + elev,
+        fz,
+        frondLen,
+        ang,
+        0.18 + kRng() * 0.48,
+        (0.54 + kRng() * 0.32) * stScale,
+        elev,
+        species,
+        0.26 + kRng() * 0.36
+      );
+    }
+
+    kGeo.setAttribute('aCurve', new THREE.InstancedBufferAttribute(cList, 4));
+    kGeo.setAttribute('aProps', new THREE.InstancedBufferAttribute(pList, 4));
+    inst.instanceMatrix.needsUpdate = true;
+    return { obj: inst, geo: kGeo };
   };
 
   type MovablePropVisual = {
     id: string;
     kind: CamoPropKind;
-    mesh: THREE.Group;
+    mesh: THREE.Object3D;
+    disposeGeo?: THREE.BufferGeometry;
     placement: CamoPropPlacement;
     userPlaced: boolean;
     attachedToTargetSeat: number | null;
@@ -3380,20 +3509,38 @@ export async function buildOceanWorldAsync(
   const movableProps: MovablePropVisual[] = [];
   let movablePropSeq = 1;
 
+  const removeMovablePropAt = (idx: number): void => {
+    const entry = movableProps[idx];
+    if (!entry) return;
+    scene.remove(entry.mesh);
+    entry.disposeGeo?.dispose();
+    movableProps.splice(idx, 1);
+  };
+
   const spawnMovableProp = (
     placement: CamoPropPlacement,
     opts: { userPlaced: boolean; attachedToTargetSeat?: number | null }
   ): MovablePropVisual => {
     const id = `mprop-${movablePropSeq++}`;
-    const mesh = buildCamoPropObject(placement.kind, false);
-    mesh.position.set(placement.x, placement.y, placement.z);
-    mesh.scale.setScalar(placement.scale);
-    alignGroupToNormal(mesh, placement.nx, placement.ny, placement.nz, placement.yaw);
+    let mesh: THREE.Object3D;
+    let disposeGeo: THREE.BufferGeometry | undefined;
+    if (placement.kind === 'kelp') {
+      const built = buildMovableVerticalKelpInstanced(placement);
+      mesh = built.obj;
+      disposeGeo = built.geo;
+    } else {
+      const grp = buildCamoSolidPropGroup(placement.kind, false);
+      grp.position.set(placement.x, placement.y, placement.z);
+      grp.scale.setScalar(placement.scale);
+      alignGroupToNormal(grp, placement.nx, placement.ny, placement.nz, placement.yaw);
+      mesh = grp;
+    }
     scene.add(mesh);
     const entry: MovablePropVisual = {
       id,
       kind: placement.kind,
       mesh,
+      ...(disposeGeo ? { disposeGeo } : {}),
       placement: { ...placement },
       userPlaced: opts.userPlaced,
       attachedToTargetSeat: opts.attachedToTargetSeat ?? null,
@@ -3402,19 +3549,35 @@ export async function buildOceanWorldAsync(
     return entry;
   };
 
-  // Scatter ~36 natural relic-sized movable stones, coral clusters & kelp tufts across the reef
+  // Scatter abundant large movable boulders (~55% stones), lush corals & vertical kelp stands across the reef!
   {
-    const propKinds: ReadonlyArray<CamoPropKind> = ['stone', 'coral', 'kelp'];
-    const totalScatter = mobile ? 28 : 38;
+    const weightedKinds: ReadonlyArray<CamoPropKind> = [
+      'stone',
+      'stone',
+      'stone',
+      'coral',
+      'stone',
+      'kelp',
+      'coral',
+      'stone',
+      'kelp',
+    ];
+    const totalScatter = mobile ? 44 : 58;
     for (let i = 0; i < totalScatter; i++) {
-      const kind = propKinds[i % propKinds.length]!;
-      const z = 152 - (i / Math.max(1, totalScatter - 1)) * 288 + (rng() - 0.5) * 14;
+      const kind = weightedKinds[i % weightedKinds.length]!;
+      const z = 156 - (i / Math.max(1, totalScatter - 1)) * 296 + (rng() - 0.5) * 14;
       const cx = getChannelCenterX(z, dive);
       const hw = getChannelHalfWidth(z, dive);
-      const x = cx + (rng() - 0.5) * Math.max(18, hw * 1.45);
+      const x = cx + (rng() - 0.5) * Math.max(22, hw * 1.55);
       const y = terrain.sampleFloorY(x, z);
-      if (y > SURFACE_Y - 2.4) continue;
-      if (Math.hypot(x - dive.spawn.x, z - dive.spawn.z) < 9.0) continue;
+      if (y > SURFACE_Y - 3.0) continue;
+      if (Math.hypot(x - dive.spawn.x, z - dive.spawn.z) < 9.5) continue;
+      const baseScale =
+        kind === 'stone'
+          ? 0.96 + rng() * 0.42
+          : kind === 'coral'
+            ? 0.94 + rng() * 0.36
+            : 0.95 + rng() * 0.32;
       spawnMovableProp(
         {
           kind,
@@ -3425,7 +3588,7 @@ export async function buildOceanWorldAsync(
           ny: 1,
           nz: 0,
           yaw: Number((rng() * Math.PI * 2).toFixed(2)),
-          scale: Number((0.92 + rng() * 0.34).toFixed(2)),
+          scale: Number(baseScale.toFixed(2)),
         },
         { userPlaced: false }
       );
@@ -3440,7 +3603,8 @@ export async function buildOceanWorldAsync(
     pos: THREE.Vector3 | null,
     normal: THREE.Vector3 | null,
     yaw: number,
-    valid: boolean
+    valid: boolean,
+    scale = 1.12
   ): void => {
     if (!kind || !pos || !normal) {
       if (camoPreviewGroup) camoPreviewGroup.visible = false;
@@ -3449,12 +3613,19 @@ export async function buildOceanWorldAsync(
     if (camoPreviewKind !== kind || !camoPreviewGroup) {
       if (camoPreviewGroup) scene.remove(camoPreviewGroup);
       camoPreviewKind = kind;
-      camoPreviewGroup = buildCamoPropObject(kind, true);
+      camoPreviewGroup =
+        kind === 'kelp' ? buildKelpPreviewGroup() : buildCamoSolidPropGroup(kind, true);
       scene.add(camoPreviewGroup);
     }
     camoPreviewGroup.visible = true;
+    camoPreviewGroup.scale.setScalar(scale);
     camoPreviewGroup.position.copy(pos);
-    alignGroupToNormal(camoPreviewGroup, normal.x, normal.y, normal.z, yaw);
+    if (kind === 'kelp') {
+      // Vertical kelp stands always grow straight up toward the ocean surface!
+      alignGroupToNormal(camoPreviewGroup, 0, 1, 0, yaw);
+    } else {
+      alignGroupToNormal(camoPreviewGroup, normal.x, normal.y, normal.z, yaw);
+    }
     previewMat.uniforms.uValid!.value = valid ? 1.0 : 0.0;
   };
 
@@ -3467,16 +3638,19 @@ export async function buildOceanWorldAsync(
     let best: MovablePropHit | null = null;
     for (const mp of movableProps) {
       if (!mp.mesh.visible) continue;
-      const cx = mp.mesh.position.x;
-      const cy = mp.mesh.position.y + 0.45;
-      const cz = mp.mesh.position.z;
+      const cx = mp.placement.x;
+      const cy = mp.placement.y + (mp.kind === 'kelp' ? 2.1 * mp.placement.scale : 1.05 * mp.placement.scale);
+      const cz = mp.placement.z;
       const ox = cx - origin.x;
       const oy = cy - origin.y;
       const oz = cz - origin.z;
       const proj = ox * dir.x + oy * dir.y + oz * dir.z;
       if (proj < 0.35 || proj > bestDist) continue;
       const perpSq = Math.max(0, ox * ox + oy * oy + oz * oz - proj * proj);
-      const hitRad = Math.max(1.05, mp.placement.scale * 0.98);
+      const hitRad =
+        mp.kind === 'kelp'
+          ? Math.max(1.55, mp.placement.scale * 1.45)
+          : Math.max(1.65, mp.placement.scale * 1.55);
       if (perpSq <= hitRad * hitRad) {
         bestDist = proj;
         best = { id: mp.id, kind: mp.kind, distance: proj };
@@ -3485,35 +3659,41 @@ export async function buildOceanWorldAsync(
     return best;
   };
 
-  const pickUpMovableProp = (id: string): CamoPropKind | null => {
+  const pickUpMovableProp = (id: string): { kind: CamoPropKind; scale: number } | null => {
     const idx = movableProps.findIndex((p) => p.id === id);
     if (idx < 0) return null;
     const entry = movableProps[idx]!;
-    spawnPickupSpark(entry.mesh.position, 0x94f0d8, 14);
-    scene.remove(entry.mesh);
-    movableProps.splice(idx, 1);
-    return entry.kind;
+    const out = { kind: entry.kind, scale: entry.placement.scale };
+    spawnPickupSpark(
+      new THREE.Vector3(entry.placement.x, entry.placement.y + 0.9, entry.placement.z),
+      0x94f0d8,
+      16
+    );
+    removeMovablePropAt(idx);
+    return out;
   };
 
   const placeCarriedCamoProp = (
     kind: CamoPropKind,
     pos: THREE.Vector3,
     normal: THREE.Vector3,
-    yaw: number
+    yaw: number,
+    scale = 1.12
   ): CamoPropPlacement => {
+    const safeScale = Math.max(0.85, Math.min(1.65, Number(scale.toFixed(2))));
     const placement: CamoPropPlacement = {
       kind,
       x: Number(pos.x.toFixed(2)),
       y: Number(pos.y.toFixed(2)),
       z: Number(pos.z.toFixed(2)),
-      nx: Number(normal.x.toFixed(3)),
-      ny: Number(normal.y.toFixed(3)),
-      nz: Number(normal.z.toFixed(3)),
+      nx: kind === 'kelp' ? 0 : Number(normal.x.toFixed(3)),
+      ny: kind === 'kelp' ? 1 : Number(normal.y.toFixed(3)),
+      nz: kind === 'kelp' ? 0 : Number(normal.z.toFixed(3)),
       yaw: Number(yaw.toFixed(2)),
-      scale: 1.08,
+      scale: safeScale,
     };
     spawnMovableProp(placement, { userPlaced: true });
-    spawnPickupSpark(pos, 0x67e8f9, 16);
+    spawnPickupSpark(pos, 0x67e8f9, 18);
     return placement;
   };
 
@@ -3581,7 +3761,8 @@ export async function buildOceanWorldAsync(
       seed
     );
     const grp = buildArtifactMesh(placement.kind, mat);
-    grp.scale.setScalar(ARTIFACT_WORLD_SCALE);
+    const isCarrier = typeof placement.carrierIndex === 'number';
+    grp.scale.setScalar(isCarrier ? CARRIER_ARTIFACT_SCALE : ARTIFACT_WORLD_SCALE);
     if (!applyCarrierTransform(grp, placement, lastElapsedSec)) {
       grp.position.set(placement.x, placement.y, placement.z);
       alignGroupToNormal(grp, placement.nx, placement.ny, placement.nz, placement.yaw);
@@ -3635,7 +3816,7 @@ export async function buildOceanWorldAsync(
         seed
       );
       const group = buildArtifactMesh(nextP.kind, mat);
-      group.scale.setScalar(ARTIFACT_WORLD_SCALE);
+      group.scale.setScalar(isCarrierRelic ? CARRIER_ARTIFACT_SCALE : ARTIFACT_WORLD_SCALE);
       if (!applyCarrierTransform(group, nextP, lastElapsedSec)) {
         group.position.set(safeSpot.x, safeSpot.y, safeSpot.z);
         alignGroupToNormal(group, safeSpot.nx, safeSpot.ny, safeSpot.nz, nextP.yaw);
@@ -3647,8 +3828,7 @@ export async function buildOceanWorldAsync(
       // Remove any stale attached camo props for this target seat, then spawn hider's real placed cover props!
       for (let m = movableProps.length - 1; m >= 0; m--) {
         if (movableProps[m]!.attachedToTargetSeat === nextP.seatIndex) {
-          scene.remove(movableProps[m]!.mesh);
-          movableProps.splice(m, 1);
+          removeMovablePropAt(m);
         }
       }
       if (!collected && !isCarrierRelic && Array.isArray(nextP.camoProps)) {
@@ -4030,7 +4210,7 @@ export async function buildOceanWorldAsync(
       if (perpSq <= grabR * grabR) {
         bestCreatureDist = proj;
         const localOff: [number, number, number] =
-          c.kind === 'manta' ? [0, 0.24, -0.06] : [0, 0.34, 0.06];
+          c.kind === 'manta' ? [0.24, -0.16, -0.22] : [0.16, -0.18, -0.06];
         creatureHit = {
           point: frame.mountPos,
           normal: frame.upNormal,
@@ -4129,7 +4309,12 @@ export async function buildOceanWorldAsync(
     // Generous proximity cone fallback oriented along each artifact's outward surface normal
     let bestConeHit: TargetHit | null = null;
     for (const tv of activeTargets) {
-      tmpTargetCenter.set(0, 0.72, 0).applyQuaternion(tv.group.quaternion).add(tv.group.position);
+      const isCarrier = typeof tv.placement.carrierIndex === 'number';
+      if (isCarrier) {
+        tmpTargetCenter.copy(tv.group.position);
+      } else {
+        tmpTargetCenter.set(0, 0.72, 0).applyQuaternion(tv.group.quaternion).add(tv.group.position);
+      }
       const dx = tmpTargetCenter.x - origin.x;
       const dy = tmpTargetCenter.y - origin.y;
       const dz = tmpTargetCenter.z - origin.z;
@@ -4137,7 +4322,9 @@ export async function buildOceanWorldAsync(
       if (proj < -0.5 || proj > maxDist) continue;
       const clampedProj = Math.max(0.2, proj);
       const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - proj * proj);
-      const grabRad = Math.max(2.65, clampedProj * 0.16);
+      const grabRad = isCarrier
+        ? Math.max(2.15, clampedProj * 0.14)
+        : Math.max(2.65, clampedProj * 0.16);
       if (perpSq > grabRad * grabRad) continue;
 
       const midX = origin.x + dir.x * (clampedProj * 0.65);
@@ -4442,6 +4629,7 @@ export async function buildOceanWorldAsync(
     if (previewGroup) disposeGroupGeometries(previewGroup);
     clearMyPlacedArtifacts();
     for (const tv of targets) disposeTargetVisual(tv);
+    for (let m = movableProps.length - 1; m >= 0; m--) removeMovablePropAt(m);
     for (const b of bursts) {
       b.points.geometry.dispose();
       (b.points.material as THREE.Material).dispose();

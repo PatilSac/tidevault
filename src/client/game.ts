@@ -45,15 +45,21 @@ import type {
   DropBottleResponse,
   EquipFlairResponse,
   FinishDiveResponse,
+  GetBanterInboxResponse,
   HuntInviteSummary,
   LeaderboardEntry,
   OpenGroupSummary,
   OptInNotificationsResponse,
+  PostRehideTauntResponse,
   RankedRivalPeer,
   RateHideResponse,
+  RelicBanterThread,
   ReportFoundResponse,
   RevealedRelicHider,
+  SafetySettings,
+  SendBanterReplyResponse,
   ShareCommentResponse,
+  StartBanterHuntResponse,
   StartCounterHuntResponse,
   StartNewDiveResponse,
   SubmitHideResponse,
@@ -62,9 +68,11 @@ import type {
   ThreadSquadComment,
   TrenchBountySpot,
   TrenchInitResponse,
+  UpdateSafetyResponse,
   UpdateTeaseResponse,
 } from '../shared/api';
 import { selectClosestRankedRivals } from '../shared/huntMatching';
+import { PLAYFUL_BANTER_PRESETS, sanitizeAndScreenUserText } from '../shared/textSafety';
 import { OceanAudio } from './oceanAudio';
 import { createBubblePlungeCurtain } from './bubbleCurtain';
 import type {
@@ -157,14 +165,24 @@ const hudTrenchClock = document.getElementById('hud-trench-clock');
 const compassHeadingEl = document.getElementById('compass-heading');
 const compassLandmarksEl = document.getElementById('compass-landmarks');
 const challengeBanner = document.getElementById('challenge-banner');
+const challengeBannerText = document.getElementById('challenge-banner-text');
+const rawChallengeSkipBtn = document.getElementById('challenge-skip-btn');
+const challengeSkipBtn =
+  rawChallengeSkipBtn instanceof HTMLButtonElement ? rawChallengeSkipBtn : null;
 const missionBanner = document.getElementById('mission-banner');
 const missionStep = document.getElementById('mission-step');
 const missionSub = document.getElementById('mission-sub');
 const sonarStrip = document.getElementById('sonar-strip');
 const hydrophonePill = document.getElementById('hydrophone-pill');
 const hiderRevealToast = document.getElementById('hider-reveal-toast');
+const hiderRevealText = document.getElementById('hider-reveal-text');
+const hiderRevealReplyBtn = document.getElementById('hider-reveal-reply-btn');
+const hiderRevealBlockBtn = document.getElementById('hider-reveal-block-btn');
 const calloutEl = document.getElementById('callout');
 const bottleToast = document.getElementById('bottle-toast');
+const bottleToastText = document.getElementById('bottle-toast-text');
+const bottleToastBanterBtn = document.getElementById('bottle-toast-banter-btn');
+const bottleToastBlockBtn = document.getElementById('bottle-toast-block-btn');
 const rawHudTipBtn = document.getElementById('hud-tip-btn');
 const hudTipBtn = rawHudTipBtn instanceof HTMLButtonElement ? rawHudTipBtn : null;
 const rawFinishHideBtn = document.getElementById('finish-hide-btn');
@@ -212,11 +230,24 @@ const lobbyBoardList = document.getElementById('lobby-board-list');
 const lobbyCloseBtn = document.getElementById('lobby-close-btn');
 const lobbyDiveBtn = document.getElementById('lobby-dive-btn');
 
-// Squad modal elements
+// Banter, Reveals, Bottles & Safety modal elements
 const squadOverlay = document.getElementById('squad-overlay');
 const squadModalTitle = document.getElementById('squad-modal-title');
 const squadCloseBtn = document.getElementById('squad-close-btn');
 const squadDiveBtn = document.getElementById('squad-dive-btn');
+const msgTabReveals = document.getElementById('msg-tab-reveals');
+const msgTabBottles = document.getElementById('msg-tab-bottles');
+const msgTabSafety = document.getElementById('msg-tab-safety');
+const msgPaneReveals = document.getElementById('msg-pane-reveals');
+const msgPaneBottles = document.getElementById('msg-pane-bottles');
+const msgPaneSafety = document.getElementById('msg-pane-safety');
+const rawBanterRefreshBtn = document.getElementById('banter-refresh-btn');
+const banterRefreshBtn =
+  rawBanterRefreshBtn instanceof HTMLButtonElement ? rawBanterRefreshBtn : null;
+const banterThreadsList = document.getElementById('banter-threads-list');
+const rawQuietModeBtn = document.getElementById('quiet-mode-btn');
+const quietModeBtn = rawQuietModeBtn instanceof HTMLButtonElement ? rawQuietModeBtn : null;
+const blockedUsersList = document.getElementById('blocked-users-list');
 const squadMetaBox = document.getElementById('squad-meta-box');
 const rawBottleInput = document.getElementById('bottle-input');
 const bottleInput = rawBottleInput instanceof HTMLInputElement ? rawBottleInput : null;
@@ -247,6 +278,7 @@ const dTime = document.getElementById('d-time');
 const debriefCodex = document.getElementById('debrief-codex');
 const debriefTipWrap = document.getElementById('debrief-tip-wrap');
 const debriefTipRow = document.getElementById('debrief-tip-row');
+const debriefBanterPresets = document.getElementById('debrief-banter-presets');
 const rawDebriefQuip = document.getElementById('debrief-quip-input');
 const debriefQuipInput = rawDebriefQuip instanceof HTMLInputElement ? rawDebriefQuip : null;
 const rawSaveTeaseBtn = document.getElementById('save-tease-btn');
@@ -420,6 +452,11 @@ let trenchBounties: TrenchBountySpot[] = [];
 let closestRivals: RankedRivalPeer[] = [];
 let huntInvites: HuntInviteSummary[] = [];
 let counterHunts: CounterHuntOpportunity[] = [];
+let banterThreads: RelicBanterThread[] = [];
+let safetySettings: SafetySettings = { quietMode: false, blockedUsers: [] };
+let msgModalTab: 'reveals' | 'bottles' | 'safety' = 'reveals';
+let lastRevealedToastUsername: string | null = null;
+let lastBottleToastAuthor: string | null = null;
 let pendingChallengeAfterHide: { groupId: string; note: string } | null = null;
 let lobbyViewTab: 'invites' | 'ranks' = 'invites';
 let debriefViewTab: 'summary' | 'ranks' = 'summary';
@@ -527,13 +564,19 @@ function showCallout(message: string, durationMs = 2600): void {
 }
 
 function showHiderRevealToast(hider: RevealedRelicHider): void {
-  if (!hiderRevealToast) return;
+  if (!hiderRevealToast || safetySettings.quietMode) return;
   const art = ARTIFACT_CATALOG[hider.kind];
   const olderTag = hider.isFromEarlierWindow ? ' · from an earlier dive' : '';
   const teasePart = hider.teaseNote
     ? ` 💬 "${hider.teaseNote}"`
     : ` (${hider.depthMeters}m · ${hider.zoneHint}${olderTag})`;
-  hiderRevealToast.textContent = `🎯 FOUND u/${hider.username}'s ${art.emoji} ${art.shortName}!${teasePart}`;
+  lastRevealedToastUsername = hider.username;
+  const msg = `🎯 FOUND u/${hider.username}'s ${art.emoji} ${art.shortName}!${teasePart}`;
+  if (hiderRevealText) {
+    hiderRevealText.textContent = msg;
+  } else {
+    hiderRevealToast.textContent = msg;
+  }
   hiderRevealToast.classList.remove('hidden');
   if (hiderRevealTimer !== null) {
     window.clearTimeout(hiderRevealTimer);
@@ -541,7 +584,7 @@ function showHiderRevealToast(hider: RevealedRelicHider): void {
   hiderRevealTimer = window.setTimeout(() => {
     hiderRevealTimer = null;
     hiderRevealToast.classList.add('hidden');
-  }, 6800);
+  }, 8500);
 }
 
 function setLoadingProgress(pct: number, stage: string): void {
@@ -809,6 +852,7 @@ function getActionableOpenInvites(): HuntInviteSummary[] {
 }
 
 function getActionableCounterHunts(): CounterHuntOpportunity[] {
+  if (safetySettings.quietMode) return [];
   return counterHunts.filter(
     (ch) =>
       ch.newHiders.length > 0 &&
@@ -816,10 +860,20 @@ function getActionableCounterHunts(): CounterHuntOpportunity[] {
   );
 }
 
+function getActionableBanterNudges(): RelicBanterThread[] {
+  if (safetySettings.quietMode) return [];
+  return banterThreads.filter(
+    (t) =>
+      t.canHuntNewSpot &&
+      t.banterId !== activeGroup?.nudgeBanterId
+  );
+}
+
 function syncIncomingInviteBadge(): void {
   const chCount = getActionableCounterHunts().length;
-  const directCount = getActionableDirectInvites().length;
-  const anyOpenCount = getActionableOpenInvites().length;
+  const directCount = safetySettings.quietMode ? 0 : getActionableDirectInvites().length;
+  const anyOpenCount = safetySettings.quietMode ? 0 : getActionableOpenInvites().length;
+  const nudgeCount = getActionableBanterNudges().length;
   const urgentCount = chCount + directCount;
   if (lobbyBtn) {
     lobbyBtn.classList.toggle('has-invite', urgentCount > 0);
@@ -851,6 +905,32 @@ function syncIncomingInviteBadge(): void {
     lobbyViewInvites.textContent =
       badgeCount > 0 ? `⚔️ CHALLENGES (${badgeCount})` : '⚔️ CHALLENGES';
   }
+  if (squadBtn) {
+    squadBtn.classList.toggle('has-invite', nudgeCount > 0 && !safetySettings.quietMode);
+    const icoEl = squadBtn.querySelector('.hud-tile-ico');
+    const lblEl = squadBtn.querySelector('.hud-tile-lbl');
+    if (icoEl && lblEl) {
+      if (safetySettings.quietMode) {
+        icoEl.textContent = '🧘';
+        lblEl.textContent = 'QUIET';
+      } else if (nudgeCount > 0) {
+        icoEl.textContent = '😈';
+        lblEl.textContent = `REVEAL (${nudgeCount})`;
+      } else {
+        icoEl.textContent = '💬';
+        lblEl.textContent = 'BANTER';
+      }
+    }
+    squadBtn.title = safetySettings.quietMode
+      ? 'Quiet Reef ON (Solo / No Nudges) — tap to adjust safety settings'
+      : nudgeCount > 0
+        ? `${nudgeCount} rival${nudgeCount === 1 ? '' : 's'} re-hid your relic — tap to banter or hunt back!`
+        : 'Hider Reveals, Playful Banter, 3D Bottles & Safety';
+  }
+  if (msgTabReveals) {
+    const cnt = banterThreads.length;
+    msgTabReveals.textContent = cnt > 0 ? `🎯 REVEALS (${cnt})` : '🎯 REVEALS';
+  }
 }
 
 function applyInitResponse(raw: TrenchInitResponse): void {
@@ -865,6 +945,8 @@ function applyInitResponse(raw: TrenchInitResponse): void {
   closestRivals = raw.closestRivals ?? [];
   huntInvites = raw.huntInvites ?? [];
   counterHunts = raw.counterHunts ?? [];
+  banterThreads = raw.banterThreads ?? [];
+  safetySettings = raw.safety ?? { quietMode: false, blockedUsers: [] };
   trenchLeaderboard = raw.trenchLeaderboard;
   cumulativeLeaderboard = raw.cumulativeLeaderboard;
   weeklyLeaderboard = raw.weeklyLeaderboard ?? [];
@@ -1245,10 +1327,23 @@ function renderSplashIdentityAndHooks(params: {
     playerRank: player.trenchRank,
     playerBest: player.trenchBestScore,
   });
+  const topBanterNudge = getActionableBanterNudges()[0] ?? null;
   const topCounterHunt = getActionableCounterHunts()[0] ?? null;
-  const directSplashInvite = getActionableDirectInvites()[0] ?? null;
-  const openSplashInvite = directSplashInvite ?? getActionableOpenInvites()[0] ?? null;
-  if (topCounterHunt && topCounterHunt.newHiders[0]) {
+  const directSplashInvite = safetySettings.quietMode ? null : (getActionableDirectInvites()[0] ?? null);
+  const openSplashInvite =
+    directSplashInvite ?? (safetySettings.quietMode ? null : (getActionableOpenInvites()[0] ?? null));
+  if (safetySettings.quietMode) {
+    splashCalloutLines = [
+      '🧘 Quiet Reef ON — explore, find & hide relics in total peace!',
+      ...splashCalloutLines,
+    ];
+  } else if (topBanterNudge) {
+    const art = ARTIFACT_CATALOG[topBanterNudge.relicKind];
+    const tauntSnippet = topBanterNudge.finderTaunt ? ` "${topBanterNudge.finderTaunt}"` : '';
+    splashCalloutLines.unshift(
+      `😈 u/${topBanterNudge.finderUsername} cracked your ${art.emoji} & re-hid it!${tauntSnippet}`
+    );
+  } else if (topCounterHunt && topCounterHunt.newHiders[0]) {
     const firstHider = topCounterHunt.newHiders[0];
     splashCalloutLines.unshift(
       `⚔️ u/${firstHider.username} re-hid your relic — hunt them back!`
@@ -1270,9 +1365,18 @@ function renderSplashIdentityAndHooks(params: {
   // 4. Explicit Leaderboard (Today / Weekly) + Weekly Highlight bar
   renderSplashRivalsStrip();
 
-  // 5. Crisp Start CTA label (prioritizes Counter-Hunts & direct challenges!)
+  // 5. Crisp Start CTA label (respects Quiet Reef Mode, prioritizes Banter Nudges & Counter-Hunts!)
   if (splashStartLabel) {
-    if (topCounterHunt && topCounterHunt.newHiders[0]) {
+    if (safetySettings.quietMode) {
+      splashStartLabel.textContent = '🧘 ENTER QUIET REEF';
+    } else if (topBanterNudge) {
+      const art = ARTIFACT_CATALOG[topBanterNudge.relicKind];
+      const fName =
+        topBanterNudge.finderUsername.length <= 11
+          ? `u/${topBanterNudge.finderUsername}`
+          : 'RIVAL';
+      splashStartLabel.textContent = `😈 HUNT ${fName}'S ${art.emoji}`;
+    } else if (topCounterHunt && topCounterHunt.newHiders[0]) {
       const hName =
         topCounterHunt.newHiders[0].username.length <= 12
           ? `u/${topCounterHunt.newHiders[0].username}`
@@ -1355,6 +1459,8 @@ async function refreshLobbyLiveFromServer(manual = false): Promise<void> {
         closestRivals = typed.closestRivals ?? [];
         huntInvites = typed.huntInvites ?? [];
         counterHunts = typed.counterHunts ?? [];
+        banterThreads = typed.banterThreads ?? banterThreads;
+        if (typed.safety) safetySettings = typed.safety;
         trenchLeaderboard = typed.trenchLeaderboard;
         cumulativeLeaderboard = typed.cumulativeLeaderboard;
         weeklyLeaderboard = typed.weeklyLeaderboard ?? [];
@@ -1472,7 +1578,11 @@ function syncSquadHeaderUI(): void {
     return;
   }
   if (hudSquadPill) {
-    if (activeGroup.challengeHostUsername) {
+    if (safetySettings.quietMode || activeGroup.isQuietDive) {
+      hudSquadPill.textContent = '🧘 QUIET REEF';
+    } else if (activeGroup.nudgeBanterId && activeGroup.challengeHostUsername) {
+      hudSquadPill.textContent = `😈 NUDGE · u/${activeGroup.challengeHostUsername}`;
+    } else if (activeGroup.challengeHostUsername) {
       hudSquadPill.textContent = `⚔️ VS u/${activeGroup.challengeHostUsername}`;
     } else if (activeGroup.isCounterHunt) {
       hudSquadPill.textContent = '⚔️ COUNTER-HUNT';
@@ -1482,12 +1592,29 @@ function syncSquadHeaderUI(): void {
   }
 
   if (challengeBanner) {
-    if (activeGroup.challengeHostUsername) {
-      const notePart = activeGroup.challengeNote ? ` · "${activeGroup.challengeNote}"` : '';
-      challengeBanner.textContent = `⚔️ CHALLENGE FROM u/${activeGroup.challengeHostUsername}${notePart}`;
-      challengeBanner.classList.remove('hidden');
-    } else if (activeGroup.isCounterHunt) {
-      challengeBanner.textContent = `⚔️ COUNTER-HUNT · TRACK DOWN YOUR RIVAL'S NEW HIDE!`;
+    const showNudge =
+      !safetySettings.quietMode &&
+      !activeGroup.isQuietDive &&
+      Boolean(activeGroup.challengeHostUsername || activeGroup.isCounterHunt);
+    if (showNudge) {
+      let bannerMsg: string;
+      if (activeGroup.nudgeBanterId && activeGroup.challengeHostUsername) {
+        const artTag = activeGroup.nudgeRelicKind
+          ? ` (${ARTIFACT_CATALOG[activeGroup.nudgeRelicKind].emoji})`
+          : '';
+        const notePart = activeGroup.challengeNote ? ` · "${activeGroup.challengeNote}"` : '';
+        bannerMsg = `😈 NUDGE FROM u/${activeGroup.challengeHostUsername}${artTag}${notePart}`;
+      } else if (activeGroup.challengeHostUsername) {
+        const notePart = activeGroup.challengeNote ? ` · "${activeGroup.challengeNote}"` : '';
+        bannerMsg = `⚔️ CHALLENGE FROM u/${activeGroup.challengeHostUsername}${notePart}`;
+      } else {
+        bannerMsg = `⚔️ COUNTER-HUNT · TRACK DOWN YOUR RIVAL'S NEW HIDE!`;
+      }
+      if (challengeBannerText) {
+        challengeBannerText.textContent = bannerMsg;
+      } else {
+        challengeBanner.textContent = bannerMsg;
+      }
       challengeBanner.classList.remove('hidden');
     } else {
       challengeBanner.classList.add('hidden');
@@ -1611,7 +1738,7 @@ function renderLobbyOverlay(
   syncTopHudActiveState();
 }
 
-async function handleStartNewDive(): Promise<ActiveGroupSession | null> {
+async function handleStartNewDive(forceQuiet = false): Promise<ActiveGroupSession | null> {
   audio.unlockFromGesture();
   if (document.pointerLockElement === canvas) {
     document.exitPointerLock?.();
@@ -1623,7 +1750,7 @@ async function handleStartNewDive(): Promise<ActiveGroupSession | null> {
       const res = await fetch('/api/dive/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ forceQuiet }),
       });
       const raw: unknown = await res.json();
       if (isRecordObj(raw) && raw.type === 'start-new-dive') {
@@ -1666,6 +1793,7 @@ async function handleStartNewDive(): Promise<ActiveGroupSession | null> {
     foundSeatIndices: [],
     tippedSeatIndices: [],
     bottles: [],
+    ...(forceQuiet || safetySettings.quietMode ? { isQuietDive: true } : {}),
     seekStartedAtMs: Date.now(),
     sonarPingsUsed: 0,
     hideDefenseScore: 0,
@@ -1728,6 +1856,7 @@ async function handleFinishDive(): Promise<void> {
           closestRivals = data.closestRivals;
           huntInvites = data.huntInvites;
           counterHunts = data.counterHunts;
+          if (data.banterThreads) banterThreads = data.banterThreads;
           sim?.markMatchCompleted();
           const crackedNames = data.crackedHiders.map((h) => h.username);
           latestDebriefMeta = {
@@ -1821,13 +1950,21 @@ async function handleFinishDive(): Promise<void> {
 }
 
 async function handleSaveRelicTease(noteOverride?: string, showFeedback = true): Promise<void> {
-  const note = (noteOverride ?? customQuipText).replace(/\s+/g, ' ').trim().slice(0, 120);
+  const screened = sanitizeAndScreenUserText(noteOverride ?? customQuipText, 120);
+  if (!screened.ok) {
+    if (showFeedback) showToast(screened.reason ?? 'Keep banter playful & reef-friendly!');
+    return;
+  }
+  const note = screened.text;
   if (!note) {
-    if (showFeedback) showToast('Type a ragebait tease first!');
+    if (showFeedback) showToast('Type a playful taunt (or tap a banter chip above) first!');
     return;
   }
   const targetGroupId = latestShareGroupId ?? latestDebriefMeta?.groupId ?? activeGroup?.groupId ?? '';
   if (!targetGroupId) return;
+
+  const hasCrackedRivals = Boolean((latestDebriefMeta?.revealedHiders?.length ?? 0) > 0);
+  const idleLabel = hasCrackedRivals ? '😈 TAUNT' : '😈 SAVE';
 
   if (saveTeaseBtn && showFeedback) {
     saveTeaseBtn.disabled = true;
@@ -1835,23 +1972,48 @@ async function handleSaveRelicTease(noteOverride?: string, showFeedback = true):
   }
   if (!offlineMode) {
     try {
-      const res = await fetch('/api/relic/tease', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          trenchId: activeDive.trenchId,
-          groupId: targetGroupId,
-          teaseNote: note,
-        }),
-      });
-      if (res.ok) {
+      if (hasCrackedRivals) {
+        const res = await fetch('/api/banter/taunt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trenchId: activeDive.trenchId,
+            groupId: targetGroupId,
+            text: note,
+            postToReddit: true,
+          }),
+        });
+        const raw: unknown = await res.json();
+        if (isRecordObj(raw) && raw.type === 'rehide-taunt') {
+          const data = raw as PostRehideTauntResponse;
+          if (data.banterThreads) banterThreads = data.banterThreads;
+          syncIncomingInviteBadge();
+          if (showFeedback) {
+            showToast(data.message);
+            if (saveTeaseBtn) {
+              saveTeaseBtn.textContent = data.ok ? 'SENT ✓' : idleLabel;
+              saveTeaseBtn.disabled = false;
+            }
+          }
+          return;
+        }
+      } else {
+        const res = await fetch('/api/relic/tease', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trenchId: activeDive.trenchId,
+            groupId: targetGroupId,
+            teaseNote: note,
+          }),
+        });
         const raw: unknown = await res.json();
         if (isRecordObj(raw) && raw.type === 'update-tease') {
           const data = raw as UpdateTeaseResponse;
           if (showFeedback) {
             showToast(data.message);
             if (saveTeaseBtn) {
-              saveTeaseBtn.textContent = data.ok ? 'SAVED ✓' : '😈 SAVE';
+              saveTeaseBtn.textContent = data.ok ? 'SAVED ✓' : idleLabel;
               saveTeaseBtn.disabled = false;
             }
           }
@@ -1863,11 +2025,451 @@ async function handleSaveRelicTease(noteOverride?: string, showFeedback = true):
     }
   }
   if (showFeedback) {
-    showToast('😈 Ragebait taunt saved onto your hidden relic!');
+    showToast('😈 Playful taunt attached to your hidden relic & found-spot bottle!');
     if (saveTeaseBtn) {
-      saveTeaseBtn.textContent = 'SAVED ✓';
+      saveTeaseBtn.textContent = 'SENT ✓';
       saveTeaseBtn.disabled = false;
     }
+  }
+}
+
+async function handleSendBanterReply(
+  banterId: string,
+  text: string,
+  triggerBtn?: HTMLButtonElement | null
+): Promise<boolean> {
+  const screened = sanitizeAndScreenUserText(text, 160);
+  if (!screened.ok) {
+    showToast(screened.reason ?? 'Keep banter playful & reef-friendly!');
+    return false;
+  }
+  if (screened.text.length < 2) {
+    showToast('Type a quick playful reply (2+ chars)!');
+    return false;
+  }
+  const idleLbl = triggerBtn?.textContent ?? '💬 REPLY';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '…';
+  }
+  if (!offlineMode) {
+    try {
+      const res = await fetch('/api/banter/reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ banterId, text: screened.text, postToReddit: true }),
+      });
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'banter-reply') {
+        const data = raw as SendBanterReplyResponse;
+        if (data.banterThreads) banterThreads = data.banterThreads;
+        syncIncomingInviteBadge();
+        renderBanterInbox();
+        showToast(data.message);
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = idleLbl;
+        }
+        return data.ok;
+      }
+    } catch {
+      showToast('Could not send banter reply right now.');
+    }
+  } else {
+    const target = banterThreads.find((t) => t.banterId === banterId);
+    if (target) {
+      target.replies.push({
+        id: `local-${Date.now()}`,
+        author: playerState.username,
+        text: screened.text,
+        createdAtMs: Date.now(),
+      });
+      renderBanterInbox();
+      showToast('💬 Reply sent (offline preview)!');
+    }
+  }
+  if (triggerBtn) {
+    triggerBtn.disabled = false;
+    triggerBtn.textContent = idleLbl;
+  }
+  return false;
+}
+
+async function handleStartBanterHunt(banterId: string): Promise<void> {
+  audio.unlockFromGesture();
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock?.();
+  }
+  pendingChallengeAfterHide = null;
+  if (!offlineMode) {
+    try {
+      const res = await fetch('/api/banter/hunt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ banterId }),
+      });
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'start-banter-hunt') {
+        const data = raw as StartBanterHuntResponse;
+        if (data.banterThreads) banterThreads = data.banterThreads;
+        showToast(data.message);
+        if (data.ok && data.activeGroup) {
+          activeGroup = data.activeGroup;
+          syncIncomingInviteBadge();
+          startMatchFromActiveGroup(true);
+          return;
+        }
+        syncIncomingInviteBadge();
+        renderBanterInbox();
+        return;
+      }
+    } catch {
+      showToast('Could not launch hunt right now.');
+    }
+    return;
+  }
+  await handleStartNewDive();
+}
+
+async function handleUpdateSafety(params: {
+  action: 'set_quiet' | 'block_user' | 'unblock_user';
+  quietMode?: boolean;
+  username?: string;
+}): Promise<void> {
+  if (!offlineMode) {
+    try {
+      const res = await fetch('/api/safety/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'safety-update') {
+        const data = raw as UpdateSafetyResponse;
+        safetySettings = data.safety;
+        showToast(data.message);
+      }
+    } catch {
+      showToast('Could not save safety setting right now.');
+      return;
+    }
+  } else {
+    if (params.action === 'set_quiet') {
+      safetySettings.quietMode = Boolean(params.quietMode);
+      showToast(
+        safetySettings.quietMode
+          ? '🧘 Quiet Reef ON — roaming in total peace!'
+          : '🌊 Quiet Reef OFF — banter & challenges back on!'
+      );
+    } else if (params.action === 'block_user' && params.username) {
+      const clean = params.username.replace(/^u\//i, '').trim();
+      if (clean && !safetySettings.blockedUsers.includes(clean)) {
+        safetySettings.blockedUsers = [...safetySettings.blockedUsers, clean];
+      }
+      showToast(`🚫 Blocked u/${clean}.`);
+    } else if (params.action === 'unblock_user' && params.username) {
+      const lower = params.username.toLowerCase();
+      safetySettings.blockedUsers = safetySettings.blockedUsers.filter(
+        (u) => u.toLowerCase() !== lower
+      );
+      showToast(`✓ Unblocked u/${params.username}.`);
+    }
+  }
+
+  // Immediately enforce updated safety state in the live 3D reef & UI!
+  const blockedLower = new Set(safetySettings.blockedUsers.map((u) => u.toLowerCase()));
+  banterThreads = safetySettings.quietMode
+    ? []
+    : banterThreads.filter(
+        (t) =>
+          !blockedLower.has(t.originalHider.toLowerCase()) &&
+          !blockedLower.has(t.finderUsername.toLowerCase())
+      );
+  huntInvites = safetySettings.quietMode
+    ? []
+    : huntInvites.filter((inv) => !blockedLower.has(inv.inviterUsername.toLowerCase()));
+  counterHunts = safetySettings.quietMode
+    ? []
+    : counterHunts.filter(
+        (ch) => !ch.newHiders.every((nh) => blockedLower.has(nh.username.toLowerCase()))
+      );
+
+  if (safetySettings.quietMode) {
+    hiderRevealToast?.classList.add('hidden');
+    bottleToast?.classList.add('hidden');
+    challengeBanner?.classList.add('hidden');
+    if (activeGroup) {
+      activeGroup.isQuietDive = true;
+      activeGroup.bottles = [];
+      sim?.syncMessageBottles([]);
+      sim?.syncGhostTrails([]);
+    }
+  } else if (params.action === 'block_user' && activeGroup) {
+    activeGroup.bottles = (activeGroup.bottles ?? []).filter(
+      (b) =>
+        !blockedLower.has(b.author.toLowerCase()) &&
+        !(b.originalHider && blockedLower.has(b.originalHider.toLowerCase()))
+    );
+    sim?.syncMessageBottles(activeGroup.bottles);
+    if (
+      lastRevealedToastUsername &&
+      blockedLower.has(lastRevealedToastUsername.toLowerCase())
+    ) {
+      hiderRevealToast?.classList.add('hidden');
+    }
+    if (lastBottleToastAuthor && blockedLower.has(lastBottleToastAuthor.toLowerCase())) {
+      bottleToast?.classList.add('hidden');
+    }
+  }
+
+  syncIncomingInviteBadge();
+  syncSquadHeaderUI();
+  renderSafetyPane();
+  renderBanterInbox();
+}
+
+async function refreshBanterInbox(manual = false): Promise<void> {
+  if (offlineMode) {
+    renderBanterInbox();
+    renderSafetyPane();
+    return;
+  }
+  if (manual && banterRefreshBtn) {
+    banterRefreshBtn.disabled = true;
+    banterRefreshBtn.textContent = '…';
+  }
+  try {
+    const res = await fetch('/api/banter/inbox');
+    if (res.ok) {
+      const raw: unknown = await res.json();
+      if (isRecordObj(raw) && raw.type === 'banter-inbox') {
+        const data = raw as GetBanterInboxResponse;
+        banterThreads = data.banterThreads;
+        safetySettings = data.safety;
+        syncIncomingInviteBadge();
+        syncSquadHeaderUI();
+        renderBanterInbox();
+        renderSafetyPane();
+        if (manual) showToast('Synced reveals & Reddit comment replies!');
+      }
+    }
+  } catch {
+    if (manual) showToast('Could not sync reveals right now.');
+  } finally {
+    if (banterRefreshBtn) {
+      banterRefreshBtn.disabled = false;
+      banterRefreshBtn.textContent = '🔄 SYNC';
+    }
+  }
+}
+
+function syncMsgModalTabs(): void {
+  msgTabReveals?.classList.toggle('active', msgModalTab === 'reveals');
+  msgTabBottles?.classList.toggle('active', msgModalTab === 'bottles');
+  msgTabSafety?.classList.toggle('active', msgModalTab === 'safety');
+  msgPaneReveals?.classList.toggle('hidden', msgModalTab !== 'reveals');
+  msgPaneBottles?.classList.toggle('hidden', msgModalTab !== 'bottles');
+  msgPaneSafety?.classList.toggle('hidden', msgModalTab !== 'safety');
+  const scrollBody = squadOverlay?.querySelector<HTMLElement>('.panel-scroll-body');
+  if (scrollBody) scrollBody.scrollTop = 0;
+}
+
+function renderSafetyPane(): void {
+  if (quietModeBtn) {
+    quietModeBtn.classList.toggle('is-on', safetySettings.quietMode);
+    quietModeBtn.textContent = safetySettings.quietMode ? '🧘 ON' : 'OFF';
+  }
+  if (!blockedUsersList) return;
+  blockedUsersList.innerHTML = '';
+  if (safetySettings.blockedUsers.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'banter-hint-note';
+    empty.textContent =
+      'No blocked divers. Tap 🚫 next to any diver’s name or bottle anytime to mute them permanently.';
+    blockedUsersList.appendChild(empty);
+    return;
+  }
+  for (const blockedName of safetySettings.blockedUsers) {
+    const row = document.createElement('div');
+    row.className = 'blocked-user-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = `u/${blockedName}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mini-btn';
+    btn.textContent = '✓ UNBLOCK';
+    btn.addEventListener('click', () => {
+      void handleUpdateSafety({ action: 'unblock_user', username: blockedName });
+    });
+    row.append(lbl, btn);
+    blockedUsersList.appendChild(row);
+  }
+}
+
+function renderBanterInbox(): void {
+  if (!banterThreadsList) return;
+  banterThreadsList.innerHTML = '';
+
+  if (safetySettings.quietMode) {
+    const quietMsg = document.createElement('div');
+    quietMsg.className = 'banter-hint-note';
+    quietMsg.textContent =
+      '🧘 Quiet Reef Mode is ON — player reveals & banter are paused so you can roam in peace. Open 🛡️ SAFETY to turn it off anytime.';
+    banterThreadsList.appendChild(quietMsg);
+    return;
+  }
+
+  if (banterThreads.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'banter-hint-note';
+    empty.textContent =
+      'No hider reveals yet! Find another diver’s hidden relic & re-hide it to kick off playful banter here and in the Reddit comments.';
+    banterThreadsList.appendChild(empty);
+    return;
+  }
+
+  const meLower = playerState.username.toLowerCase();
+  for (const thread of banterThreads) {
+    const art = ARTIFACT_CATALOG[thread.relicKind];
+    const iAmOriginalHider = thread.originalHider.toLowerCase() === meLower;
+    const otherUser = iAmOriginalHider ? thread.finderUsername : thread.originalHider;
+
+    const card = document.createElement('div');
+    card.className = `banter-card${thread.canHuntNewSpot ? ' nudge-for-me' : ''}`;
+
+    const head = document.createElement('div');
+    head.className = 'banter-card-head';
+
+    const metaWrap = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'banter-card-title';
+    title.textContent = iAmOriginalHider
+      ? `😈 u/${thread.finderUsername} found your ${art.emoji} ${art.shortName}!`
+      : `🎯 You found u/${thread.originalHider}'s ${art.emoji} ${art.shortName}!`;
+
+    const sub = document.createElement('div');
+    sub.className = 'banter-card-sub';
+    const foundSpotTxt = `Bottle stays at ${thread.foundAt.zoneHint} (~${thread.foundAt.depthMeters}m)`;
+    const movedTxt = thread.newHideSpot
+      ? ` · Re-hid ~${thread.newHideSpot.depthMeters}m (${thread.newHideSpot.craftScore} craft)`
+      : ' · Ready to re-hide!';
+    sub.textContent = `${foundSpotTxt}${movedTxt}`;
+    metaWrap.append(title, sub);
+
+    const blockBtn = document.createElement('button');
+    blockBtn.type = 'button';
+    blockBtn.className = 'toast-block-btn';
+    blockBtn.title = `Mute & block u/${otherUser}`;
+    blockBtn.textContent = '🚫';
+    blockBtn.addEventListener('click', () => {
+      void handleUpdateSafety({ action: 'block_user', username: otherUser });
+    });
+
+    head.append(metaWrap, blockBtn);
+    card.appendChild(head);
+
+    if (thread.finderTaunt) {
+      const quote = document.createElement('div');
+      quote.className = 'banter-taunt-quote';
+      quote.textContent = `u/${thread.finderUsername}: "${thread.finderTaunt}"`;
+      card.appendChild(quote);
+    } else if (thread.originalTease) {
+      const quote = document.createElement('div');
+      quote.className = 'banter-taunt-quote';
+      quote.textContent = `u/${thread.originalHider}: "${thread.originalTease}"`;
+      card.appendChild(quote);
+    }
+
+    if (thread.replies.length > 0) {
+      const repliesBox = document.createElement('div');
+      repliesBox.className = 'banter-replies-box';
+      for (const rep of thread.replies.slice(-5)) {
+        const row = document.createElement('div');
+        row.className = 'banter-reply-row';
+        const authorStrong = document.createElement('strong');
+        authorStrong.textContent = `u/${rep.author}: `;
+        const bodySpan = document.createElement('span');
+        bodySpan.textContent = rep.text;
+        row.append(authorStrong, bodySpan);
+        if (rep.fromReddit) {
+          const src = document.createElement('span');
+          src.className = 'banter-reply-src';
+          src.textContent = '(Reddit)';
+          row.appendChild(src);
+        }
+        repliesBox.appendChild(row);
+      }
+      card.appendChild(repliesBox);
+    }
+
+    const replyForm = document.createElement('div');
+    replyForm.className = 'banter-reply-form';
+    const replyInput = document.createElement('input');
+    replyInput.type = 'text';
+    replyInput.maxLength = 160;
+    replyInput.className = 'social-input';
+    replyInput.placeholder = `Reply to u/${otherUser} (syncs to Reddit comments)…`;
+    const replyBtn = document.createElement('button');
+    replyBtn.type = 'button';
+    replyBtn.className = 'mini-btn';
+    replyBtn.textContent = '💬 REPLY';
+    replyBtn.addEventListener('click', () => {
+      void (async () => {
+        const ok = await handleSendBanterReply(thread.banterId, replyInput.value, replyBtn);
+        if (ok) replyInput.value = '';
+      })();
+    });
+    replyForm.append(replyInput, replyBtn);
+    card.appendChild(replyForm);
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'banter-card-actions';
+
+    const quickRow = document.createElement('div');
+    quickRow.className = 'banter-presets-row';
+    quickRow.style.marginBottom = '0';
+    for (const preset of PLAYFUL_BANTER_PRESETS.slice(0, 3)) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'banter-preset-chip';
+      chip.textContent = preset.label;
+      chip.addEventListener('click', () => {
+        replyInput.value = preset.text;
+        replyInput.focus();
+      });
+      quickRow.appendChild(chip);
+    }
+    actionsRow.appendChild(quickRow);
+
+    if (thread.canHuntNewSpot) {
+      const huntBtn = document.createElement('button');
+      huntBtn.type = 'button';
+      huntBtn.className = 'counterhunt-btn';
+      huntBtn.textContent = `⚔️ HUNT u/${thread.finderUsername}'S SPOT`;
+      huntBtn.addEventListener('click', () => {
+        void handleStartBanterHunt(thread.banterId);
+      });
+      actionsRow.appendChild(huntBtn);
+    }
+
+    card.appendChild(actionsRow);
+    banterThreadsList.appendChild(card);
+  }
+}
+
+function renderDebriefBanterPresets(): void {
+  if (!debriefBanterPresets) return;
+  debriefBanterPresets.innerHTML = '';
+  for (const preset of PLAYFUL_BANTER_PRESETS.slice(0, 4)) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'banter-preset-chip';
+    chip.textContent = preset.label;
+    chip.addEventListener('click', () => {
+      customQuipText = preset.text;
+      syncSocialComposerUI();
+    });
+    debriefBanterPresets.appendChild(chip);
   }
 }
 
@@ -1882,7 +2484,12 @@ async function handleCreateHuntInvite(
   }
   const rawNote =
     noteOverride !== undefined ? noteOverride : (huntInviteNoteInput?.value ?? '');
-  const note = rawNote.replace(/\s+/g, ' ').trim().slice(0, 100);
+  const screenedNote = sanitizeAndScreenUserText(rawNote, 100);
+  if (!screenedNote.ok) {
+    showToast(screenedNote.reason ?? 'Keep banter playful & reef-friendly!');
+    return;
+  }
+  const note = screenedNote.text;
   const idleLabel = triggerBtn?.textContent ?? '📣 CHALLENGE & POST';
   if (triggerBtn) {
     triggerBtn.disabled = true;
@@ -2714,6 +3321,9 @@ async function handleTargetCollected(ev: {
           if (data.closestRivals) closestRivals = data.closestRivals;
           if (data.huntInvites) huntInvites = data.huntInvites;
           if (data.counterHunts) counterHunts = data.counterHunts;
+          if (data.banterThreads) banterThreads = data.banterThreads;
+          // Immediately place the lingering Found-Spot Reveal Bottle right where the relic was collected!
+          sim?.syncMessageBottles(activeGroup.bottles ?? []);
           syncIncomingInviteBadge();
 
           // Reveal the real Redditor who hid this relic + their ragebait taunt right in the reef!
@@ -3018,9 +3628,14 @@ function finishAndShowDebrief(params: {
     crownAlertBtn.textContent = honorsState.notificationsOptedIn ? '🔔 ON ✓' : '🔔 ALERTS';
   }
   if (saveTeaseBtn) {
-    saveTeaseBtn.textContent = '😈 SAVE';
+    saveTeaseBtn.textContent = revealedList.length > 0 ? '😈 TAUNT' : '😈 SAVE';
+    saveTeaseBtn.title =
+      revealedList.length > 0
+        ? 'Post playful taunt, anchor reveal bottle & notify the original hider'
+        : 'Save playful taunt onto your hidden relic';
     saveTeaseBtn.disabled = false;
   }
+  renderDebriefBanterPresets();
   if (commentBtn) commentBtn.textContent = '💬 POST';
   if (copyBtn) copyBtn.textContent = '📋 COPY';
   if (debriefInviteRivalsBtn) {
@@ -3230,9 +3845,14 @@ async function handleRateHideSpot(
 
 async function handleDropBottle(): Promise<void> {
   if (!activeGroup || !sim || !bottleInput) return;
-  const text = bottleInput.value.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const screened = sanitizeAndScreenUserText(bottleInput.value, 120);
+  if (!screened.ok) {
+    showToast(screened.reason ?? 'Keep bottle notes playful & reef-friendly!');
+    return;
+  }
+  const text = screened.text;
   if (text.length < 2) {
-    showToast('Type a quick note (2+ chars) for your 3D bottle!');
+    showToast('Type a quick playful note (2+ chars) for your 3D bottle!');
     return;
   }
   const pos = sim.getDiverPosition();
@@ -3321,16 +3941,23 @@ function renderDebriefBoard(): void {
   );
 }
 
-async function openSquadOverlay(): Promise<void> {
+async function openSquadOverlay(
+  preferredTab?: 'reveals' | 'bottles' | 'safety'
+): Promise<void> {
   if (!squadOverlay) return;
   if (document.pointerLockElement === canvas) {
     document.exitPointerLock?.();
+  }
+  if (preferredTab) {
+    msgModalTab = preferredTab;
+  } else if (safetySettings.quietMode) {
+    msgModalTab = 'safety';
   }
 
   if (squadModalTitle) {
     squadModalTitle.textContent = activeGroup?.challengeHostUsername
       ? `⚔️ VS u/${activeGroup.challengeHostUsername}`
-      : 'REEF TEASES & THREAD';
+      : 'REEF BANTER & SAFETY';
   }
 
   if (squadMetaBox) {
@@ -3341,18 +3968,18 @@ async function openSquadOverlay(): Promise<void> {
       const statusLine =
         activeGroup.phase === 'seek'
           ? `<strong>Current Step:</strong> Step 1 · Find all ${targetTotal} hidden relics (${foundCnt}/${targetTotal} found)`
-          : `<strong>Current Step:</strong> Step 2 · Re-Hide & Ragebait (${hiddenCnt}/4 hidden)`;
+          : `<strong>Current Step:</strong> Step 2 · Re-Hide &amp; Banter (${hiddenCnt}/4 hidden)`;
       const challengeLine = activeGroup.challengeHostUsername
-        ? `<div><strong>Active Challenge:</strong> ⚔️ Hunting u/${activeGroup.challengeHostUsername}'s hidden relic!</div>`
+        ? `<div><strong>Active Nudge:</strong> 😈 Hunting u/${activeGroup.challengeHostUsername}'s hidden relic!</div>`
         : '';
       const cracked = activeGroup.revealedHiders ?? [];
       const crackedLine =
         cracked.length > 0
           ? `<div><strong>Cracked This Dive:</strong> ${cracked.map((h) => `u/${h.username}'s ${ARTIFACT_CATALOG[h.kind].emoji}`).join(', ')}</div>`
           : '';
-      squadMetaBox.innerHTML = `${challengeLine}<div>${statusLine}</div>${crackedLine}<div>Drop a 3D bottle tease in the water or post a ragebait taunt to the Reddit thread!</div>`;
+      squadMetaBox.innerHTML = `${challengeLine}<div>${statusLine}</div>${crackedLine}<div>Drop a 3D bottle tease in the water or post playful banter to the Reddit thread!</div>`;
     } else {
-      squadMetaBox.textContent = 'Dive into the reef to drop 3D message bottles and tease other divers!';
+      squadMetaBox.textContent = 'Dive into the reef to drop 3D message bottles and banter with other divers!';
     }
   }
 
@@ -3362,10 +3989,14 @@ async function openSquadOverlay(): Promise<void> {
   if (squadPostBtn) {
     squadPostBtn.textContent = '💬 POST TEASE';
   }
+  renderBanterInbox();
+  renderSafetyPane();
+  syncMsgModalTabs();
   syncSocialComposerUI();
   closeAllOverlays(squadOverlay);
   squadOverlay.classList.remove('hidden');
   syncTopHudActiveState();
+  void refreshBanterInbox(false);
 
   let threadScope: 'squad' | 'post' = activeGroup ? 'squad' : 'post';
   let rootAuthor: string | null = null;
@@ -3424,6 +4055,11 @@ async function postShareToReddit(
   preferPostcard = false
 ): Promise<void> {
   if (!textToPost) return;
+  const screenedPost = sanitizeAndScreenUserText(textToPost, 500);
+  if (!screenedPost.ok) {
+    showToast(screenedPost.reason ?? 'Keep banter playful & reef-friendly!');
+    return;
+  }
   const idleLabel = buttonEl?.textContent?.trim() || 'POST TO THREAD';
   if (buttonEl) buttonEl.textContent = 'POSTING…';
 
@@ -3757,8 +4393,21 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
   }
 
   if (bottleToast) {
-    if (t.nearbyBottle) {
-      bottleToast.textContent = `🍾 u/${t.nearbyBottle.author} left a bottle: "${t.nearbyBottle.text}"`;
+    if (t.nearbyBottle && !safetySettings.quietMode) {
+      const b = t.nearbyBottle;
+      const isReveal = b.kind === 'reveal_marker';
+      const isMe = b.author.toLowerCase() === playerState.username.toLowerCase();
+      lastBottleToastAuthor = b.author;
+      const txt = isReveal
+        ? `🎯 Spot Reveal (u/${b.author}): ${b.text}`
+        : `🍾 u/${b.author} left a bottle: "${b.text}"`;
+      if (bottleToastText) {
+        if (bottleToastText.textContent !== txt) bottleToastText.textContent = txt;
+      } else {
+        bottleToast.textContent = txt;
+      }
+      bottleToastBanterBtn?.classList.toggle('hidden', !isReveal);
+      bottleToastBlockBtn?.classList.toggle('hidden', isMe);
       bottleToast.classList.remove('hidden');
     } else {
       bottleToast.classList.add('hidden');
@@ -4101,7 +4750,65 @@ squadBtn?.addEventListener('click', () => {
   if (squadOverlay && !squadOverlay.classList.contains('hidden')) {
     closeAllOverlays();
   } else {
-    void openSquadOverlay();
+    void openSquadOverlay(safetySettings.quietMode ? 'safety' : 'reveals');
+  }
+});
+
+msgTabReveals?.addEventListener('click', () => {
+  msgModalTab = 'reveals';
+  renderBanterInbox();
+  syncMsgModalTabs();
+  void refreshBanterInbox(false);
+});
+
+msgTabBottles?.addEventListener('click', () => {
+  msgModalTab = 'bottles';
+  syncMsgModalTabs();
+});
+
+msgTabSafety?.addEventListener('click', () => {
+  msgModalTab = 'safety';
+  renderSafetyPane();
+  syncMsgModalTabs();
+});
+
+banterRefreshBtn?.addEventListener('click', () => {
+  void refreshBanterInbox(true);
+});
+
+quietModeBtn?.addEventListener('click', () => {
+  void handleUpdateSafety({ action: 'set_quiet', quietMode: !safetySettings.quietMode });
+});
+
+challengeSkipBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  audio.unlockFromGesture();
+  showToast('🧘 Skipped nudge — roaming freely in a calm reef!');
+  void handleStartNewDive(true);
+});
+
+hiderRevealReplyBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  hiderRevealToast?.classList.add('hidden');
+  void openSquadOverlay('reveals');
+});
+
+hiderRevealBlockBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (lastRevealedToastUsername) {
+    void handleUpdateSafety({ action: 'block_user', username: lastRevealedToastUsername });
+  }
+});
+
+bottleToastBanterBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  void openSquadOverlay('reveals');
+});
+
+bottleToastBlockBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (lastBottleToastAuthor) {
+    void handleUpdateSafety({ action: 'block_user', username: lastBottleToastAuthor });
   }
 });
 
@@ -4431,10 +5138,15 @@ async function buildWorldSim(
 
   if (activeGroup) {
     startMatchFromActiveGroup(true);
+  } else if (safetySettings.quietMode) {
+    await handleStartNewDive(true);
   } else {
+    const topBanterNudge = getActionableBanterNudges()[0];
     const topCounterHunt = getActionableCounterHunts()[0];
     const directInvite = getActionableDirectInvites()[0];
-    if (topCounterHunt) {
+    if (topBanterNudge) {
+      await handleStartBanterHunt(topBanterNudge.banterId);
+    } else if (topCounterHunt) {
       await handleStartCounterHunt(topCounterHunt.groupId);
     } else if (directInvite) {
       await handleAcceptHuntInvite(directInvite.inviteId);
@@ -4568,11 +5280,17 @@ function enterExpandedView(): void {
   } else if (activeGroup) {
     bubbleCurtain.clear(0.7);
     startMatchFromActiveGroup(false);
+  } else if (safetySettings.quietMode) {
+    bubbleCurtain.clear(0.7);
+    void handleStartNewDive(true);
   } else {
     bubbleCurtain.clear(0.7);
+    const topBanterNudge = getActionableBanterNudges()[0];
     const topCounterHunt = getActionableCounterHunts()[0];
     const directInvite = getActionableDirectInvites()[0];
-    if (topCounterHunt) {
+    if (topBanterNudge) {
+      void handleStartBanterHunt(topBanterNudge.banterId);
+    } else if (topCounterHunt) {
       void handleStartCounterHunt(topCounterHunt.groupId);
     } else if (directInvite) {
       void handleAcceptHuntInvite(directInvite.inviteId);

@@ -35,6 +35,10 @@ import {
   getSeatHideVersion,
   selectClosestRankedRivals,
 } from '../shared/huntMatching.ts';
+import {
+  PLAYFUL_BANTER_PRESETS,
+  sanitizeAndScreenUserText,
+} from '../shared/textSafety.ts';
 
 void test('4-hour trench windows partition days cleanly and build deterministic canyon maps', () => {
   const slotA = getTrenchSlotInfo(Date.UTC(2026, 10, 18, 9, 15));
@@ -489,4 +493,42 @@ void test('upgraded sneaky default hiding spots avoid open flat sand and Seek-4 
   });
   assert.match(share, /all 4 relics|72\.5s/);
   assert.match(share, /u\/zara/);
+});
+
+void test('playful text safety filter allows witty reef banter while blocking slurs, racism, threats & obfuscation', () => {
+  for (const preset of PLAYFUL_BANTER_PRESETS) {
+    const res = sanitizeAndScreenUserText(preset.text);
+    assert.equal(res.ok, true, `Preset should pass safety filter: ${preset.text}`);
+  }
+
+  const benignBanter = [
+    'Bet you swim right past my boat by the sunken plane!',
+    'Moved your shell somewhere way spicier — good luck 😈',
+    'Cracked your statue in 28s with zero sonar pings!',
+    'Night reef is spooky, grab the torch first!',
+    'Greetings from Nigeria, try beating my craft score!',
+    'Look bigger than the lagoon kelp bed!',
+  ];
+  for (const line of benignBanter) {
+    const res = sanitizeAndScreenUserText(line);
+    assert.equal(res.ok, true, `Benign banter should not false-positive: ${line}`);
+  }
+
+  const toxicInputs = [
+    'you stupid nigger',
+    'n.i.g.g.e.r',
+    'n1gg3r go away',
+    'shut up faggot',
+    'kys loser',
+    'kill yourself right now',
+    'you are a retard',
+    'i will dox you tonight',
+    'go back chink',
+    'f 4 g g 0 t',
+  ];
+  for (const bad of toxicInputs) {
+    const res = sanitizeAndScreenUserText(bad);
+    assert.equal(res.ok, false, `Toxic input MUST be blocked: ${bad}`);
+    assert.ok((res.reason ?? '').toLowerCase().includes('playful'));
+  }
 });

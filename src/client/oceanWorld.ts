@@ -3312,7 +3312,7 @@ export async function buildOceanWorldAsync(
     }
   };
 
-  // Floating 3D Message Bottles left by squadmates
+  // Floating 3D Message Bottles (aqua-teal) & Found-Spot Reveal Marker Bottles (warm amber-gold)
   const bottleSharedGeo = buildMessageBottleGeometry();
   const bottleMat = new THREE.MeshStandardMaterial({
     color: 0x5eead4,
@@ -3323,7 +3323,16 @@ export async function buildOceanWorldAsync(
     transparent: true,
     opacity: 0.88,
   });
-  disposables.push(bottleSharedGeo, bottleMat);
+  const revealBottleMat = new THREE.MeshStandardMaterial({
+    color: 0xfde68a,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.05,
+    roughness: 0.16,
+    metalness: 0.22,
+    transparent: true,
+    opacity: 0.94,
+  });
+  disposables.push(bottleSharedGeo, bottleMat, revealBottleMat);
   const bottleEntries: Array<{ data: BottleMessage; mesh: THREE.Mesh }> = [];
 
   const syncMessageBottles = (incoming: ReadonlyArray<BottleMessage>): void => {
@@ -3333,10 +3342,14 @@ export async function buildOceanWorldAsync(
     bottleEntries.length = 0;
 
     for (const b of incoming) {
+      const isReveal = b.kind === 'reveal_marker';
       const floorY = terrain.sampleFloorY(b.x, b.z);
-      const yPos = Math.min(SURFACE_Y - 1.8, Math.max(floorY + 1.15, b.y));
-      const mesh = new THREE.Mesh(bottleSharedGeo, bottleMat);
-      mesh.scale.setScalar(1.35);
+      const yPos = Math.min(
+        SURFACE_Y - 1.6,
+        Math.max(floorY + (isReveal ? 0.75 : 1.15), b.y)
+      );
+      const mesh = new THREE.Mesh(bottleSharedGeo, isReveal ? revealBottleMat : bottleMat);
+      mesh.scale.setScalar(isReveal ? 1.52 : 1.35);
       mesh.position.set(b.x, yPos, b.z);
       mesh.rotation.set(0.18, b.seatIndex * 1.4, 0.24);
       scene.add(mesh);

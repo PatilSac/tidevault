@@ -49,6 +49,7 @@ import {
   selectClosestRankedRivals,
   type RankedPeerInput,
 } from '../../shared/huntMatching';
+import { sanitizeAndScreenUserText } from '../../shared/textSafety';
 import type {
   AcceptHuntInviteRequest,
   AcceptHuntInviteResponse,
@@ -64,6 +65,7 @@ import type {
   EquipFlairResponse,
   FinishDiveRequest,
   FinishDiveResponse,
+  GetBanterInboxResponse,
   GhostTrailRecord,
   HuntInviteSummary,
   JoinGroupRequest,
@@ -71,14 +73,23 @@ import type {
   LeaderboardEntry,
   OpenGroupSummary,
   OptInNotificationsResponse,
+  PostRehideTauntRequest,
+  PostRehideTauntResponse,
   RankedRivalPeer,
   RateHideRequest,
   RateHideResponse,
+  RelicBanterReply,
+  RelicBanterThread,
   ReportFoundRequest,
   ReportFoundResponse,
   RevealedRelicHider,
+  SafetySettings,
+  SendBanterReplyRequest,
+  SendBanterReplyResponse,
   ShareCommentRequest,
   ShareCommentResponse,
+  StartBanterHuntRequest,
+  StartBanterHuntResponse,
   StartCounterHuntRequest,
   StartCounterHuntResponse,
   StartNewDiveResponse,
@@ -93,6 +104,8 @@ import type {
   TrenchBountySpot,
   TrenchInitResponse,
   TrenchSummaryStats,
+  UpdateSafetyRequest,
+  UpdateSafetyResponse,
   UpdateTeaseRequest,
   UpdateTeaseResponse,
 } from '../../shared/api';
@@ -155,8 +168,19 @@ type GroupSeatRecord = {
   seekTargetMeta?: Record<string, SeekTargetMeta>;
   rehiddenPlacements?: Record<string, ArtifactPlacement>;
   rehiddenRelicIds?: Array<{ kind: ArtifactKind; relicId: string }>;
+  foundBanterIdsBySeat?: Record<string, string>;
   challengeHostUsername?: string | null;
   challengeNote?: string | null;
+  nudgeBanterId?: string | null;
+  nudgeRelicKind?: ArtifactKind | null;
+  isQuietDive?: boolean;
+};
+
+type StoredBanterRecord = RelicBanterThread & {
+  originalHiderUserKey: string | null;
+  finderUserKey: string;
+  newHidePlacement: ArtifactPlacement | null;
+  newHideRelicId: string | null;
 };
 
 type TrenchPoolHideRecord = {
@@ -512,6 +536,291 @@ async function loadPersistentVaultForKind(kind: ArtifactKind): Promise<Persisten
   }
 }
 
+// ---------------------------------------------------------------------------
+// Player Safety Settings (Quiet Reef Mode + Per-Diver Block List — NO TTL!)
+// ---------------------------------------------------------------------------
+
+async function getUserSafetySettings(userKey: string): Promise<SafetySettings> {
+  try {
+    const [quietRaw, blockedMap] = await Promise.all([
+      redis.get(`tv:uquiet:${userKey}`),
+      redis.hGetAll(`tv:ublocked:${userKey}`),
+    ]);
+    const blockedUsers = Object.values(blockedMap)
+      .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+      .sort((a, b) => a.localeCompare(b));
+    return {
+      quietMode: quietRaw === '1',
+      blockedUsers,
+    };
+  } catch {
+    return { quietMode: false, blockedUsers: [] };
+  }
+}
+
+async function isUserQuietOrBlocked(
+  targetUserKey: string | null,
+  senderUsername?: string | null
+): Promise<boolean> {
+  if (!targetUserKey) return false;
+  try {
+    const quietRaw = await redis.get(`tv:uquiet:${targetUserKey}`);
+    if (quietRaw === '1') return true;
+    if (senderUsername && senderUsername.trim().length > 0) {
+      const blocked = await redis.hGet(
+        `tv:ublocked:${targetUserKey}`,
+        senderUsername.trim().toLowerCase()
+      );
+      if (blocked) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function setUserQuietMode(userKey: string, enabled: boolean): Promise<SafetySettings> {
+  if (enabled) {
+    await redis.set(`tv:uquiet:${userKey}`, '1');
+  } else {
+    await redis.del(`tv:uquiet:${userKey}`);
+  }
+  return getUserSafetySettings(userKey);
+}
+
+async function blockUserForDiver(
+  userKey: string,
+  myUsername: string,
+  targetUsername: string
+): Promise<SafetySettings> {
+  const clean = targetUsername.replace(/^u\//i, '').trim().slice(0, 40);
+  const lower = clean.toLowerCase();
+  if (clean && lower !== myUsername.toLowerCase() && lower !== 'diver') {
+    await redis.hSet(`tv:ublocked:${userKey}`, { [lower]: clean });
+  }
+  return getUserSafetySettings(userKey);
+}
+
+async function unblockUserForDiver(
+  userKey: string,
+  targetUsername: string
+): Promise<SafetySettings> {
+  const lower = targetUsername.replace(/^u\//i, '').trim().toLowerCase();
+  if (lower) {
+    await redis.hDel(`tv:ublocked:${userKey}`, [lower]);
+  }
+  return getUserSafetySettings(userKey);
+}
+
+// ---------------------------------------------------------------------------
+// Found-Spot Reveal Bottles & Two-Way Hider Reveal Banter Threads (NO TTL!)
+// ---------------------------------------------------------------------------
+
+async function loadBanterRecord(banterId: string): Promise<StoredBanterRecord | null> {
+  if (!banterId) return null;
+  try {
+    const raw = await redis.get(`tv:banter:${banterId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredBanterRecord;
+    if (!parsed || typeof parsed.banterId !== 'string' || typeof parsed.originalHider !== 'string') {
+      return null;
+    }
+    if (!Array.isArray(parsed.replies)) parsed.replies = [];
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function saveBanterRecord(rec: StoredBanterRecord): Promise<void> {
+  try {
+    await redis.set(`tv:banter:${rec.banterId}`, JSON.stringify(rec));
+    const linkUser = async (uKey: string | null): Promise<void> => {
+      if (!uKey) return;
+      const listKey = `tv:ubanter:${uKey}`;
+      await redis.zAdd(listKey, { member: rec.banterId, score: rec.updatedAtMs });
+      const card = await redis.zCard(listKey);
+      if (card > 30) {
+        await redis.zRemRangeByRank(listKey, 0, card - 31);
+      }
+    };
+    await Promise.all([linkUser(rec.finderUserKey), linkUser(rec.originalHiderUserKey)]);
+  } catch {
+    // Non-fatal banter persistence skip
+  }
+}
+
+async function saveRevealBottleAtFoundSpot(
+  trenchId: string,
+  groupId: string,
+  bottle: BottleMessage
+): Promise<void> {
+  try {
+    const trenchKey = `tv:reveal_bottles:${trenchId}`;
+    const grpKey = `tv:grpbottles:${groupId}`;
+    await Promise.all([
+      redis.hSet(trenchKey, { [bottle.id]: JSON.stringify(bottle) }),
+      redis.expire(trenchKey, TRENCH_KEY_TTL_SEC),
+      redis.hSet(grpKey, { [bottle.id]: JSON.stringify(bottle) }),
+      redis.expire(grpKey, TRENCH_KEY_TTL_SEC),
+    ]);
+  } catch {
+    // Non-fatal reveal bottle save skip
+  }
+}
+
+async function loadRevealBottlesForTrench(
+  trenchId: string,
+  safety?: SafetySettings
+): Promise<BottleMessage[]> {
+  if (safety?.quietMode) return [];
+  try {
+    const rawMap = await redis.hGetAll(`tv:reveal_bottles:${trenchId}`);
+    const blocked = new Set((safety?.blockedUsers ?? []).map((u) => u.toLowerCase()));
+    const out: BottleMessage[] = [];
+    for (const raw of Object.values(rawMap)) {
+      try {
+        const b = JSON.parse(raw) as BottleMessage;
+        if (!b || typeof b.id !== 'string' || typeof b.x !== 'number') continue;
+        if (blocked.has(b.author.toLowerCase())) continue;
+        if (b.originalHider && blocked.has(b.originalHider.toLowerCase())) continue;
+        out.push(b);
+      } catch {
+        // Skip malformed reveal bottle
+      }
+    }
+    out.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return out.slice(0, 14);
+  } catch {
+    return [];
+  }
+}
+
+function toPublicBanterThread(rec: StoredBanterRecord, myUsername: string): RelicBanterThread {
+  const meLower = myUsername.toLowerCase();
+  return {
+    banterId: rec.banterId,
+    relicKind: rec.relicKind,
+    seatIndex: rec.seatIndex,
+    originalHider: rec.originalHider,
+    finderUsername: rec.finderUsername,
+    foundAt: rec.foundAt,
+    newHideSpot: rec.newHideSpot,
+    originalTease: rec.originalTease,
+    finderTaunt: rec.finderTaunt,
+    commentId: rec.commentId,
+    groupId: rec.groupId,
+    trenchId: rec.trenchId,
+    createdAtMs: rec.createdAtMs,
+    updatedAtMs: rec.updatedAtMs,
+    replies: rec.replies.slice(-16),
+    canHuntNewSpot: Boolean(
+      rec.newHideSpot &&
+        rec.newHidePlacement &&
+        rec.finderUsername.toLowerCase() !== meLower
+    ),
+  };
+}
+
+async function listBanterThreadsForUser(params: {
+  postId: string | undefined;
+  userKey: string;
+  username: string;
+  safety: SafetySettings;
+  syncRedditReplies?: boolean;
+}): Promise<RelicBanterThread[]> {
+  const { postId, userKey, username, safety, syncRedditReplies } = params;
+  if (safety.quietMode) return [];
+  try {
+    const rawIds = await redis.zRange(`tv:ubanter:${userKey}`, 0, 19, {
+      by: 'rank',
+      reverse: true,
+    });
+    if (rawIds.length === 0) return [];
+    const records = await Promise.all(rawIds.map((r) => loadBanterRecord(r.member)));
+    const blocked = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
+    const valid = records.filter((r): r is StoredBanterRecord => {
+      if (!r) return false;
+      if (blocked.has(r.originalHider.toLowerCase())) return false;
+      if (blocked.has(r.finderUsername.toLowerCase())) return false;
+      return true;
+    });
+
+    // Pull live replies directly from the pure Reddit comment section under anchored banter comments!
+    if (syncRedditReplies && isRedditPostId(postId)) {
+      const anchored = valid.filter((r) => isRedditCommentId(r.commentId)).slice(0, 5);
+      await Promise.all(
+        anchored.map(async (rec) => {
+          const cid = rec.commentId as `t1_${string}`;
+          const cacheKey = `tv:banter_rcmt:${cid}`;
+          try {
+            let redditReplies: RelicBanterReply[] | null = null;
+            const cached = await redis.get(cacheKey);
+            if (cached) {
+              const parsed: unknown = JSON.parse(cached);
+              if (Array.isArray(parsed)) redditReplies = parsed as RelicBanterReply[];
+            }
+            if (!redditReplies) {
+              const tree = await reddit
+                .getComments({
+                  postId,
+                  commentId: cid,
+                  depth: 2,
+                  sort: 'old',
+                  pageSize: 15,
+                  limit: 15,
+                })
+                .all()
+                .catch(() => []);
+              redditReplies = [];
+              for (const cm of tree) {
+                if (!cm || cm.removed || cm.id === cid) continue;
+                const screened = sanitizeAndScreenUserText(cm.body, 220);
+                if (!screened.ok || screened.text.length === 0) continue;
+                redditReplies.push({
+                  id: cm.id,
+                  author: cm.authorName,
+                  text: screened.text,
+                  createdAtMs: cm.createdAt.getTime(),
+                  fromReddit: true,
+                });
+              }
+              await redis.set(cacheKey, JSON.stringify(redditReplies), {
+                expiration: new Date(Date.now() + 15_000),
+              });
+            }
+
+            // Merge pure Reddit replies cleanly without duplicating in-game replies
+            const existingIds = new Set(rec.replies.map((r) => r.id));
+            const existingSigs = new Set(
+              rec.replies.map((r) => `${r.author.toLowerCase()}:${r.text.toLowerCase().slice(0, 48)}`)
+            );
+            for (const rr of redditReplies) {
+              if (blocked.has(rr.author.toLowerCase())) continue;
+              const sig = `${rr.author.toLowerCase()}:${rr.text.toLowerCase().slice(0, 48)}`;
+              if (existingIds.has(rr.id) || existingSigs.has(sig)) continue;
+              rec.replies.push(rr);
+              existingIds.add(rr.id);
+              existingSigs.add(sig);
+            }
+            rec.replies.sort((a, b) => a.createdAtMs - b.createdAtMs);
+          } catch {
+            // Non-fatal Reddit comment sync skip
+          }
+        })
+      );
+    }
+
+    // Filter blocked authors out of replies too
+    return valid.map((rec) => {
+      const safeReplies = rec.replies.filter((rp) => !blocked.has(rp.author.toLowerCase()));
+      return toPublicBanterThread({ ...rec, replies: safeReplies }, username);
+    });
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Selects the 4 hidden relics for a diver's Seek-First dive:
  * 1) Priority challenge relics (if accepting a rival's challenge!)
@@ -526,12 +835,25 @@ async function buildSeekFourTargetsForPlayer(params: {
   userKey: string;
   username: string;
   priorityByKind?: Partial<Record<ArtifactKind, PersistentRelicRecord>>;
+  blockedUsernames?: Set<string>;
+  quietMode?: boolean;
 }): Promise<{
   seekTargets: ArtifactPlacement[];
   seekTargetMeta: Record<string, SeekTargetMeta>;
 }> {
-  const { dive, cohortGroup, mySeatIndex, userKey, username, priorityByKind } = params;
+  const {
+    dive,
+    cohortGroup,
+    mySeatIndex,
+    userKey,
+    username,
+    priorityByKind,
+    blockedUsernames,
+    quietMode,
+  } = params;
   const meLower = username.toLowerCase();
+  const isBlocked = (name: string | null | undefined): boolean =>
+    Boolean(name && blockedUsernames && blockedUsernames.has(name.toLowerCase()));
 
   const [foundDoneMap, ...vaultLists] = await Promise.all([
     redis.hGetAll(`tv:urelicsdone:${userKey}`),
@@ -574,14 +896,15 @@ async function buildSeekFourTargetsForPlayer(params: {
     if (
       prio &&
       prio.hiderUserKey !== userKey &&
-      prio.hiderUsername.toLowerCase() !== meLower
+      prio.hiderUsername.toLowerCase() !== meLower &&
+      !isBlocked(prio.hiderUsername)
     ) {
       pickedPlacement = { ...prio.placement, seatIndex: seatIdx, kind };
       pickedMeta = {
         relicId: prio.relicId,
         hiderUserKey: prio.hiderUserKey,
         hiderUsername: prio.hiderUsername,
-        teaseNote: prio.teaseNote,
+        teaseNote: quietMode ? '' : prio.teaseNote,
         trenchId: prio.trenchId,
         sourceGroupId: prio.sourceGroupId,
         placedAtMs: prio.placedAtMs,
@@ -590,13 +913,14 @@ async function buildSeekFourTargetsForPlayer(params: {
     }
 
     // 2. Active background cohort teammate's real hide in this trench
-    if (!pickedPlacement) {
+    if (!pickedPlacement && !quietMode) {
       const cohortMate = cohortGroup.seats.find(
         (s) =>
           s.humanUserKey !== null &&
           s.humanUserKey !== userKey &&
           s.humanUsername !== null &&
           s.humanUsername.toLowerCase() !== meLower &&
+          !isBlocked(s.humanUsername) &&
           (s.rehiddenPlacements?.[String(seatIdx)] || (s.seatIndex === seatIdx && s.placementIsHuman))
       );
       if (cohortMate && cohortMate.humanUsername) {
@@ -626,11 +950,12 @@ async function buildSeekFourTargetsForPlayer(params: {
     }
 
     // 3. Persistent Living Relic Vault (unfound hides from ANY window or earlier day!)
-    if (!pickedPlacement) {
+    if (!pickedPlacement && !quietMode) {
       const pool = (vaultLists[seatIdx] ?? []).filter(
         (r) =>
           r.hiderUserKey !== userKey &&
           r.hiderUsername.toLowerCase() !== meLower &&
+          !isBlocked(r.hiderUsername) &&
           foundDoneMap[r.relicId] !== '1'
       );
       pool.sort((a, b) => {
@@ -692,7 +1017,11 @@ async function startFreshSeekFirstDive(params: {
   priorityByKind?: Partial<Record<ArtifactKind, PersistentRelicRecord>>;
   challengeHostUsername?: string | null;
   challengeNote?: string | null;
+  nudgeBanterId?: string | null;
+  nudgeRelicKind?: ArtifactKind | null;
   preferredGroupId?: string | null;
+  safety?: SafetySettings;
+  forceQuiet?: boolean;
 }): Promise<{ group: GroupRecord; seatIndex: number }> {
   const {
     trenchId,
@@ -702,8 +1031,15 @@ async function startFreshSeekFirstDive(params: {
     priorityByKind,
     challengeHostUsername,
     challengeNote,
+    nudgeBanterId,
+    nudgeRelicKind,
     preferredGroupId,
+    forceQuiet,
   } = params;
+
+  const safety = params.safety ?? (await getUserSafetySettings(userKey));
+  const effectiveQuiet = Boolean(forceQuiet || safety.quietMode);
+  const blockedSet = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
 
   let group: GroupRecord | null = null;
   let claimedSeat = -1;
@@ -766,7 +1102,9 @@ async function startFreshSeekFirstDive(params: {
     mySeatIndex: claimedSeat,
     userKey,
     username,
-    ...(priorityByKind ? { priorityByKind } : {}),
+    ...(priorityByKind && !effectiveQuiet ? { priorityByKind } : {}),
+    blockedUsernames: blockedSet,
+    quietMode: effectiveQuiet,
   });
 
   const now = Date.now();
@@ -781,10 +1119,14 @@ async function startFreshSeekFirstDive(params: {
   seat.foundTargetSeats = [];
   seat.rehiddenPlacements = {};
   seat.rehiddenRelicIds = [];
+  seat.foundBanterIdsBySeat = {};
   seat.placementIsHuman = false;
   seat.completedAtMs = null;
-  seat.challengeHostUsername = challengeHostUsername ?? null;
-  seat.challengeNote = challengeNote ?? null;
+  seat.challengeHostUsername = effectiveQuiet ? null : (challengeHostUsername ?? null);
+  seat.challengeNote = effectiveQuiet ? null : (challengeNote ?? null);
+  seat.nudgeBanterId = effectiveQuiet ? null : (nudgeBanterId ?? null);
+  seat.nudgeRelicKind = effectiveQuiet ? null : (nudgeRelicKind ?? null);
+  seat.isQuietDive = effectiveQuiet;
 
   await saveSeatRecord(group.groupId, seat);
 
@@ -1011,12 +1353,35 @@ function toOpenGroupSummary(group: GroupRecord): OpenGroupSummary {
 function buildActiveGroupSession(
   group: GroupRecord,
   mySeatIndex: number,
-  options?: { isCounterHunt?: boolean; counterHuntSeats?: number[] }
+  options?: {
+    isCounterHunt?: boolean;
+    counterHuntSeats?: number[];
+    safety?: SafetySettings;
+    extraBottles?: ReadonlyArray<BottleMessage>;
+  }
 ): ActiveGroupSession {
   const mySeat = group.seats[mySeatIndex]!;
   const humanMembers = group.seats
     .map((s) => s.humanUsername)
     .filter((u): u is string => typeof u === 'string' && u.length > 0);
+
+  const isQuiet = Boolean(options?.safety?.quietMode || mySeat.isQuietDive);
+  const blockedLower = new Set((options?.safety?.blockedUsers ?? []).map((u) => u.toLowerCase()));
+  const mergeVisibleBottles = (): BottleMessage[] => {
+    if (isQuiet) return [];
+    const byId = new Map<string, BottleMessage>();
+    for (const b of group.bottles) {
+      if (blockedLower.has(b.author.toLowerCase())) continue;
+      if (b.originalHider && blockedLower.has(b.originalHider.toLowerCase())) continue;
+      byId.set(b.id, b);
+    }
+    for (const b of options?.extraBottles ?? []) {
+      if (blockedLower.has(b.author.toLowerCase())) continue;
+      if (b.originalHider && blockedLower.has(b.originalHider.toLowerCase())) continue;
+      if (!byId.has(b.id)) byId.set(b.id, b);
+    }
+    return Array.from(byId.values()).slice(0, 16);
+  };
 
   const isCounterHunt = Boolean(
     options?.isCounterHunt && options.counterHuntSeats && options.counterHuntSeats.length > 0
@@ -1102,13 +1467,20 @@ function buildActiveGroupSession(
       hiddenSeatIndices,
       totalTargets: GROUP_MAX_PLAYERS,
       targetPlacements: seekTargets.map((p) => ({ ...p })),
-      revealedHiders,
+      revealedHiders: isQuiet
+        ? []
+        : revealedHiders.filter((r) => !blockedLower.has(r.username.toLowerCase())),
       foundSeatIndices: [...foundSet],
       tippedSeatIndices: [...(mySeat.tippedSeats ?? [])],
-      bottles: group.bottles,
-      ghostTrails,
-      ...(mySeat.challengeHostUsername ? { challengeHostUsername: mySeat.challengeHostUsername } : {}),
-      ...(mySeat.challengeNote ? { challengeNote: mySeat.challengeNote } : {}),
+      bottles: mergeVisibleBottles(),
+      ghostTrails: isQuiet ? [] : ghostTrails,
+      ...(!isQuiet && mySeat.challengeHostUsername
+        ? { challengeHostUsername: mySeat.challengeHostUsername }
+        : {}),
+      ...(!isQuiet && mySeat.challengeNote ? { challengeNote: mySeat.challengeNote } : {}),
+      ...(!isQuiet && mySeat.nudgeBanterId ? { nudgeBanterId: mySeat.nudgeBanterId } : {}),
+      ...(!isQuiet && mySeat.nudgeRelicKind ? { nudgeRelicKind: mySeat.nudgeRelicKind } : {}),
+      ...(isQuiet ? { isQuietDive: true } : {}),
       seekStartedAtMs: mySeat.seekStartedAtMs,
       sonarPingsUsed: mySeat.sonarPingsUsed,
       hideDefenseScore: mySeat.hideDefenseScore,
@@ -2368,6 +2740,7 @@ api.get('/trench/init', async (c) => {
       weeklyLeaderboard,
       recentActivity,
       stats,
+      safety,
     ] = await Promise.all([
       getDiverTrenchStats(trench.trenchId, trench.dateKey, userKey, username),
       getDiverHonorsState(userKey, username, userId),
@@ -2380,9 +2753,11 @@ api.get('/trench/init', async (c) => {
       readLeaderboard(`tv:week_lb:${weekKey}`, `tv:week_meta:${weekKey}`),
       listRecentActivity(trench.trenchId),
       getTrenchSummaryStats(trench.trenchId),
+      getUserSafetySettings(userKey),
     ]);
 
-    const [huntInvites, counterHunts] = await Promise.all([
+    const blockedLower = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
+    const [rawHuntInvites, rawCounterHunts, banterThreads, revealBottles] = await Promise.all([
       listRelevantHuntInvites({
         trenchId: trench.trenchId,
         dateKey: trench.dateKey,
@@ -2392,7 +2767,26 @@ api.get('/trench/init', async (c) => {
         preloadedLadder: closestPeerInfo.ladder,
       }),
       listCounterHuntOpportunities(trench.trenchId, userKey),
+      listBanterThreadsForUser({
+        postId,
+        userKey,
+        username,
+        safety,
+        syncRedditReplies: false,
+      }),
+      loadRevealBottlesForTrench(trench.trenchId, safety),
     ]);
+    const huntInvites = safety.quietMode
+      ? []
+      : rawHuntInvites.filter((inv) => !blockedLower.has(inv.inviterUsername.toLowerCase()));
+    const counterHunts = safety.quietMode
+      ? []
+      : rawCounterHunts
+          .map((ch) => ({
+            ...ch,
+            newHiders: ch.newHiders.filter((nh) => !blockedLower.has(nh.username.toLowerCase())),
+          }))
+          .filter((ch) => ch.newHiders.length > 0);
 
     return c.json<TrenchInitResponse>({
       type: 'trench-init',
@@ -2405,6 +2799,8 @@ api.get('/trench/init', async (c) => {
         ? buildActiveGroupSession(activeRef.group, activeRef.seatIndex, {
             ...(activeRef.isCounterHunt ? { isCounterHunt: true } : {}),
             ...(activeRef.counterHuntSeats ? { counterHuntSeats: activeRef.counterHuntSeats } : {}),
+            safety,
+            extraBottles: revealBottles,
           })
         : null,
       openGroups,
@@ -2412,6 +2808,8 @@ api.get('/trench/init', async (c) => {
       closestRivals: closestPeerInfo.rivals,
       huntInvites,
       counterHunts,
+      banterThreads,
+      safety,
       trenchLeaderboard,
       cumulativeLeaderboard,
       weeklyLeaderboard,
@@ -2909,18 +3307,34 @@ api.post('/dive/new', async (c) => {
       await redis.del(`tv:uactive:${trench.trenchId}:${userKey}`);
     }
 
+    let forceQuiet = false;
+    try {
+      const reqBody = await c.req.json<{ forceQuiet?: boolean }>();
+      forceQuiet = Boolean(reqBody?.forceQuiet);
+    } catch {
+      // Optional JSON body
+    }
+
+    const safety = await getUserSafetySettings(userKey);
+    const effectiveSafety: SafetySettings = forceQuiet
+      ? { ...safety, quietMode: true }
+      : safety;
+
     const started = await startFreshSeekFirstDive({
       trenchId: trench.trenchId,
       dive,
       userKey,
       username,
+      safety: effectiveSafety,
+      forceQuiet,
     });
 
-    const [closestPeerInfo, counterHunts] = await Promise.all([
+    const [closestPeerInfo, rawCounterHunts, revealBottles] = await Promise.all([
       getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKey, username),
       listCounterHuntOpportunities(trench.trenchId, userKey),
+      loadRevealBottlesForTrench(trench.trenchId, effectiveSafety),
     ]);
-    const huntInvites = await listRelevantHuntInvites({
+    const rawHuntInvites = await listRelevantHuntInvites({
       trenchId: trench.trenchId,
       dateKey: trench.dateKey,
       weekKey,
@@ -2928,11 +3342,26 @@ api.post('/dive/new', async (c) => {
       userKey,
       preloadedLadder: closestPeerInfo.ladder,
     });
+    const blockedLower = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
+    const huntInvites = effectiveSafety.quietMode
+      ? []
+      : rawHuntInvites.filter((inv) => !blockedLower.has(inv.inviterUsername.toLowerCase()));
+    const counterHunts = effectiveSafety.quietMode
+      ? []
+      : rawCounterHunts
+          .map((ch) => ({
+            ...ch,
+            newHiders: ch.newHiders.filter((nh) => !blockedLower.has(nh.username.toLowerCase())),
+          }))
+          .filter((ch) => ch.newHiders.length > 0);
 
     return c.json<StartNewDiveResponse>({
       type: 'start-new-dive',
       ok: true,
-      activeGroup: buildActiveGroupSession(started.group, started.seatIndex),
+      activeGroup: buildActiveGroupSession(started.group, started.seatIndex, {
+        safety: effectiveSafety,
+        extraBottles: revealBottles,
+      }),
       closestRivals: closestPeerInfo.rivals,
       huntInvites,
       counterHunts,
@@ -2978,6 +3407,14 @@ api.post('/group/finish', async (c) => {
       );
     }
 
+    const screenedFinishTease = sanitizeAndScreenUserText(body.teaseNote ?? '', 120);
+    if (!screenedFinishTease.ok) {
+      return c.json<ErrorResponse>(
+        { status: 'error', message: screenedFinishTease.reason ?? 'Keep banter playful!' },
+        400
+      );
+    }
+
     const res = await finalizeSeekFirstDive({
       postId,
       subredditName,
@@ -2988,7 +3425,16 @@ api.post('/group/finish', async (c) => {
       dive,
       group,
       seatIdx,
-      teaseNote: body.teaseNote ?? null,
+      teaseNote: screenedFinishTease.text || null,
+    });
+
+    const safety = await getUserSafetySettings(userKey);
+    const banterThreads = await listBanterThreadsForUser({
+      postId,
+      userKey,
+      username,
+      safety,
+      syncRedditReplies: false,
     });
 
     return c.json<FinishDiveResponse>({
@@ -3009,6 +3455,7 @@ api.post('/group/finish', async (c) => {
       closestRivals: res.closestRivals,
       huntInvites: res.huntInvites,
       counterHunts: res.counterHunts,
+      banterThreads,
     });
   } catch (error) {
     console.error('API /group/finish error:', error);
@@ -3031,7 +3478,18 @@ api.post('/relic/tease', async (c) => {
     const body = await c.req.json<UpdateTeaseRequest>();
     const username = (await reddit.getCurrentUsername()) ?? 'diver';
     const userKey = userId ?? username;
-    const cleanTease = (body.teaseNote ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const screenedTease = sanitizeAndScreenUserText(body.teaseNote ?? '', 120);
+    if (!screenedTease.ok) {
+      return c.json<UpdateTeaseResponse>(
+        {
+          type: 'update-tease',
+          ok: false,
+          message: screenedTease.reason ?? 'Keep banter playful!',
+        },
+        400
+      );
+    }
+    const cleanTease = screenedTease.text;
     const group = await loadGroup(body.groupId);
     if (!group) {
       return c.json<UpdateTeaseResponse>({
@@ -3050,10 +3508,37 @@ api.post('/relic/tease', async (c) => {
       });
     }
     await Promise.all(refs.map((r) => updateVaultRelicTease(r.kind, r.relicId, cleanTease)));
+    // Also update any Found-Spot Reveal Bottle + banter thread created in this dive!
+    const banterIds = Object.values(mySeat?.foundBanterIdsBySeat ?? {});
+    for (const bid of banterIds) {
+      const rec = await loadBanterRecord(bid);
+      if (rec && rec.finderUserKey === userKey) {
+        rec.finderTaunt = cleanTease;
+        rec.updatedAtMs = Date.now();
+        await saveBanterRecord(rec);
+        const art = ARTIFACT_CATALOG[rec.relicKind];
+        await saveRevealBottleAtFoundSpot(rec.trenchId, rec.groupId, {
+          id: `reveal-${rec.banterId}`,
+          seatIndex: rec.seatIndex,
+          author: rec.finderUsername,
+          x: rec.foundAt.x,
+          y: rec.foundAt.y,
+          z: rec.foundAt.z,
+          text: cleanTease
+            ? `Moved u/${rec.originalHider}'s ${art.emoji}! "${cleanTease}"`
+            : `Found & moved u/${rec.originalHider}'s ${art.emoji} somewhere new!`,
+          createdAtMs: rec.updatedAtMs,
+          kind: 'reveal_marker',
+          relicKind: rec.relicKind,
+          originalHider: rec.originalHider,
+          banterId: rec.banterId,
+        });
+      }
+    }
     return c.json<UpdateTeaseResponse>({
       type: 'update-tease',
       ok: true,
-      message: '😈 Ragebait taunt attached — the next diver who finds your relic will see it!',
+      message: '😈 Playful taunt saved onto your hidden relic & found-spot bottle!',
     });
   } catch (error) {
     console.error('API /relic/tease error:', error);
@@ -3138,10 +3623,14 @@ api.post('/group/hide', async (c) => {
     sanitizedPlacement.craftScore = computeHideCraftScore(sanitizedPlacement, dive);
 
     const now = Date.now();
-    const cleanTease =
-      typeof body.teaseNote === 'string'
-        ? body.teaseNote.replace(/\s+/g, ' ').trim().slice(0, 120)
-        : '';
+    const screenedHideTease = sanitizeAndScreenUserText(body.teaseNote ?? '', 120);
+    if (!screenedHideTease.ok) {
+      return c.json<ErrorResponse>(
+        { status: 'error', message: screenedHideTease.reason ?? 'Keep banter playful!' },
+        400
+      );
+    }
+    const cleanTease = screenedHideTease.text;
 
     const prevHideCraft = mySeat.placementIsHuman ? mySeat.placement.craftScore : 0;
     mySeat.placement = sanitizedPlacement;
@@ -3190,11 +3679,48 @@ api.post('/group/hide', async (c) => {
       newHiderUsername: username,
     }).catch(() => {});
 
-    // Notify any real player whose relic we just cracked & re-hid!
+    // Link re-hidden spot to the Found-Spot Reveal Bottle & notify any real player whose relic we just cracked & re-hid!
     const artMeta = ARTIFACT_CATALOG[hideKind];
-    if (isSeekFirst && isRedditPostId(postId)) {
+    if (isSeekFirst) {
+      const linkedBanterId = mySeat.foundBanterIdsBySeat?.[String(hideSeatIdx)];
+      if (linkedBanterId) {
+        const rec = await loadBanterRecord(linkedBanterId);
+        if (rec) {
+          rec.newHideSpot = {
+            depthMeters: Math.round(Math.max(4, -sanitizedPlacement.y)),
+            zoneHint: sanitizedPlacement.zoneHint,
+            craftScore: sanitizedPlacement.craftScore,
+            groupId: group.groupId,
+          };
+          rec.newHidePlacement = sanitizedPlacement;
+          rec.newHideRelicId = relicId;
+          if (cleanTease) rec.finderTaunt = cleanTease;
+          rec.updatedAtMs = now;
+          await saveBanterRecord(rec);
+
+          // Found-Spot Reveal Bottle stays at rec.foundAt while the relic itself lives at sanitizedPlacement!
+          await saveRevealBottleAtFoundSpot(rec.trenchId, group.groupId, {
+            id: `reveal-${rec.banterId}`,
+            seatIndex: rec.seatIndex,
+            author: username,
+            x: rec.foundAt.x,
+            y: rec.foundAt.y,
+            z: rec.foundAt.z,
+            text: rec.finderTaunt
+              ? `Moved u/${rec.originalHider}'s ${artMeta.emoji}! "${rec.finderTaunt}"`
+              : `Found u/${rec.originalHider}'s ${artMeta.emoji} here & re-hid it somewhere sneakier!`,
+            createdAtMs: now,
+            kind: 'reveal_marker',
+            relicKind: hideKind,
+            originalHider: rec.originalHider,
+            banterId: rec.banterId,
+          });
+        }
+      }
+
       const crackedMeta = mySeat.seekTargetMeta?.[String(hideSeatIdx)];
       if (
+        isRedditPostId(postId) &&
         crackedMeta &&
         crackedMeta.hiderUserKey &&
         crackedMeta.hiderUserKey !== userKey
@@ -3208,11 +3734,12 @@ api.post('/group/hide', async (c) => {
           postId,
           groupId: group.groupId,
           targetUserKey: crackedMeta.hiderUserKey,
+          senderUsername: username,
           kindTag: `rehide_${hideSeatIdx}_${now}`,
           title: `😈 u/${username} found your ${artMeta.emoji} & re-hid it!`,
           body: cleanTease
-            ? `u/${username} says: "${cleanTease}" — tap to hunt their new spot!`
-            : `u/${username} tucked ${artMeta.emoji} ${artMeta.shortName} somewhere new (${sanitizedPlacement.craftScore} craft) — tap to hunt it back!`,
+            ? `u/${username} moved your ${artMeta.shortName}: "${cleanTease}" — dive back in to find it or banter in comments!`
+            : `u/${username} found your ${artMeta.shortName} & hid it somewhere new (${sanitizedPlacement.craftScore} craft) — jump back in & hunt it!`,
           directPostLink: true,
         });
       }
@@ -3405,14 +3932,28 @@ async function maybeNotifyHider(params: {
   postId: `t3_${string}`;
   groupId: string;
   targetUserKey: string | null;
+  senderUsername?: string | null;
   kindTag: string;
   title: string;
   body: string;
   directPostLink?: boolean;
+  explicitLinkId?: `t1_${string}` | `t3_${string}` | null;
 }): Promise<void> {
-  const { postId, groupId, targetUserKey, kindTag, title, body, directPostLink } = params;
+  const {
+    postId,
+    groupId,
+    targetUserKey,
+    senderUsername,
+    kindTag,
+    title,
+    body,
+    directPostLink,
+    explicitLinkId,
+  } = params;
   if (!targetUserKey || !isRedditAccountId(targetUserKey)) return;
   try {
+    // Respect recipient's Quiet Reef Mode & Block List unconditionally!
+    if (await isUserQuietOrBlocked(targetUserKey, senderUsername)) return;
     const opted = await notifications.isOptedIn(targetUserKey);
     if (!opted) return;
     const cdKey = `tv:notifcd:${groupId}:${kindTag}:${targetUserKey}`;
@@ -3422,16 +3963,17 @@ async function maybeNotifyHider(params: {
     });
     if (lock !== 'OK') return;
 
-    const anchor = directPostLink
-      ? null
-      : parseGroupThreadAnchor(await redis.get(`tv:grpcmt:${postId}:${groupId}`));
+    const anchor =
+      explicitLinkId || directPostLink
+        ? null
+        : parseGroupThreadAnchor(await redis.get(`tv:grpcmt:${postId}:${groupId}`));
     await notifications.enqueue({
       title,
       body,
       recipients: [
         {
           userId: targetUserKey,
-          link: anchor?.commentId ?? postId,
+          link: explicitLinkId ?? anchor?.commentId ?? postId,
           data: {},
         },
       ],
@@ -3523,20 +4065,86 @@ api.post('/group/found', async (c) => {
 
       const targetPlacement = mySeat.seekTargets!.find((p) => p.seatIndex === targetIdx);
       const targetMeta = mySeat.seekTargetMeta?.[String(targetIdx)];
+      const safety = await getUserSafetySettings(userKey);
       let revealedHider: RevealedRelicHider | null = null;
+      let revealedBanterId: string | null = null;
 
-      if (targetMeta && targetMeta.hiderUsername && targetPlacement) {
-        revealedHider = {
-          seatIndex: targetIdx,
-          kind: targetPlacement.kind,
-          username: targetMeta.hiderUsername,
-          teaseNote: targetMeta.teaseNote,
-          depthMeters: Math.round(Math.max(4, -targetPlacement.y)),
-          zoneHint: targetPlacement.zoneHint,
-          ...(targetMeta.trenchId && targetMeta.trenchId !== group.trenchId
-            ? { isFromEarlierWindow: true }
-            : {}),
-        };
+      if (targetMeta && targetMeta.hiderUsername && targetPlacement && !safety.quietMode) {
+        const blockedLower = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
+        if (!blockedLower.has(targetMeta.hiderUsername.toLowerCase())) {
+          revealedHider = {
+            seatIndex: targetIdx,
+            kind: targetPlacement.kind,
+            username: targetMeta.hiderUsername,
+            teaseNote: targetMeta.teaseNote,
+            depthMeters: Math.round(Math.max(4, -targetPlacement.y)),
+            zoneHint: targetPlacement.zoneHint,
+            ...(targetMeta.trenchId && targetMeta.trenchId !== group.trenchId
+              ? { isFromEarlierWindow: true }
+              : {}),
+          };
+
+          if (!wasAlreadyFound) {
+            const nowMs = Date.now();
+            const banterId = `bnt-${group.groupId}-${targetIdx}-${nowMs}`;
+            revealedBanterId = banterId;
+            if (!mySeat.foundBanterIdsBySeat) mySeat.foundBanterIdsBySeat = {};
+            mySeat.foundBanterIdsBySeat[String(targetIdx)] = banterId;
+
+            const artDef = ARTIFACT_CATALOG[targetPlacement.kind];
+            const foundBottle: BottleMessage = {
+              id: `reveal-${banterId}`,
+              seatIndex: targetIdx,
+              author: username,
+              x: targetPlacement.x,
+              y: Math.min(SURFACE_Y - 1.8, targetPlacement.y + 0.85),
+              z: targetPlacement.z,
+              text: targetMeta.teaseNote
+                ? `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} here! (They teased: "${targetMeta.teaseNote}")`
+                : `Found u/${targetMeta.hiderUsername}'s ${artDef.emoji} right here!`,
+              createdAtMs: nowMs,
+              kind: 'reveal_marker',
+              relicKind: targetPlacement.kind,
+              originalHider: targetMeta.hiderUsername,
+              banterId,
+            };
+
+            const banterRec: StoredBanterRecord = {
+              banterId,
+              relicKind: targetPlacement.kind,
+              seatIndex: targetIdx,
+              originalHider: targetMeta.hiderUsername,
+              originalHiderUserKey: targetMeta.hiderUserKey,
+              finderUsername: username,
+              finderUserKey: userKey,
+              foundAt: {
+                x: targetPlacement.x,
+                y: foundBottle.y,
+                z: targetPlacement.z,
+                depthMeters: Math.round(Math.max(4, -targetPlacement.y)),
+                zoneHint: targetPlacement.zoneHint,
+              },
+              newHideSpot: null,
+              newHidePlacement: null,
+              newHideRelicId: null,
+              originalTease: targetMeta.teaseNote,
+              finderTaunt: '',
+              commentId: null,
+              groupId: group.groupId,
+              trenchId: group.trenchId,
+              createdAtMs: nowMs,
+              updatedAtMs: nowMs,
+              replies: [],
+            };
+            await Promise.all([
+              saveBanterRecord(banterRec),
+              saveRevealBottleAtFoundSpot(group.trenchId, group.groupId, foundBottle),
+            ]);
+            group.bottles = [...group.bottles.filter((b) => b.id !== foundBottle.id), foundBottle];
+          } else {
+            revealedBanterId = mySeat.foundBanterIdsBySeat?.[String(targetIdx)] ?? null;
+          }
+        }
 
         if (!wasAlreadyFound) {
           if (targetMeta.relicId) {
@@ -3572,6 +4180,7 @@ api.post('/group/found', async (c) => {
                 postId,
                 groupId: targetMeta.sourceGroupId ?? group.groupId,
                 targetUserKey: targetMeta.hiderUserKey,
+                senderUsername: username,
                 kindTag: `cracked_${targetMeta.relicId ?? targetIdx}`,
                 title: `🎯 u/${username} found your ${artDef.emoji} (+${defenseAward} Defense Pts)`,
                 body: `u/${username} uncovered your ${artDef.shortName}${pingsText}! Check if they re-hid it to taunt you back.`,
@@ -3586,18 +4195,37 @@ api.post('/group/found', async (c) => {
       await saveSeatRecord(group.groupId, mySeat);
 
       const weekKeyNow = getUtcWeekKey(trench.dateKey);
-      const [player, honors, tLb, cLb, wLb, openGroups, bounties, closestPeerInfo, counterHunts] =
-        await Promise.all([
-          getDiverTrenchStats(group.trenchId, dive.dateKey, userKey, username),
-          getDiverHonorsState(userKey, username, userId),
-          readLeaderboard(`tv:trench_lb:${group.trenchId}`, `tv:trench_meta:${group.trenchId}`),
-          readLeaderboard(`tv:cumul_lb:${dive.dateKey}`, `tv:cumul_meta:${dive.dateKey}`),
-          readLeaderboard(`tv:week_lb:${weekKeyNow}`, `tv:week_meta:${weekKeyNow}`),
-          ensureAndListOpenGroups(trench.trenchId, dive, userKey),
-          listTopBounties(trench.trenchId, username, userKey),
-          getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKeyNow, username),
-          listCounterHuntOpportunities(trench.trenchId, userKey),
-        ]);
+      const [
+        player,
+        honors,
+        tLb,
+        cLb,
+        wLb,
+        openGroups,
+        bounties,
+        closestPeerInfo,
+        counterHunts,
+        banterThreads,
+        revealBottles,
+      ] = await Promise.all([
+        getDiverTrenchStats(group.trenchId, dive.dateKey, userKey, username),
+        getDiverHonorsState(userKey, username, userId),
+        readLeaderboard(`tv:trench_lb:${group.trenchId}`, `tv:trench_meta:${group.trenchId}`),
+        readLeaderboard(`tv:cumul_lb:${dive.dateKey}`, `tv:cumul_meta:${dive.dateKey}`),
+        readLeaderboard(`tv:week_lb:${weekKeyNow}`, `tv:week_meta:${weekKeyNow}`),
+        ensureAndListOpenGroups(trench.trenchId, dive, userKey),
+        listTopBounties(trench.trenchId, username, userKey),
+        getClosestRankedPeersForUser(trench.trenchId, trench.dateKey, weekKeyNow, username),
+        listCounterHuntOpportunities(trench.trenchId, userKey),
+        listBanterThreadsForUser({
+          postId,
+          userKey,
+          username,
+          safety,
+          syncRedditReplies: false,
+        }),
+        loadRevealBottlesForTrench(group.trenchId, safety),
+      ]);
       const huntInvites = await listRelevantHuntInvites({
         trenchId: trench.trenchId,
         dateKey: trench.dateKey,
@@ -3610,10 +4238,15 @@ api.post('/group/found', async (c) => {
       return c.json<ReportFoundResponse>({
         type: 'report-found',
         ok: true,
-        activeGroup: buildActiveGroupSession(group, mySeatIdx),
+        activeGroup: buildActiveGroupSession(group, mySeatIdx, {
+          safety,
+          extraBottles: revealBottles,
+        }),
         completedMatch: false,
         readyToRehide,
         revealedHider,
+        revealedBanterId,
+        banterThreads,
         isNewTrenchBest: false,
         isNewTrenchCrown: false,
         breakdown: null,
@@ -4024,8 +4657,20 @@ api.post('/group/bottle', async (c) => {
 
   try {
     const body = await c.req.json<DropBottleRequest>();
-    const rawText = typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
-    const text = rawText.slice(0, 120);
+    const screenedBottle = sanitizeAndScreenUserText(body.text ?? '', 120);
+    if (!screenedBottle.ok) {
+      return c.json<DropBottleResponse>(
+        {
+          type: 'drop-bottle',
+          ok: false,
+          bottle: null,
+          activeGroup: null,
+          message: screenedBottle.reason ?? 'Keep bottle notes playful & reef-friendly!',
+        },
+        400
+      );
+    }
+    const text = screenedBottle.text;
     if (text.length < 2) {
       return c.json<DropBottleResponse>(
         {
@@ -4180,6 +4825,7 @@ api.post('/group/rate-hide', async (c) => {
             postId,
             groupId: seekMeta.sourceGroupId ?? group.groupId,
             targetUserKey: seekMeta.hiderUserKey,
+            senderUsername: username,
             kindTag: `tip_${targetIdx}_${seekMeta.relicId ?? ''}`,
             title: `🎭 Sneakiest Spot Award (+${TIP_BONUS} pts!)`,
             body: `u/${username} rated your ${getArtifactForSeat(targetIdx).shortName} spot Sneakiest Spot!`,
@@ -4213,6 +4859,7 @@ api.post('/group/rate-hide', async (c) => {
           postId,
           groupId: group.groupId,
           targetUserKey: targetSeat.humanUserKey,
+          senderUsername: username,
           kindTag: `tip_${targetIdx}`,
           title: `🎭 Sneakiest Spot Award (+${TIP_BONUS} pts!)`,
           body: `u/${username} rated your ${getArtifactForSeat(targetIdx).shortName} spot Sneakiest Spot!`,
@@ -4251,7 +4898,7 @@ api.post('/group/rate-hide', async (c) => {
 });
 
 api.get('/thread-comments', async (c) => {
-  const { postId } = context;
+  const { postId, userId } = context;
   const requestedGroupId = c.req.query('groupId')?.trim() || null;
 
   if (!isRedditPostId(postId)) {
@@ -4263,6 +4910,24 @@ api.get('/thread-comments', async (c) => {
   }
 
   try {
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const safety = await getUserSafetySettings(userKey);
+    if (safety.quietMode) {
+      return c.json<ThreadCommentsResponse>({
+        type: 'thread-comments',
+        scope: requestedGroupId ? 'squad' : 'post',
+        comments: [],
+      });
+    }
+    const blockedLower = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
+    const filterSafeComments = (list: ThreadSquadComment[]): ThreadSquadComment[] =>
+      list.filter(
+        (cm) =>
+          !blockedLower.has(cm.author.toLowerCase()) &&
+          sanitizeAndScreenUserText(cm.body, 300).ok
+      );
+
     if (requestedGroupId) {
       const grp = await loadGroup(requestedGroupId);
       const groupCacheKey = `tv:gcomments:${postId}:${requestedGroupId}`;
@@ -4289,7 +4954,7 @@ api.get('/thread-comments', async (c) => {
             scope: 'squad',
             groupName: grp?.groupName ?? null,
             rootAuthor: anchor.author,
-            comments: parsed as ThreadSquadComment[],
+            comments: filterSafeComments(parsed as ThreadSquadComment[]),
           });
         }
       }
@@ -4340,7 +5005,7 @@ api.get('/thread-comments', async (c) => {
         scope: 'squad',
         groupName: grp?.groupName ?? null,
         rootAuthor: anchor.author,
-        comments: squadComments,
+        comments: filterSafeComments(squadComments),
       });
     }
 
@@ -4352,7 +5017,7 @@ api.get('/thread-comments', async (c) => {
         return c.json<ThreadCommentsResponse>({
           type: 'thread-comments',
           scope: 'post',
-          comments: parsed as ThreadSquadComment[],
+          comments: filterSafeComments(parsed as ThreadSquadComment[]),
         });
       }
     }
@@ -4378,7 +5043,7 @@ api.get('/thread-comments', async (c) => {
     return c.json<ThreadCommentsResponse>({
       type: 'thread-comments',
       scope: 'post',
-      comments,
+      comments: filterSafeComments(comments),
     });
   } catch (error) {
     console.warn('Thread comments fetch unavailable:', error);
@@ -4464,7 +5129,18 @@ api.post('/share-comment', async (c) => {
 
   try {
     const body = await c.req.json<ShareCommentRequest>();
-    const commentText = typeof body.shareText === 'string' ? body.shareText.trim().slice(0, 500) : '';
+    const screenedComment = sanitizeAndScreenUserText(body.shareText ?? '', 500);
+    if (!screenedComment.ok) {
+      return c.json<ShareCommentResponse>(
+        {
+          type: 'share-comment',
+          ok: false,
+          message: screenedComment.reason ?? 'Keep banter playful & reef-friendly!',
+        },
+        400
+      );
+    }
+    const commentText = screenedComment.text;
     if (!commentText) {
       return c.json<ShareCommentResponse>(
         { type: 'share-comment', ok: false, message: 'Comment text is empty' },
@@ -4704,9 +5380,16 @@ api.post('/hunt-invite/create', async (c) => {
     const hostArt = ARTIFACT_CATALOG[primaryHide.kind];
     const hostDepthM = Math.round(Math.max(4, -primaryHide.y));
 
+    const screenedNote = sanitizeAndScreenUserText(body.note ?? '', 120);
+    if (!screenedNote.ok) {
+      return c.json<ErrorResponse>(
+        { status: 'error', message: screenedNote.reason ?? 'Keep banter playful & reef-friendly!' },
+        400
+      );
+    }
     const customNote =
-      typeof body.note === 'string' && body.note.trim().length > 0
-        ? body.note.replace(/\s+/g, ' ').trim().slice(0, 120)
+      screenedNote.text.length > 0
+        ? screenedNote.text
         : `Bet you swim right past my hidden ${hostArt.emoji} ${hostArt.shortName} in ${dive.trenchName}!`;
 
     // Also attach this ragebait message directly onto every persistent vault relic the host just hid!
@@ -4805,9 +5488,10 @@ api.post('/hunt-invite/create', async (c) => {
               postId,
               groupId: targetGroup.groupId,
               targetUserKey: targetUid,
+              senderUsername: username,
               kindTag: `hunt_inv_${userKey}`,
-              title: `🤝 ${username} hid ${hostArt.emoji} ${hostArt.shortName} & challenged you!`,
-              body: `Tap to hunt u/${username}'s real spot in ${targetGroup.groupName} & hide yours back: "${customNote}"`,
+              title: `🤝 u/${username} hid ${hostArt.emoji} ${hostArt.shortName} & challenged you!`,
+              body: `Tap to hunt u/${username}'s new spot & hide yours back: "${customNote}"`,
               directPostLink: true,
             });
           }
@@ -5293,5 +5977,579 @@ api.post('/optin-notifications', async (c) => {
       optedIn: false,
       message: error instanceof Error ? error.message : 'Notification opt-in unavailable here',
     });
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// In-Game Hider Reveal Banter Inbox, Re-Hide Taunts, Two-Way Replies & Safety
+// ---------------------------------------------------------------------------
+
+api.get('/banter/inbox', async (c) => {
+  const { postId, userId } = context;
+  try {
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const safety = await getUserSafetySettings(userKey);
+    const banterThreads = await listBanterThreadsForUser({
+      postId,
+      userKey,
+      username,
+      safety,
+      syncRedditReplies: true,
+    });
+    return c.json<GetBanterInboxResponse>({
+      type: 'banter-inbox',
+      banterThreads,
+      safety,
+    });
+  } catch (error) {
+    console.error('API /banter/inbox error:', error);
+    return c.json<GetBanterInboxResponse>({
+      type: 'banter-inbox',
+      banterThreads: [],
+      safety: { quietMode: false, blockedUsers: [] },
+    });
+  }
+});
+
+api.post('/banter/taunt', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const body = await c.req.json<PostRehideTauntRequest>();
+    const screened = sanitizeAndScreenUserText(body.text ?? '', 140);
+    if (!screened.ok) {
+      return c.json<PostRehideTauntResponse>(
+        {
+          type: 'rehide-taunt',
+          ok: false,
+          message: screened.reason ?? 'Keep banter playful & reef-friendly!',
+          notifiedUsers: [],
+          banterThreads: [],
+        },
+        400
+      );
+    }
+    const tauntText = screened.text;
+    if (tauntText.length < 2) {
+      return c.json<PostRehideTauntResponse>(
+        {
+          type: 'rehide-taunt',
+          ok: false,
+          message: 'Write a quick playful taunt (or tap a banter preset) first!',
+          notifiedUsers: [],
+          banterThreads: [],
+        },
+        400
+      );
+    }
+
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const safety = await getUserSafetySettings(userKey);
+    const group = await loadGroup(body.groupId);
+    if (!group) {
+      return c.json<PostRehideTauntResponse>({
+        type: 'rehide-taunt',
+        ok: false,
+        message: 'Dive session not found.',
+        notifiedUsers: [],
+        banterThreads: [],
+      });
+    }
+
+    const mySeat = group.seats.find((s) => s.humanUserKey === userKey);
+    if (!mySeat) {
+      return c.json<PostRehideTauntResponse>({
+        type: 'rehide-taunt',
+        ok: false,
+        message: 'Dive session not yours.',
+        notifiedUsers: [],
+        banterThreads: [],
+      });
+    }
+
+    const refs = mySeat.rehiddenRelicIds ?? [];
+    if (refs.length > 0) {
+      await Promise.all(refs.map((r) => updateVaultRelicTease(r.kind, r.relicId, tauntText)));
+    }
+
+    const banterIds = Object.values(mySeat.foundBanterIdsBySeat ?? {});
+    const matchedThreads: StoredBanterRecord[] = [];
+    for (const bid of banterIds) {
+      const rec = await loadBanterRecord(bid);
+      if (rec && rec.finderUserKey === userKey) {
+        matchedThreads.push(rec);
+      }
+    }
+
+    const notifiedUsers: string[] = [];
+    let commentPosted = false;
+    let postedCommentId: `t1_${string}` | null = null;
+    const nowMs = Date.now();
+    const rehiddenList = Object.values(mySeat.rehiddenPlacements ?? {});
+    const primaryNewHide = rehiddenList[0] ?? (mySeat.placementIsHuman ? mySeat.placement : null);
+
+    if (matchedThreads.length > 0 && isRedditPostId(postId) && body.postToReddit !== false) {
+      const hiderMentions = Array.from(
+        new Set(matchedThreads.map((t) => `u/${t.originalHider}`))
+      ).join(', ');
+      const firstRec = matchedThreads[0]!;
+      const art = ARTIFACT_CATALOG[firstRec.relicKind];
+      const newDepth = primaryNewHide ? Math.round(Math.max(4, -primaryNewHide.y)) : null;
+      const whereMoved = newDepth ? ` (~${newDepth}m deep somewhere sneaky)` : ' somewhere sneakier';
+      const commentBody =
+        `🎯 **u/${username} cracked ${hiderMentions}'s hiding spot in ${dive.trenchName}!**\n\n` +
+        `Found ${art.emoji} **${art.shortName}** near **${firstRec.foundAt.zoneHint}** (left a glowing reveal bottle right at the old spot!) and re-hid it${whereMoved}!\n\n` +
+        `> "${tauntText}"\n\n` +
+        `Think you can find where **u/${username}** hid it now, ${hiderMentions}? Reply right here for banter or jump back into Tidevault!`;
+
+      try {
+        const submitted = await submitGroupComment({
+          parentId: postId,
+          commentText: commentBody,
+        });
+        postedCommentId = submitted.id;
+        commentPosted = true;
+        await redis.del(`tv:comments:${postId}`);
+      } catch (err) {
+        console.warn('Re-hide banter Reddit comment skipped:', err);
+      }
+    }
+
+    for (const rec of matchedThreads) {
+      const matchingNewHide =
+        mySeat.rehiddenPlacements?.[String(rec.seatIndex)] ?? primaryNewHide;
+      const art = ARTIFACT_CATALOG[rec.relicKind];
+      rec.finderTaunt = tauntText;
+      if (postedCommentId && !rec.commentId) {
+        rec.commentId = postedCommentId;
+      }
+      if (matchingNewHide && !rec.newHideSpot) {
+        rec.newHideSpot = {
+          depthMeters: Math.round(Math.max(4, -matchingNewHide.y)),
+          zoneHint: matchingNewHide.zoneHint,
+          craftScore: matchingNewHide.craftScore,
+          groupId: group.groupId,
+        };
+        rec.newHidePlacement = matchingNewHide;
+      }
+      rec.updatedAtMs = nowMs;
+      await saveBanterRecord(rec);
+
+      await saveRevealBottleAtFoundSpot(rec.trenchId, rec.groupId, {
+        id: `reveal-${rec.banterId}`,
+        seatIndex: rec.seatIndex,
+        author: username,
+        x: rec.foundAt.x,
+        y: rec.foundAt.y,
+        z: rec.foundAt.z,
+        text: `Moved u/${rec.originalHider}'s ${art.emoji}! "${tauntText}"`,
+        createdAtMs: nowMs,
+        kind: 'reveal_marker',
+        relicKind: rec.relicKind,
+        originalHider: rec.originalHider,
+        banterId: rec.banterId,
+      });
+
+      if (rec.originalHiderUserKey && rec.originalHiderUserKey !== userKey) {
+        notifiedUsers.push(rec.originalHider);
+        if (isRedditPostId(postId)) {
+          void maybeNotifyHider({
+            postId,
+            groupId: group.groupId,
+            targetUserKey: rec.originalHiderUserKey,
+            senderUsername: username,
+            kindTag: `taunt_${rec.banterId}`,
+            title: `😈 u/${username} moved your ${art.emoji} & dared you back!`,
+            body: `"${tauntText}" — Dive back in to find u/${username}'s new spot or reply in comments!`,
+            explicitLinkId: postedCommentId ?? (isRedditCommentId(rec.commentId) ? rec.commentId : postId),
+          });
+        }
+      }
+    }
+
+    const banterThreads = await listBanterThreadsForUser({
+      postId,
+      userKey,
+      username,
+      safety,
+      syncRedditReplies: false,
+    });
+
+    const uniqueNotified = Array.from(new Set(notifiedUsers));
+    const msg =
+      uniqueNotified.length > 0
+        ? commentPosted
+          ? `😈 Taunt posted & ${uniqueNotified.map((u) => `u/${u}`).join(', ')} nudged! Reveal bottle stays at the old spot.`
+          : `😈 Taunt saved & ${uniqueNotified.map((u) => `u/${u}`).join(', ')} nudged! Reveal bottle stays at the old spot.`
+        : '😈 Playful taunt saved onto your hidden relic!';
+
+    return c.json<PostRehideTauntResponse>({
+      type: 'rehide-taunt',
+      ok: true,
+      message: msg,
+      commentPosted,
+      notifiedUsers: uniqueNotified,
+      banterThreads,
+    });
+  } catch (error) {
+    console.error('API /banter/taunt error:', error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: error instanceof Error ? error.message : 'Failed to post taunt' },
+      500
+    );
+  }
+});
+
+api.post('/banter/reply', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const body = await c.req.json<SendBanterReplyRequest>();
+    const screened = sanitizeAndScreenUserText(body.text ?? '', 160);
+    if (!screened.ok) {
+      return c.json<SendBanterReplyResponse>(
+        {
+          type: 'banter-reply',
+          ok: false,
+          message: screened.reason ?? 'Keep banter playful & reef-friendly!',
+          thread: null,
+          banterThreads: [],
+        },
+        400
+      );
+    }
+    const replyText = screened.text;
+    if (replyText.length < 2) {
+      return c.json<SendBanterReplyResponse>(
+        {
+          type: 'banter-reply',
+          ok: false,
+          message: 'Type a quick playful reply (2+ chars)!',
+          thread: null,
+          banterThreads: [],
+        },
+        400
+      );
+    }
+
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const safety = await getUserSafetySettings(userKey);
+
+    const rlKey = `tv:banter_rl:${userKey}`;
+    const rlCount = await redis.incrBy(rlKey, 1);
+    if (rlCount === 1) {
+      await redis.expire(rlKey, 60);
+    }
+    if (rlCount > 4) {
+      return c.json<SendBanterReplyResponse>(
+        {
+          type: 'banter-reply',
+          ok: false,
+          message: 'Easy diver — wait a few seconds before sending another banter reply!',
+          thread: null,
+          banterThreads: [],
+        },
+        429
+      );
+    }
+
+    const rec = await loadBanterRecord(body.banterId?.trim() ?? '');
+    if (!rec) {
+      return c.json<SendBanterReplyResponse>(
+        {
+          type: 'banter-reply',
+          ok: false,
+          message: 'That reveal thread was not found.',
+          thread: null,
+          banterThreads: [],
+        },
+        404
+      );
+    }
+
+    const isFinder =
+      rec.finderUserKey === userKey || rec.finderUsername.toLowerCase() === username.toLowerCase();
+    const otherUsername = isFinder ? rec.originalHider : rec.finderUsername;
+    const otherUserKey = isFinder ? rec.originalHiderUserKey : rec.finderUserKey;
+
+    let commentPosted = false;
+    let replyCommentId: `t1_${string}` | null = null;
+    if (isRedditPostId(postId) && body.postToReddit !== false) {
+      const art = ARTIFACT_CATALOG[rec.relicKind];
+      const parentId: `t1_${string}` | `t3_${string}` = isRedditCommentId(rec.commentId)
+        ? rec.commentId
+        : postId;
+      const redditBody = isRedditCommentId(rec.commentId)
+        ? `u/${otherUsername} ${replyText}`
+        : `🍾 **Reef Banter (${art.emoji} ${art.shortName}):** u/${otherUsername} — ${replyText}`;
+      try {
+        const submitted = await submitGroupComment({
+          parentId,
+          commentText: redditBody,
+        });
+        replyCommentId = submitted.id;
+        commentPosted = true;
+        if (!rec.commentId) {
+          rec.commentId = submitted.id;
+        }
+        await Promise.all([
+          redis.del(`tv:comments:${postId}`),
+          isRedditCommentId(rec.commentId)
+            ? redis.del(`tv:banter_rcmt:${rec.commentId}`)
+            : Promise.resolve(),
+        ]);
+      } catch (err) {
+        console.warn('Banter reply Reddit sync skipped:', err);
+      }
+    }
+
+    const nowMs = Date.now();
+    const newReply: RelicBanterReply = {
+      id: replyCommentId ?? `rep-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+      author: username,
+      text: replyText,
+      createdAtMs: nowMs,
+      fromReddit: false,
+    };
+    rec.replies = [...rec.replies.slice(-15), newReply];
+    rec.updatedAtMs = nowMs;
+    await saveBanterRecord(rec);
+
+    const art = ARTIFACT_CATALOG[rec.relicKind];
+    await saveRevealBottleAtFoundSpot(rec.trenchId, rec.groupId, {
+      id: `reveal-${rec.banterId}`,
+      seatIndex: rec.seatIndex,
+      author: username,
+      x: rec.foundAt.x,
+      y: rec.foundAt.y,
+      z: rec.foundAt.z,
+      text: `${art.emoji} Banter w/ u/${otherUsername}: "${replyText}"`,
+      createdAtMs: nowMs,
+      kind: 'reveal_marker',
+      relicKind: rec.relicKind,
+      originalHider: rec.originalHider,
+      banterId: rec.banterId,
+    });
+
+    if (isRedditPostId(postId) && otherUserKey && otherUserKey !== userKey) {
+      void maybeNotifyHider({
+        postId,
+        groupId: rec.groupId,
+        targetUserKey: otherUserKey,
+        senderUsername: username,
+        kindTag: `reply_${rec.banterId}`,
+        title: `💬 u/${username} replied to your ${art.emoji} banter!`,
+        body: `"${replyText}" — Reply in comments or jump back into Tidevault!`,
+        explicitLinkId: replyCommentId ?? (isRedditCommentId(rec.commentId) ? rec.commentId : postId),
+      });
+    }
+
+    const banterThreads = await listBanterThreadsForUser({
+      postId,
+      userKey,
+      username,
+      safety,
+      syncRedditReplies: false,
+    });
+
+    return c.json<SendBanterReplyResponse>({
+      type: 'banter-reply',
+      ok: true,
+      message: commentPosted
+        ? `💬 Reply sent & posted to the Reddit comment thread!`
+        : `💬 Banter reply sent to u/${otherUsername}!`,
+      commentPosted,
+      thread: toPublicBanterThread(rec, username),
+      banterThreads,
+    });
+  } catch (error) {
+    console.error('API /banter/reply error:', error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: error instanceof Error ? error.message : 'Failed to send reply' },
+      500
+    );
+  }
+});
+
+api.post('/banter/hunt', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Missing postId' }, 400);
+  }
+  try {
+    const body = await c.req.json<StartBanterHuntRequest>();
+    const trench = getTrenchSlotInfo();
+    const dive = buildDailyDive(trench.trenchId);
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+    const safety = await getUserSafetySettings(userKey);
+
+    const rec = await loadBanterRecord(body.banterId?.trim() ?? '');
+    if (!rec || !rec.newHidePlacement) {
+      const banterThreads = await listBanterThreadsForUser({
+        postId,
+        userKey,
+        username,
+        safety,
+        syncRedditReplies: false,
+      });
+      return c.json<StartBanterHuntResponse>({
+        type: 'start-banter-hunt',
+        ok: false,
+        message: 'That rival has not re-hidden that relic yet — dive into the live reef!',
+        activeGroup: null,
+        banterThreads,
+      });
+    }
+
+    const existingActive = await getActiveGroupForUser(trench.trenchId, userKey);
+    if (existingActive) {
+      await vacateOrSuspendActiveSeat(trench.trenchId, userKey, existingActive);
+      await redis.del(`tv:uactive:${trench.trenchId}:${userKey}`);
+    }
+
+    const art = ARTIFACT_CATALOG[rec.relicKind];
+    const priorityByKind: Partial<Record<ArtifactKind, PersistentRelicRecord>> = {
+      [rec.relicKind]: {
+        relicId: rec.newHideRelicId ?? `banter-rehide-${rec.banterId}`,
+        kind: rec.relicKind,
+        seatIndex: rec.seatIndex,
+        hiderUserKey: rec.finderUserKey,
+        hiderUsername: rec.finderUsername,
+        teaseNote: rec.finderTaunt || `Find where I moved your ${art.shortName}!`,
+        placement: rec.newHidePlacement,
+        trenchId: rec.trenchId,
+        sourceGroupId: rec.groupId,
+        placedAtMs: rec.updatedAtMs,
+        findsCount: 0,
+      },
+    };
+
+    const effectiveSafety: SafetySettings = { ...safety, quietMode: false };
+    const started = await startFreshSeekFirstDive({
+      trenchId: trench.trenchId,
+      dive,
+      userKey,
+      username,
+      priorityByKind,
+      challengeHostUsername: rec.finderUsername,
+      challengeNote:
+        rec.finderTaunt || `Re-hid your ${art.emoji} ${art.shortName} — find where I tucked it!`,
+      nudgeBanterId: rec.banterId,
+      nudgeRelicKind: rec.relicKind,
+      safety: effectiveSafety,
+    });
+
+    const foundSpotBottle: BottleMessage = {
+      id: `reveal-${rec.banterId}`,
+      seatIndex: rec.seatIndex,
+      author: rec.finderUsername,
+      x: rec.foundAt.x,
+      y: rec.foundAt.y,
+      z: rec.foundAt.z,
+      text: rec.finderTaunt
+        ? `Moved your ${art.emoji} from here! "${rec.finderTaunt}"`
+        : `Cracked your ${art.emoji} right here & hid it somewhere new!`,
+      createdAtMs: rec.updatedAtMs,
+      kind: 'reveal_marker',
+      relicKind: rec.relicKind,
+      originalHider: rec.originalHider,
+      banterId: rec.banterId,
+    };
+    const [revealBottles, banterThreads] = await Promise.all([
+      loadRevealBottlesForTrench(trench.trenchId, effectiveSafety),
+      listBanterThreadsForUser({
+        postId,
+        userKey,
+        username,
+        safety: effectiveSafety,
+        syncRedditReplies: false,
+      }),
+    ]);
+
+    return c.json<StartBanterHuntResponse>({
+      type: 'start-banter-hunt',
+      ok: true,
+      message: `😈 Hunting u/${rec.finderUsername}'s new ${art.emoji} spot! Your old spot has their reveal bottle.`,
+      activeGroup: buildActiveGroupSession(started.group, started.seatIndex, {
+        safety: effectiveSafety,
+        extraBottles: [foundSpotBottle, ...revealBottles],
+      }),
+      banterThreads,
+    });
+  } catch (error) {
+    console.error('API /banter/hunt error:', error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: error instanceof Error ? error.message : 'Failed to start hunt' },
+      500
+    );
+  }
+});
+
+api.post('/safety/update', async (c) => {
+  const { userId } = context;
+  try {
+    const body = await c.req.json<UpdateSafetyRequest>();
+    const username = (await reddit.getCurrentUsername()) ?? 'diver';
+    const userKey = userId ?? username;
+
+    if (body.action === 'set_quiet') {
+      const enabled = Boolean(body.quietMode);
+      const safety = await setUserQuietMode(userKey, enabled);
+      return c.json<UpdateSafetyResponse>({
+        type: 'safety-update',
+        ok: true,
+        message: enabled
+          ? '🧘 Quiet Reef ON — zero player nudges, banter, or bottles. Roam in total peace!'
+          : '🌊 Quiet Reef OFF — banter, reveal bottles & challenges are back on!',
+        safety,
+      });
+    }
+
+    if (body.action === 'block_user' && typeof body.username === 'string') {
+      const target = body.username.replace(/^u\//i, '').trim();
+      const safety = await blockUserForDiver(userKey, username, target);
+      return c.json<UpdateSafetyResponse>({
+        type: 'safety-update',
+        ok: true,
+        message: `🚫 Blocked u/${target} — their messages, bottles, nudges & relics are now hidden from you.`,
+        safety,
+      });
+    }
+
+    if (body.action === 'unblock_user' && typeof body.username === 'string') {
+      const target = body.username.replace(/^u\//i, '').trim();
+      const safety = await unblockUserForDiver(userKey, target);
+      return c.json<UpdateSafetyResponse>({
+        type: 'safety-update',
+        ok: true,
+        message: `✓ Unblocked u/${target}.`,
+        safety,
+      });
+    }
+
+    const safety = await getUserSafetySettings(userKey);
+    return c.json<UpdateSafetyResponse>({
+      type: 'safety-update',
+      ok: false,
+      message: 'Unknown safety action.',
+      safety,
+    });
+  } catch (error) {
+    console.error('API /safety/update error:', error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: error instanceof Error ? error.message : 'Safety update failed' },
+      500
+    );
   }
 });

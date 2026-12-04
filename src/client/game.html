@@ -228,9 +228,9 @@
         <header class="hud-top">
           <div class="hud-group hud-actions-group">
             <span class="pill pill-cyan" id="hud-squad-pill">🌊 REEF HUNT</span>
-            <button class="hud-tile-btn tile-squad" id="squad-btn" type="button" title="Drop 3D Bottle & Reef Thread">
+            <button class="hud-tile-btn tile-squad" id="squad-btn" type="button" title="Hider Reveals, Banter & Safety">
               <span class="hud-tile-ico" aria-hidden="true">💬</span>
-              <span class="hud-tile-lbl">TEASE</span>
+              <span class="hud-tile-lbl">BANTER</span>
             </button>
             <button class="hud-tile-btn tile-ranks" id="lobby-btn" type="button" title="Challenges & Leaderboards">
               <span class="hud-tile-ico" aria-hidden="true">🏆</span>
@@ -279,7 +279,17 @@
           <span class="compass-landmarks" id="compass-landmarks"></span>
         </div>
 
-        <div class="challenge-banner hidden" id="challenge-banner"></div>
+        <div class="challenge-banner hidden" id="challenge-banner">
+          <span class="challenge-banner-text" id="challenge-banner-text"></span>
+          <button
+            class="challenge-skip-btn"
+            id="challenge-skip-btn"
+            type="button"
+            title="Skip this nudge & roam freely in a calm reef"
+          >
+            ✕ ROAM FREE
+          </button>
+        </div>
 
         <div class="mission-banner" id="mission-banner">
           <span class="mission-step" id="mission-step">STEP 1 · FIND ALL 4 RELICS (0/4)</span>
@@ -290,9 +300,21 @@
 
         <div class="sonar-strip hidden" id="sonar-strip"></div>
         <div class="hydrophone-pill hidden" id="hydrophone-pill">〰️ FAINT HYDROPHONE CLICK NEARBY</div>
-        <div class="hider-reveal-toast hidden" id="hider-reveal-toast"></div>
+        <div class="hider-reveal-toast hidden" id="hider-reveal-toast">
+          <span class="toast-msg-text" id="hider-reveal-text"></span>
+          <div class="toast-actions">
+            <button class="toast-mini-btn" id="hider-reveal-reply-btn" type="button">💬 BANTER</button>
+            <button class="toast-block-btn" id="hider-reveal-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
+          </div>
+        </div>
         <div class="callout hidden" id="callout"></div>
-        <div class="bottle-toast hidden" id="bottle-toast"></div>
+        <div class="bottle-toast hidden" id="bottle-toast">
+          <span class="toast-msg-text" id="bottle-toast-text"></span>
+          <div class="toast-actions">
+            <button class="toast-mini-btn hidden" id="bottle-toast-banter-btn" type="button">💬 BANTER</button>
+            <button class="toast-block-btn hidden" id="bottle-toast-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
+          </div>
+        </div>
         <button class="tip-spot-btn hidden" id="hud-tip-btn" type="button">🎭 SNEAKIEST SPOT (+150)</button>
         <button class="finish-hide-btn hidden" id="finish-hide-btn" type="button">✅ FINISH &amp; RAGEBAIT →</button>
       </div>
@@ -423,50 +445,97 @@
       </div>
     </div>
 
-    <!-- Bottles & Reef Thread Modal (Pinned Header + Pinned Dive Button) -->
+    <!-- Hider Reveal Banter, 3D Bottles & Player Safety Modal (3 Clean Tabs + Pinned Dive CTA) -->
     <div class="overlay hidden" id="squad-overlay">
       <div class="panel-card squad-card">
         <div class="panel-head">
           <div>
-            <div class="panel-kicker">BOTTLES &amp; RAGEBAIT</div>
-            <h2 class="panel-title" id="squad-modal-title">REEF TEASES &amp; THREAD</h2>
+            <div class="panel-kicker">REVEALS · BANTER · SAFETY</div>
+            <h2 class="panel-title" id="squad-modal-title">REEF BANTER &amp; SAFETY</h2>
           </div>
           <button class="icon-btn modal-close-btn" id="squad-close-btn" type="button" title="Close">✕</button>
         </div>
 
-        <div class="panel-scroll-body">
-          <div class="squad-meta-box" id="squad-meta-box"></div>
+        <div class="modal-view-tabs" id="msg-view-tabs">
+          <button class="view-tab-btn active" id="msg-tab-reveals" type="button">🎯 REVEALS</button>
+          <button class="view-tab-btn" id="msg-tab-bottles" type="button">🍾 BOTTLES</button>
+          <button class="view-tab-btn" id="msg-tab-safety" type="button">🛡️ SAFETY</button>
+        </div>
 
-          <div class="bottle-bar">
-            <input
-              class="social-input"
-              id="bottle-input"
-              type="text"
-              maxlength="120"
-              placeholder="Drop a floating 3D bottle tease at your current spot…"
-            />
-            <button class="mini-btn" id="bottle-drop-btn" type="button">🍾 DROP</button>
+        <div class="panel-scroll-body">
+          <!-- Tab 1: Hider Reveal Banter Threads (Two-way synced with Reddit Comments!) -->
+          <div class="modal-pane" id="msg-pane-reveals">
+            <div class="invites-feed-row">
+              <div class="invites-feed-head">🎯 HIDER REVEALS &amp; RE-HIDE BANTER</div>
+              <button class="mini-btn invites-refresh-btn" id="banter-refresh-btn" type="button" title="Sync replies from Reddit comments">
+                🔄 SYNC
+              </button>
+            </div>
+            <div class="banter-hint-note">
+              Found-spot bottles stay where each relic was cracked — reply here or in the Reddit comments for playful banter!
+            </div>
+            <div class="banter-threads-list" id="banter-threads-list"></div>
           </div>
 
-          <div class="social-composer">
-            <div class="composer-input-row">
+          <!-- Tab 2: 3D Message Bottles & Live Post Thread -->
+          <div class="modal-pane hidden" id="msg-pane-bottles">
+            <div class="squad-meta-box" id="squad-meta-box"></div>
+
+            <div class="bottle-bar">
               <input
                 class="social-input"
-                id="squad-quip-input"
+                id="bottle-input"
                 type="text"
                 maxlength="120"
-                placeholder="Write a ragebait tease for the Reddit thread…"
+                placeholder="Drop a playful 3D bottle right at your current spot…"
               />
-              <img class="composer-thumb hidden" id="squad-media-preview" alt="Auto-attached reef preview" />
+              <button class="mini-btn" id="bottle-drop-btn" type="button">🍾 DROP</button>
+            </div>
+
+            <div class="social-composer">
+              <div class="composer-input-row">
+                <input
+                  class="social-input"
+                  id="squad-quip-input"
+                  type="text"
+                  maxlength="120"
+                  placeholder="Write a playful tease for the Reddit comment thread…"
+                />
+                <img class="composer-thumb hidden" id="squad-media-preview" alt="Auto-attached reef preview" />
+              </div>
+            </div>
+
+            <div class="thread-head-row">
+              <span class="panel-kicker" id="thread-scope-label">LIVE REEF COMMENTS</span>
+              <button class="mini-btn" id="squad-post-btn" type="button">💬 POST TEASE</button>
+            </div>
+
+            <div class="thread-comments-list" id="thread-comments-list"></div>
+          </div>
+
+          <!-- Tab 3: Quiet Reef (Solo Roam) & Anti-Harassment Controls -->
+          <div class="modal-pane hidden" id="msg-pane-safety">
+            <div class="safety-card">
+              <div class="safety-card-head">
+                <div>
+                  <strong>🧘 QUIET REEF (SOLO / NO NUDGES)</strong>
+                  <p class="safety-card-desc">
+                    Roam &amp; hunt relics in total peace. Hides all other players' nudges, taunts, bottles &amp; challenges — turn off anytime.
+                  </p>
+                </div>
+                <button class="quiet-toggle-btn" id="quiet-mode-btn" type="button">OFF</button>
+              </div>
+            </div>
+
+            <div class="safety-policy-pill">
+              🛡️ Playful reef banter only — hate speech, slurs, harassment &amp; threats are automatically blocked. Tap <b>🚫</b> on any player to mute them permanently.
+            </div>
+
+            <div class="safety-blocked-section">
+              <div class="invites-feed-head">🚫 BLOCKED DIVERS</div>
+              <div class="blocked-users-list" id="blocked-users-list"></div>
             </div>
           </div>
-
-          <div class="thread-head-row">
-            <span class="panel-kicker" id="thread-scope-label">LIVE REEF COMMENTS</span>
-            <button class="mini-btn" id="squad-post-btn" type="button">💬 POST TEASE</button>
-          </div>
-
-          <div class="thread-comments-list" id="thread-comments-list"></div>
         </div>
 
         <div class="modal-pinned-footer">
@@ -533,16 +602,17 @@
               <div class="tip-chips-row" id="debrief-tip-row"></div>
             </div>
             <div class="social-composer">
+              <div class="banter-presets-row" id="debrief-banter-presets"></div>
               <div class="composer-input-row">
                 <input
                   class="social-input"
                   id="debrief-quip-input"
                   type="text"
                   maxlength="120"
-                  placeholder="Ragebait tease for the next diver who finds your relic…"
+                  placeholder="Playful taunt for who you cracked &amp; who dives next…"
                 />
-                <button class="mini-btn" id="save-tease-btn" type="button" title="Save tease onto your hidden relic">
-                  😈 SAVE
+                <button class="mini-btn" id="save-tease-btn" type="button" title="Post playful taunt &amp; notify the original hider">
+                  😈 TAUNT
                 </button>
                 <img class="composer-thumb hidden" id="debrief-media-preview" alt="High-res dive postcard preview" />
               </div>

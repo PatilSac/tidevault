@@ -60,6 +60,53 @@ export type BottleMessage = {
   z: number;
   text: string;
   createdAtMs: number;
+  kind?: 'bottle' | 'reveal_marker';
+  relicKind?: ArtifactKind;
+  originalHider?: string;
+  banterId?: string;
+};
+
+export type RelicBanterReply = {
+  id: string;
+  author: string;
+  text: string;
+  createdAtMs: number;
+  fromReddit?: boolean;
+};
+
+export type RelicBanterThread = {
+  banterId: string;
+  relicKind: ArtifactKind;
+  seatIndex: number;
+  originalHider: string;
+  finderUsername: string;
+  foundAt: {
+    x: number;
+    y: number;
+    z: number;
+    depthMeters: number;
+    zoneHint: string;
+  };
+  newHideSpot: {
+    depthMeters: number;
+    zoneHint: string;
+    craftScore: number;
+    groupId: string;
+  } | null;
+  originalTease: string;
+  finderTaunt: string;
+  commentId: string | null;
+  groupId: string;
+  trenchId: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  replies: RelicBanterReply[];
+  canHuntNewSpot?: boolean;
+};
+
+export type SafetySettings = {
+  quietMode: boolean;
+  blockedUsers: string[];
 };
 
 export type TargetHiderInfo = {
@@ -117,6 +164,9 @@ export type ActiveGroupSession = {
   bountyTargetUsername?: string | null;
   challengeHostUsername?: string | null; // clearly displayed on HUD when hunting a rival's challenge!
   challengeNote?: string | null;
+  nudgeBanterId?: string | null; // set when diving back in response to a Hider Reveal / Re-Hide nudge
+  nudgeRelicKind?: ArtifactKind | null;
+  isQuietDive?: boolean; // true when player chose Solo / Quiet Reef mode (zero player nudges or banter)
   isCounterHunt?: boolean; // diving back to hunt a rival's newly re-hidden relic(s)
   counterHuntSeats?: number[]; // specific rival seat indices to hunt in this Counter-Hunt
   seekStartedAtMs: number | null;
@@ -210,6 +260,8 @@ export type TrenchInitResponse = {
   closestRivals?: RankedRivalPeer[];
   huntInvites?: HuntInviteSummary[];
   counterHunts?: CounterHuntOpportunity[];
+  banterThreads?: RelicBanterThread[];
+  safety?: SafetySettings;
   trenchLeaderboard: LeaderboardEntry[];
   cumulativeLeaderboard: LeaderboardEntry[];
   weeklyLeaderboard?: LeaderboardEntry[];
@@ -319,6 +371,7 @@ export type SubmitHideResponse = {
   closestRivals?: RankedRivalPeer[];
   huntInvites?: HuntInviteSummary[];
   counterHunts?: CounterHuntOpportunity[];
+  banterThreads?: RelicBanterThread[];
 };
 
 export type FinishDiveRequest = {
@@ -346,6 +399,69 @@ export type FinishDiveResponse = {
   closestRivals: RankedRivalPeer[];
   huntInvites: HuntInviteSummary[];
   counterHunts: CounterHuntOpportunity[];
+  banterThreads?: RelicBanterThread[];
+};
+
+export type SendBanterReplyRequest = {
+  banterId: string;
+  text: string;
+  postToReddit?: boolean;
+};
+
+export type SendBanterReplyResponse = {
+  type: 'banter-reply';
+  ok: boolean;
+  message: string;
+  commentPosted?: boolean;
+  thread: RelicBanterThread | null;
+  banterThreads: RelicBanterThread[];
+};
+
+export type PostRehideTauntRequest = {
+  trenchId: string;
+  groupId: string;
+  text: string;
+  postToReddit?: boolean;
+};
+
+export type PostRehideTauntResponse = {
+  type: 'rehide-taunt';
+  ok: boolean;
+  message: string;
+  commentPosted?: boolean;
+  notifiedUsers: string[];
+  banterThreads: RelicBanterThread[];
+};
+
+export type StartBanterHuntRequest = {
+  banterId: string;
+};
+
+export type StartBanterHuntResponse = {
+  type: 'start-banter-hunt';
+  ok: boolean;
+  message: string;
+  activeGroup: ActiveGroupSession | null;
+  banterThreads: RelicBanterThread[];
+};
+
+export type GetBanterInboxResponse = {
+  type: 'banter-inbox';
+  banterThreads: RelicBanterThread[];
+  safety: SafetySettings;
+};
+
+export type UpdateSafetyRequest = {
+  action: 'set_quiet' | 'block_user' | 'unblock_user';
+  quietMode?: boolean;
+  username?: string;
+};
+
+export type UpdateSafetyResponse = {
+  type: 'safety-update';
+  ok: boolean;
+  message: string;
+  safety: SafetySettings;
 };
 
 export type UpdateTeaseRequest = {
@@ -399,6 +515,8 @@ export type ReportFoundResponse = {
   completedMatch: boolean;
   readyToRehide?: boolean; // true right after finding the 4th relic -> enters Step 2 (Re-Hide & Ragebait!)
   revealedHider?: RevealedRelicHider | null; // live hider reveal when uncovering another Redditor's relic!
+  revealedBanterId?: string | null; // links the newly left Found-Spot Reveal Bottle to its banter thread
+  banterThreads?: RelicBanterThread[];
   isCounterHunt?: boolean;
   counterHuntBonusPts?: number;
   caughtRivalUsernames?: string[];

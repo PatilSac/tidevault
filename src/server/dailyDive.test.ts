@@ -37,6 +37,8 @@ import {
   selectClosestRankedRivals,
 } from '../shared/huntMatching.ts';
 import {
+  CLASSIC_REDDIT_RAGEBAITS,
+  MAX_DAILY_BANTER_PINGS,
   PLAYFUL_BANTER_PRESETS,
   sanitizeAndScreenUserText,
 } from '../shared/textSafety.ts';
@@ -632,4 +634,14 @@ void test('unreplied nudges expire strictly after 3 newer games while replied ba
     }),
     true
   );
+});
+
+void test('all 15 classic Reddit Casual Humblebrag ragebaits pass safety screening cleanly', () => {
+  assert.equal(CLASSIC_REDDIT_RAGEBAITS.length, 15);
+  assert.ok(MAX_DAILY_BANTER_PINGS >= 5 && MAX_DAILY_BANTER_PINGS <= 6);
+  for (const bait of CLASSIC_REDDIT_RAGEBAITS) {
+    const res = sanitizeAndScreenUserText(bait, 180);
+    assert.equal(res.ok, true, `Classic ragebait MUST pass safety filter: ${bait}`);
+    assert.equal(res.text, bait, `Classic ragebait should not be truncated: ${bait}`);
+  }
 });

@@ -580,6 +580,281 @@ body {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
+/* Clutter-Free Hero Feed Ragebait Card (Start Screen) */
+.splash-bait-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: linear-gradient(150deg, rgba(154, 52, 18, 0.42) 0%, rgba(7, 36, 58, 0.64) 100%);
+  border: 1.5px solid rgba(251, 146, 60, 0.72);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.34);
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease;
+}
+
+.splash-bait-card:hover {
+  transform: translateY(-1px);
+  border-color: #fde047;
+}
+
+.bait-challenger-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.bait-avatar-ring {
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid #fb923c;
+  background: rgba(8, 47, 73, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 12px rgba(251, 146, 60, 0.36);
+}
+
+.bait-avatar-ring img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bait-avatar-ring.sm {
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  border-width: 1.5px;
+}
+
+.bait-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.bait-username {
+  max-width: 100%;
+  font-size: 12.5px;
+  font-weight: 900;
+  color: #fff7ed;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+.bait-time-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.22);
+  border: 1px solid rgba(254, 240, 138, 0.72);
+  color: #fef08a;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.bait-next-btn {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(186, 230, 253, 0.45);
+  background: rgba(8, 34, 54, 0.56);
+  color: #e0f2fe;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bait-next-btn:hover {
+  border-color: #fde047;
+  color: #fde047;
+}
+
+.bait-quote {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.42;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92);
+  transition: opacity 0.24s ease;
+}
+
+.bait-quote.swapping {
+  opacity: 0.22;
+}
+
+/* Clean, Clutter-Free End Screen Card */
+.clean-debrief-card {
+  width: min(460px, 94vw);
+  padding: 20px 20px;
+  gap: 14px;
+  background: linear-gradient(168deg, rgba(4, 24, 42, 0.72) 0%, rgba(2, 14, 28, 0.82) 100%);
+  backdrop-filter: blur(10px) saturate(1.16);
+}
+
+.clean-debrief-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.clean-debrief-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.clean-medal-pill {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  border: 2px solid #041d2e;
+  color: #091522;
+  font-size: 12px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.clean-debrief-titles {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.clean-metrics-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.clean-metric-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 14px 10px;
+  border-radius: 15px;
+  background: rgba(6, 32, 54, 0.62);
+  border: 1.5px solid rgba(103, 232, 249, 0.42);
+  text-align: center;
+}
+
+.clean-metric-box.is-points {
+  border-color: rgba(250, 204, 21, 0.62);
+  background: rgba(78, 42, 10, 0.36);
+}
+
+.clean-metric-label {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #bae6fd;
+}
+
+.clean-metric-box.is-points .clean-metric-label {
+  color: #fde68a;
+}
+
+.clean-metric-value {
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.clean-metric-box.is-points .clean-metric-value {
+  color: #fde047;
+}
+
+.ragebait-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(7, 30, 50, 0.74);
+  border: 1.5px solid rgba(251, 146, 60, 0.64);
+}
+
+.ragebait-drawer.hidden {
+  display: none;
+}
+
+.ragebait-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ragebait-preview-user {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ragebait-shuffle-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ragebait-textarea {
+  width: 100%;
+  resize: none;
+  border-radius: 11px;
+  border: 1px solid rgba(125, 211, 252, 0.46);
+  background: rgba(2, 16, 28, 0.76);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.38;
+  padding: 9px 11px;
+  outline: none;
+}
+
+.ragebait-textarea:focus {
+  border-color: #fde047;
+}
+
+.debrief-clean-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
 /* Readable Personalized Callout Pill */
 .splash-callout-card {
   width: 100%;
@@ -1318,9 +1593,22 @@ body {
     max-width: 420px;
     margin: 0;
     max-height: calc(100% - 12px);
-    padding: 7px 9px;
-    gap: 5px;
+    padding: 9px 11px;
+    gap: 8px;
     justify-content: flex-start;
+  }
+  .splash-bait-card {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+  .bait-avatar-ring {
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+  }
+  .bait-quote {
+    font-size: 12px;
+    line-height: 1.35;
   }
   .splash-callout-card {
     padding: 5px 7px;

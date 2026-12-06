@@ -38,6 +38,16 @@ export type StartupActivityItem = {
   createdAtMs: number;
 };
 
+export type FeedRagebaitEntry = {
+  id: string;
+  username: string;
+  snoovatarUrl?: string | null;
+  seekTimeSec: number;
+  score: number;
+  text: string;
+  createdAtMs: number;
+};
+
 export type OpenGroupSummary = {
   groupId: string;
   groupName: string;
@@ -273,6 +283,7 @@ export type TrenchInitResponse = {
   cumulativeLeaderboard: LeaderboardEntry[];
   weeklyLeaderboard?: LeaderboardEntry[];
   recentActivity?: StartupActivityItem[];
+  feedBaits?: FeedRagebaitEntry[];
   totalPlayersInTrench: number;
   stats: TrenchSummaryStats;
 };
@@ -421,6 +432,7 @@ export type SendBanterReplyResponse = {
   ok: boolean;
   message: string;
   commentPosted?: boolean;
+  dailyBanterRemaining?: number;
   thread: RelicBanterThread | null;
   banterThreads: RelicBanterThread[];
 };
@@ -429,6 +441,8 @@ export type PostRehideTauntRequest = {
   trenchId: string;
   groupId: string;
   text: string;
+  seekTimeSec?: number;
+  score?: number;
   postToReddit?: boolean;
 };
 
@@ -437,6 +451,8 @@ export type PostRehideTauntResponse = {
   ok: boolean;
   message: string;
   commentPosted?: boolean;
+  dailyBanterRemaining?: number;
+  feedBait?: FeedRagebaitEntry | null;
   notifiedUsers: string[];
   banterThreads: RelicBanterThread[];
 };

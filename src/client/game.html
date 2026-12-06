@@ -119,34 +119,33 @@
           <span class="splash-water" id="splash-water-badge">⏳ 3h 59m</span>
         </div>
 
-        <!-- Concise 1-Line Personalized Reddit Callout with Player's Original Snoovatar -->
-        <button class="splash-callout-card" id="splash-callout-card" type="button">
-          <div class="callout-avatar-ring" id="splash-player-avatar"></div>
-          <p class="callout-headline" id="splash-callout-text">
-            Find all 4 hidden relics · re-hide yours &amp; tease the reef 👀
-          </p>
-        </button>
-
-        <!-- Clean Transparent Leaderboard & Weekly Highlight Panel -->
-        <div class="splash-lb-panel" id="splash-rivals-panel">
-          <div class="lb-head-row">
-            <span class="lb-heading">🏆 LEADERBOARD</span>
-            <div class="rivals-switch">
-              <button class="rivals-tab active" id="splash-tab-day" type="button">TODAY</button>
-              <button class="rivals-tab" id="splash-tab-week" type="button">WEEKLY</button>
+        <!-- Clutter-Free Hero Ragebait Card (Player Snoovatar + Name + Clear Time + 15 Classic Reddit Humblebrags!) -->
+        <div class="splash-bait-card" id="splash-bait-card">
+          <div class="bait-challenger-row">
+            <div class="bait-avatar-ring" id="splash-player-avatar"></div>
+            <div class="bait-meta">
+              <span class="bait-username" id="splash-bait-username">Reef Challenger</span>
+              <span class="bait-time-pill" id="splash-bait-time">⏱️ 14.2s CLEAR</span>
             </div>
+            <button
+              class="bait-next-btn"
+              id="splash-bait-next-btn"
+              type="button"
+              title="Next ragebait"
+              aria-label="Next ragebait"
+            >
+              ↻
+            </button>
           </div>
-          <div class="splash-podium" id="splash-podium"></div>
-          <button class="lb-weekly-highlight" id="splash-weekly-highlight" type="button">
-            <span class="hl-avatar" id="hl-champ-avatar"></span>
-            <span class="hl-text" id="hl-champ-text">⭐ Weekly #1 · Claim the throne</span>
-          </button>
+          <p class="bait-quote" id="splash-callout-text">
+            “Tagged this as &quot;Medium&quot; but honestly it's a 3-second find, not sure why the comments are struggling.”
+          </p>
         </div>
 
         <!-- Clean High-CTR Start Button -->
         <button class="splash-launch-btn" id="splash-start-btn" type="button">
           <span class="launch-btn-shine" aria-hidden="true"></span>
-          <span id="splash-start-label">🌊 ENTER THE REEF</span>
+          <span id="splash-start-label">🌊 FIND THEIR RELIC →</span>
         </button>
       </aside>
     </section>
@@ -532,125 +531,67 @@
       </div>
     </div>
 
-    <!-- Post-Match End Screen (Viewport-Locked Tabbed Summary + Pinned Join/Invite Actions — Zero iPhone Scroll!) -->
+    <!-- Clean, Clutter-Free End Screen (Time Taken + Points Earned + Ragebait Others / Dive Again) -->
     <div class="overlay hidden" id="debrief-overlay">
-      <div class="panel-card debrief-card">
-        <div class="debrief-hero">
-          <div class="medal-badge" id="debrief-medal">S</div>
-          <div class="debrief-hero-meta">
-            <div class="debrief-mode-tag" id="debrief-mode-tag">LIVING REEF EXPEDITION COMPLETE</div>
-            <h2 class="debrief-title" id="debrief-title">ALL 4 RELICS FOUND &amp; RE-HIDDEN!</h2>
-            <div class="debrief-score-row">
-              <span class="debrief-score" id="debrief-score">6,240</span>
-              <span class="debrief-pts-lbl">PTS</span>
-              <span class="debrief-best-tag hidden" id="debrief-best-tag">NEW TRENCH BEST!</span>
-            </div>
+      <div class="panel-card debrief-card clean-debrief-card">
+        <div class="clean-debrief-head">
+          <div class="clean-debrief-avatar-wrap">
+            <div class="plunge-diver-ring" id="debrief-diver-avatar"></div>
+            <span class="clean-medal-pill" id="debrief-medal">S</span>
+          </div>
+          <div class="clean-debrief-titles">
+            <div class="debrief-mode-tag" id="debrief-mode-tag">DIVE COMPLETE</div>
+            <h2 class="debrief-title" id="debrief-title">ALL 4 RELICS FOUND &amp; HIDDEN!</h2>
           </div>
         </div>
 
-        <div class="stats-grid">
-          <div class="stat-tile">
-            <span class="stat-k">SEEK</span>
-            <span class="stat-v" id="d-seek">3,420</span>
+        <div class="clean-metrics-grid">
+          <div class="clean-metric-box">
+            <span class="clean-metric-label">⏱️ TIME TAKEN</span>
+            <span class="clean-metric-value" id="d-time">42.6s</span>
           </div>
-          <div class="stat-tile">
-            <span class="stat-k">CRAFT</span>
-            <span class="stat-v" id="d-craft">1,120</span>
-          </div>
-          <div class="stat-tile">
-            <span class="stat-k">DEFENSE</span>
-            <span class="stat-v" id="d-defense">0</span>
-          </div>
-          <div class="stat-tile">
-            <span class="stat-k">TIME</span>
-            <span class="stat-v" id="d-time">64.2s</span>
+          <div class="clean-metric-box is-points">
+            <span class="clean-metric-label">🏆 POINTS EARNED</span>
+            <span class="clean-metric-value" id="debrief-score">6,240</span>
           </div>
         </div>
 
-        <div class="modal-view-tabs" id="debrief-view-tabs">
-          <button class="view-tab-btn active" id="debrief-view-summary" type="button">🎯 SUMMARY</button>
-          <button class="view-tab-btn" id="debrief-view-ranks" type="button">🏆 LEADERBOARD</button>
-        </div>
-
-        <div class="panel-scroll-body">
-          <!-- End Screen Tab 1: Match Summary & Share -->
-          <div class="modal-pane" id="debrief-pane-summary">
-            <div class="debrief-counterhunt-banner hidden" id="debrief-counterhunt-banner">
-              <span id="debrief-counterhunt-text"></span>
-              <button class="mini-btn counterhunt-btn" id="debrief-counterhunt-btn" type="button">⚔️ HUNT NOW</button>
+        <!-- Expandable Ragebait Picker (opens cleanly when clicking "😈 RAGEBAIT OTHERS") -->
+        <div class="ragebait-drawer hidden" id="debrief-ragebait-drawer">
+          <div class="ragebait-preview-head">
+            <div class="ragebait-preview-user">
+              <div class="bait-avatar-ring sm" id="debrief-bait-preview-avatar"></div>
+              <span class="bait-username" id="debrief-bait-preview-name">u/diver</span>
+              <span class="bait-time-pill" id="debrief-bait-preview-time">⏱️ 42.6s</span>
             </div>
-            <p class="debrief-tip" id="debrief-tip"></p>
-            <div class="badges-row" id="debrief-badges"></div>
-            <div class="passport-strip hidden" id="debrief-passport-row"></div>
-            <div class="codex-grid four-cols" id="debrief-codex"></div>
-            <div class="tip-row-wrap hidden" id="debrief-tip-wrap">
-              <span class="composer-lbl">🎭 RATE SNEAKIEST HIDES (+150 PTS TO HIDER):</span>
-              <div class="tip-chips-row" id="debrief-tip-row"></div>
-            </div>
-            <div class="social-composer">
-              <div class="banter-presets-row" id="debrief-banter-presets"></div>
-              <div class="composer-input-row">
-                <input
-                  class="social-input"
-                  id="debrief-quip-input"
-                  type="text"
-                  maxlength="120"
-                  placeholder="Playful taunt for who you cracked &amp; who dives next…"
-                />
-                <button class="mini-btn" id="save-tease-btn" type="button" title="Post playful taunt &amp; notify the original hider">
-                  😈 TAUNT
-                </button>
-                <img class="composer-thumb hidden" id="debrief-media-preview" alt="High-res dive postcard preview" />
-              </div>
-            </div>
-            <div class="honor-banner hidden" id="honor-banner">
-              <span id="honor-text"></span>
-              <button class="mini-btn" id="honor-claim-btn" type="button">EQUIP FLAIR</button>
-            </div>
-          </div>
-
-          <!-- End Screen Tab 2: Clean Leaderboards -->
-          <div class="modal-pane hidden" id="debrief-pane-ranks">
-            <div class="board-section">
-              <div class="board-tabs">
-                <button class="tab-btn active" id="debrief-tab-trench" type="button">🏆 4H TRENCH</button>
-                <button class="tab-btn" id="debrief-tab-cumul" type="button">📈 TODAY</button>
-                <button class="tab-btn" id="debrief-tab-weekly" type="button">👑 WEEKLY</button>
-              </div>
-              <div class="board-head">
-                <span id="board-title">4-HOUR TRENCH LEADERS</span>
-                <span id="board-rank">—</span>
-              </div>
-              <div class="board-list" id="board-list"></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- ALWAYS-PINNED END SCREEN ACTION BAR (Zero scrolling required on iPhone!) -->
-        <div class="modal-pinned-footer debrief-footer-actions">
-          <div class="debrief-primary-row dual-cta">
             <button
-              class="primary-btn debrief-btn-past"
-              id="debrief-hunt-past-btn"
+              class="mini-btn ragebait-shuffle-btn"
+              id="debrief-bait-shuffle-btn"
               type="button"
-              title="Jump back in with past players' hides &amp; open nudges"
+              title="Cycle 15 classic Reddit ragebaits"
             >
-              ⚔️ HUNT PAST HIDES
-            </button>
-            <button
-              class="primary-btn debrief-btn-new"
-              id="next-group-btn"
-              type="button"
-              title="Start a fresh dive with newly joining players"
-            >
-              🌊 DIVE NEW CREW
+              🎲 NEXT BAIT
             </button>
           </div>
-          <div class="debrief-secondary-row">
-            <button class="secondary-btn compact-sec" id="comment-btn" type="button">💬 POST</button>
-            <button class="secondary-btn compact-sec" id="crown-alert-btn" type="button">🔔 ALERTS</button>
-            <button class="secondary-btn compact-sec" id="copy-btn" type="button">📋 COPY</button>
-          </div>
+          <textarea
+            class="ragebait-textarea"
+            id="debrief-quip-input"
+            rows="2"
+            maxlength="180"
+            placeholder="Pick a classic Reddit ragebait or write your own…"
+          ></textarea>
+          <button class="primary-btn debrief-btn-past" id="save-tease-btn" type="button">
+            🔥 POST RAGEBAIT TO START SCREEN
+          </button>
+        </div>
+
+        <div class="debrief-clean-actions">
+          <button class="primary-btn debrief-btn-past" id="debrief-ragebait-toggle-btn" type="button">
+            😈 RAGEBAIT OTHERS
+          </button>
+          <button class="primary-btn debrief-btn-new" id="next-group-btn" type="button">
+            🌊 DIVE AGAIN
+          </button>
         </div>
       </div>
     </div>

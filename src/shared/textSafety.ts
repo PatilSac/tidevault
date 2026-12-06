@@ -1,10 +1,30 @@
+export const MAX_DAILY_BANTER_PINGS = 5;
+
+export const CLASSIC_REDDIT_RAGEBAITS: ReadonlyArray<string> = [
+  'Tagged this as "Medium" but honestly it\'s a 3-second find, not sure why the comments are struggling.',
+  'Found the relic before the map even finished rendering—convinced half of you are playing with your monitors off.',
+  'Genuinely thought this was a tutorial level until I saw people complaining in the thread.',
+  'Made the relic way too obvious on this one, kind of ruined the challenge tbh.',
+  "Downvote if you want, I'm not making the hitbox bigger just because you have bad eyesight.",
+  'Built this map specifically to humble the "I always find it in 5 seconds" crowd.',
+  'Do not click this if you get tilted easily—already had two people DM me accusing me of deleting the relic.',
+  'Put it dead center on purpose so everyone could feel smart today. Somehow still watching people swim past it.',
+  "Didn't even use sonar on this run, just blinked and clicked—wait are you guys actually getting stuck here?",
+  'Almost felt bad hiding it in plain sight, then I checked the average clear time in this thread.',
+  'If you need a red circle for this one, maybe sit the next dive out.',
+  "Was going to pick an actually hard hiding spot, figured I'd go easy on the subreddit today.",
+  "Saw three people swear it wasn't even on the map. Spotted it from the surface while eating lunch.",
+  'Honestly embarrassed how fast I cleared this—please tell me someone hid a real challenge down there.',
+  "Left it basically glowing in the open and y'all are still burning sonar pings on empty rocks.",
+];
+
 export const PLAYFUL_BANTER_PRESETS: ReadonlyArray<{ label: string; text: string }> = [
-  { label: '🐟 Swam past', text: "Swam right past it, didn't you? 🐟" },
-  { label: '😈 Spicier spot', text: 'Moved your stash somewhere way spicier 😈' },
-  { label: '📡 Sonar test', text: "Bet your sonar can't spot where I tucked it now 📡" },
-  { label: '✈️ Check wrecks', text: 'Good luck spotting it without a submarine 🚢' },
-  { label: '👀 Too easy', text: 'Cracked your hiding spot! Try finding mine now 👀' },
-  { label: '🪸 Canyon trap', text: 'Left you a little surprise deep in the canyon 🪸' },
+  { label: '😎 3-sec find', text: CLASSIC_REDDIT_RAGEBAITS[0]! },
+  { label: '🖥️ Monitors off', text: CLASSIC_REDDIT_RAGEBAITS[1]! },
+  { label: '🎓 Tutorial?', text: CLASSIC_REDDIT_RAGEBAITS[2]! },
+  { label: '👀 Too obvious', text: CLASSIC_REDDIT_RAGEBAITS[3]! },
+  { label: '🎯 Humblebrag', text: CLASSIC_REDDIT_RAGEBAITS[5]! },
+  { label: '🔥 Tilted?', text: CLASSIC_REDDIT_RAGEBAITS[6]! },
 ];
 
 export type TextSafetyResult = {

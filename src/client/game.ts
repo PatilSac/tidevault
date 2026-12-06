@@ -128,7 +128,6 @@ const splashBaitUsername = document.getElementById('splash-bait-username');
 const splashBaitTime = document.getElementById('splash-bait-time');
 const splashViewerAvatar = document.getElementById('splash-viewer-avatar');
 const splashViewerName = document.getElementById('splash-viewer-name');
-const splashSpotLine = document.getElementById('splash-spot-line');
 const splashBaitNextBtn = document.getElementById('splash-bait-next-btn');
 const splashCalloutText = document.getElementById('splash-callout-text');
 const splashStartBtn = document.getElementById('splash-start-btn');
@@ -456,7 +455,6 @@ type SplashBaitSlide = {
   username: string;
   snoovatarUrl?: string | null;
   timeLabel: string;
-  spotLine: string;
   quote: string;
   ctaLabel: string;
 };
@@ -542,44 +540,42 @@ function isRecordObj(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null;
 }
 
-function buildViewerSpotHook(params: {
-  viewerUsername: string;
-  challengerName: string;
-  timeSecText: string | null;
-  variantIdx: number;
-}): { spotLine: string; ctaLabel: string } {
-  const hasRealViewer =
-    Boolean(params.viewerUsername) && params.viewerUsername.toLowerCase() !== 'diver';
-  const vShort = hasRealViewer ? `u/${params.viewerUsername}` : 'you';
-  const vLead = hasRealViewer ? `u/${params.viewerUsername}` : 'Hey diver';
-  const cLabel =
-    params.challengerName === 'Reef Challenger' ? 'the top diver' : `u/${params.challengerName}`;
-  const t = params.timeSecText;
+function hashShortSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
 
-  const lines = t
-    ? [
-        `${vLead}, I doubt you can break ${t} — can you do it really?`,
-        `Hey ${vShort} — I hid both relics so far away you can't find them.`,
-        `${vLead}, can you really beat ${cLabel}'s ${t}?`,
-        `Bet ${vShort} burns every sonar ping and still misses them.`,
-        `${vLead}, ${cLabel} cleared both in ${t} — still scrolling?`,
-        `Think you've got sharper eyes than ${cLabel}, ${vShort}? Prove it.`,
-      ]
-    : [
-        `Hey ${vShort} — I hid both relics so far away you can't find them.`,
-        `${vLead}, I doubt you can beat ${cLabel} — can you do it really?`,
-        `Bet ${vShort} burns every sonar ping and still misses them.`,
-        `Think you've got sharper eyes than ${cLabel}, ${vShort}? Prove it.`,
-      ];
+function pickRealisticRecordSec(seed: number): number {
+  return 90 + (Math.abs(seed) % 41); // Realistic 90s..130s reef clear time
+}
 
-  const spotLine = lines[Math.abs(params.variantIdx) % lines.length]!;
-  const ctaLabel =
-    hasRealViewer && params.viewerUsername.length <= 13
-      ? `😈 PROVE THEM WRONG, u/${params.viewerUsername} →`
-      : t
-        ? `😈 BEAT ${t} RIGHT NOW →`
-        : `😈 PROVE THEM WRONG →`;
-  return { spotLine, ctaLabel };
+function buildShortScrollBait(recordSec: number, variantIdx: number): string {
+  const shortBaits = [
+    `Cleared in ${recordSec}s. Bet you can't.`,
+    `Hid both deep. You won't find them.`,
+    `${recordSec}s flat. Playing with monitors off?`,
+    `Too easy. Beat ${recordSec}s if you can.`,
+    `Thought this was a tutorial tbh.`,
+    `${recordSec}s clear. Still scrolling past?`,
+    `Bet you burn every sonar and miss.`,
+    `Made it obvious. Still faster than you.`,
+    `Don't click if you tilt easily.`,
+    `3 players swore it wasn't on the map.`,
+    `Left it in plain sight. Good luck.`,
+    `Need a red circle for this one?`,
+  ];
+  return shortBaits[Math.abs(variantIdx) % shortBaits.length]!;
+}
+
+function trimShortBaitQuote(raw: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 76) return clean;
+  const cut = clean.slice(0, 73).replace(/\s+\S*$/, '');
+  return `${cut}…`;
 }
 
 function showCallout(message: string, durationMs = 2600): void {
@@ -811,15 +807,10 @@ function renderCurrentSplashBait(animate = false): void {
   const apply = (): void => {
     renderSnooAvatarInto(splashPlayerAvatar, slide.snoovatarUrl ?? null, slide.username);
     if (splashBaitUsername) {
-      splashBaitUsername.textContent =
-        slide.username === 'Reef Challenger' ? slide.username : `u/${slide.username}`;
+      splashBaitUsername.textContent = slide.username.replace(/^u\//i, '');
     }
     if (splashBaitTime) {
       splashBaitTime.textContent = slide.timeLabel;
-    }
-    if (splashSpotLine) {
-      splashSpotLine.textContent = slide.spotLine;
-      splashSpotLine.classList.remove('swapping');
     }
     if (splashCalloutText) {
       splashCalloutText.textContent = `“${slide.quote}”`;
@@ -831,7 +822,6 @@ function renderCurrentSplashBait(animate = false): void {
   };
   if (animate && splashCalloutText) {
     splashCalloutText.classList.add('swapping');
-    splashSpotLine?.classList.add('swapping');
     window.setTimeout(apply, 200);
   } else {
     apply();
@@ -1056,35 +1046,35 @@ function renderSplashIdentityAndHooks(params: {
 }): void {
   const { dive, player, snoovatarUrl, trenchBoard, dailyBoard } = params;
 
-  const displayName =
-    player.username && player.username !== 'diver' ? `u/${player.username}` : 'diver';
+  const cleanViewerName =
+    player.username && player.username !== 'diver'
+      ? player.username.replace(/^u\//i, '')
+      : 'You';
 
-  // 1. Current scrolling viewer's original Reddit Snoovatar in scuba diver, dive guide, AND right side of VS ragebait card!
+  // 1. Current scrolling viewer's original Reddit Snoovatar in scuba diver, dive guide, AND right large circle!
   renderSnooAvatarInto(splashDiverAvatar, snoovatarUrl, player.username);
   renderSnooAvatarInto(plungeDiverAvatar, snoovatarUrl, player.username);
   renderSnooAvatarInto(splashViewerAvatar, snoovatarUrl, player.username);
   if (splashDiverNametag) {
-    splashDiverNametag.textContent = displayName;
+    splashDiverNametag.textContent = cleanViewerName;
   }
   if (splashViewerName) {
-    splashViewerName.textContent = displayName;
+    splashViewerName.textContent = cleanViewerName;
   }
 
-  // 2. Build clutter-free On-The-Spot VS Ragebait Deck:
-  //    Priority 1: Incoming rival nudge directly calling out this viewer
-  //    Priority 2: Real players who clicked "😈 RAGEBAIT OTHERS" (their Snoovatar + name + time VS the scrolling viewer!)
-  //    Priority 3: Best players on the board (rotating top divers' names & avatars!) paired with on-the-spot hooks & 15 Classic Reddit Humblebrags!
+  // 2. Build unmistakable 2-Portrait VS Ragebait Deck:
+  //    ONE short punchy bait line + realistic 90s-130s record matched in BOTH portrait badge & Dive CTA!
   const deck: SplashBaitSlide[] = [];
   const topBanterNudge = getActionableBanterNudges()[0] ?? null;
   const meLower = (player.username || '').toLowerCase();
+  const baseSeed = dive.seed >>> 0;
 
   if (safetySettings.quietMode) {
     deck.push({
-      username: player.username || 'Reef Challenger',
+      username: cleanViewerName,
       snoovatarUrl,
       timeLabel: '🧘 QUIET',
-      spotLine: 'Quiet Reef is ON — find & hide both relics at your own pace.',
-      quote: 'Solo exploration active — turn off Quiet Reef anytime in Safety.',
+      quote: 'Quiet Reef ON — find & hide both relics at your own pace.',
       ctaLabel: '🧘 ENTER QUIET REEF →',
     });
   } else {
@@ -1093,23 +1083,19 @@ function renderSplashIdentityAndHooks(params: {
       const leaderMatch = [...dailyBoard, ...trenchBoard].find(
         (l) => l.username.toLowerCase() === topBanterNudge.finderUsername.toLowerCase()
       );
-      const viewerLabel =
-        player.username && player.username !== 'diver' ? `u/${player.username}` : 'Hey diver';
-      const fName =
-        topBanterNudge.finderUsername.length <= 12
-          ? `u/${topBanterNudge.finderUsername}`
-          : 'THEM';
+      const nudgeSec = pickRealisticRecordSec(baseSeed ^ hashShortSeed(topBanterNudge.banterId));
       deck.push({
         username: topBanterNudge.finderUsername,
         snoovatarUrl: leaderMatch?.snoovatarUrl ?? null,
-        timeLabel: `😈 HID ${art.emoji}`,
-        spotLine: `${viewerLabel}, u/${topBanterNudge.finderUsername} moved your ${art.shortName} — can you really find it?`,
-        quote: topBanterNudge.finderTaunt || CLASSIC_REDDIT_RAGEBAITS[0]!,
-        ctaLabel: `😈 PROVE ${fName} WRONG →`,
+        timeLabel: `⏱️ ${nudgeSec}s`,
+        quote: topBanterNudge.finderTaunt
+          ? trimShortBaitQuote(topBanterNudge.finderTaunt)
+          : `Moved your ${art.emoji} ${art.shortName}. Bet you can't find it.`,
+        ctaLabel: `😈 BEAT ${nudgeSec}s · DIVE NOW →`,
       });
     }
 
-    // Real players who chose Ragebait = Yes at the end of a dive (prefer other players first so viewer isn't pitted against themselves!)
+    // Real players who chose Ragebait = Yes at the end of a dive (prefer other players first)
     const sortedBaits = [...feedBaits].sort((a, b) => {
       const aSelf = a.username.toLowerCase() === meLower ? 1 : 0;
       const bSelf = b.username.toLowerCase() === meLower ? 1 : 0;
@@ -1117,28 +1103,20 @@ function renderSplashIdentityAndHooks(params: {
     });
     for (let idx = 0; idx < sortedBaits.length; idx++) {
       const fb = sortedBaits[idx]!;
-      const timeSecText = fb.seekTimeSec > 0 ? `${fb.seekTimeSec.toFixed(1)}s` : null;
-      const hook = buildViewerSpotHook({
-        viewerUsername: player.username,
-        challengerName: fb.username,
-        timeSecText,
-        variantIdx: idx,
-      });
+      const recordSec =
+        fb.seekTimeSec >= 30
+          ? Math.round(fb.seekTimeSec)
+          : pickRealisticRecordSec(baseSeed ^ hashShortSeed(`${fb.id}:${idx}`));
       deck.push({
         username: fb.username,
         snoovatarUrl: fb.snoovatarUrl ?? null,
-        timeLabel: timeSecText
-          ? `⏱️ ${timeSecText}`
-          : fb.score > 0
-            ? `🏆 ${fb.score.toLocaleString()}`
-            : '😈 HID 2',
-        spotLine: hook.spotLine,
-        quote: fb.text,
-        ctaLabel: hook.ctaLabel,
+        timeLabel: `⏱️ ${recordSec}s`,
+        quote: trimShortBaitQuote(fb.text || buildShortScrollBait(recordSec, idx)),
+        ctaLabel: `😈 BEAT ${recordSec}s · DIVE NOW →`,
       });
     }
 
-    // Rotate our best players on today's & weekly boards so the scrolling viewer gets called out by top divers!
+    // Rotate best players on today's & weekly boards with short punchy ragebaits + realistic 90s-130s times!
     const topPoolRaw = [...dailyBoard, ...weeklyLeaderboard, ...trenchBoard].filter(
       (entry, index, arr) =>
         entry.username &&
@@ -1148,28 +1126,17 @@ function renderSplashIdentityAndHooks(params: {
     const otherTopPlayers = topPoolRaw.filter((e) => e.username.toLowerCase() !== meLower);
     const challengerPool = otherTopPlayers.length > 0 ? otherTopPlayers : topPoolRaw;
 
-    const baseSeed = dive.seed >>> 0;
-    const needed = Math.max(4, CLASSIC_REDDIT_RAGEBAITS.length - deck.length);
-    for (let i = 0; i < needed && deck.length < 15; i++) {
-      const bait = CLASSIC_REDDIT_RAGEBAITS[(baseSeed + i) % CLASSIC_REDDIT_RAGEBAITS.length]!;
+    const needed = Math.max(6, 12 - deck.length);
+    for (let i = 0; i < needed && deck.length < 12; i++) {
       const topPick = challengerPool.length > 0 ? challengerPool[i % challengerPool.length]! : null;
-      const sampleSec = `${(11.4 + ((baseSeed + i * 7) % 22) * 0.8).toFixed(1)}s`;
-      const cName = topPick ? topPick.username : 'Reef Challenger';
-      const hook = buildViewerSpotHook({
-        viewerUsername: player.username,
-        challengerName: cName,
-        timeSecText: sampleSec,
-        variantIdx: deck.length + i,
-      });
+      const recordSec = pickRealisticRecordSec(baseSeed + i * 11);
+      const cName = topPick ? topPick.username : 'Reef Rival';
       deck.push({
         username: cName,
         snoovatarUrl: topPick ? topPick.snoovatarUrl ?? null : null,
-        timeLabel: topPick
-          ? `🏆 ${topPick.score.toLocaleString()} PTS`
-          : `⏱️ ${sampleSec}`,
-        spotLine: hook.spotLine,
-        quote: bait,
-        ctaLabel: hook.ctaLabel,
+        timeLabel: `⏱️ ${recordSec}s`,
+        quote: buildShortScrollBait(recordSec, baseSeed + i),
+        ctaLabel: `😈 BEAT ${recordSec}s · DIVE NOW →`,
       });
     }
   }

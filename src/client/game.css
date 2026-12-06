@@ -530,7 +530,7 @@ body {
   position: relative;
   z-index: 4;
   pointer-events: auto;
-  width: clamp(238px, 28vw, 298px);
+  width: clamp(256px, 30vw, 316px);
   max-height: calc(100% - 12px);
   margin: 6px 0 6px 6px;
   background: linear-gradient(
@@ -580,17 +580,18 @@ body {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
-/* Clutter-Free Hero Feed Ragebait Card (Start Screen) */
+/* Bold, Clutter-Free Hero Feed Ragebait Card (2 Large Circular Portraits + 1 Punchy Bait Line) */
 .splash-bait-card {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 12px 13px;
-  border-radius: 14px;
-  background: linear-gradient(150deg, rgba(154, 52, 18, 0.42) 0%, rgba(7, 36, 58, 0.64) 100%);
-  border: 1.5px solid rgba(251, 146, 60, 0.72);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.34);
+  align-items: center;
+  gap: 11px;
+  padding: 14px 12px 13px;
+  border-radius: 16px;
+  background: linear-gradient(155deg, rgba(154, 52, 18, 0.44) 0%, rgba(7, 36, 58, 0.68) 100%);
+  border: 1.5px solid rgba(251, 146, 60, 0.78);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.36);
   cursor: pointer;
   transition: transform 0.14s ease, border-color 0.16s ease;
 }
@@ -600,69 +601,92 @@ body {
   border-color: #fde047;
 }
 
-.bait-vs-row {
+.bait-duel-row {
+  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  justify-content: center;
+  gap: 10px;
   min-width: 0;
 }
 
-.bait-side {
+.bait-fighter {
   flex: 1 1 0;
   min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.bait-side.is-viewer {
-  justify-content: flex-end;
-}
-
-.bait-side-meta {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
+  align-items: center;
+  gap: 8px;
 }
 
-.bait-side-meta.is-right {
-  align-items: flex-end;
-  text-align: right;
+.bait-portrait-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 6px;
+}
+
+.bait-portrait-wrap.is-called-out::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  right: -5px;
+  bottom: 1px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.75);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.55);
+  animation: calledOutPulse 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes calledOutPulse {
+  0%, 100% {
+    transform: scale(0.98);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.07);
+    opacity: 0.35;
+  }
 }
 
 .bait-vs-pill {
   flex: 0 0 auto;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #f97316, #facc15);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 16px;
+  background: linear-gradient(135deg, #f97316 0%, #facc15 100%);
   color: #1c1917;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 900;
-  letter-spacing: 0.06em;
-  box-shadow: 0 0 10px rgba(251, 146, 60, 0.55);
+  letter-spacing: 0.05em;
+  border: 2px solid #fef08a;
+  box-shadow: 0 0 14px rgba(251, 146, 60, 0.72);
 }
 
 .bait-avatar-ring {
-  flex: 0 0 38px;
-  width: 38px;
-  height: 38px;
+  flex: 0 0 76px;
+  width: 76px;
+  height: 76px;
   border-radius: 50%;
   overflow: hidden;
-  border: 2px solid #fb923c;
-  background: rgba(8, 47, 73, 0.78);
+  border: 3px solid #fb923c;
+  background: rgba(8, 47, 73, 0.85);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 0 12px rgba(251, 146, 60, 0.36);
+  box-shadow: 0 0 18px rgba(251, 146, 60, 0.45);
 }
 
 .bait-avatar-ring.is-viewer-ring {
   border-color: #38bdf8;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+  box-shadow: 0 0 20px rgba(56, 189, 248, 0.62);
 }
 
 .bait-avatar-ring img {
@@ -679,27 +703,50 @@ body {
   border-width: 1.5px;
 }
 
-.bait-viewer-tag {
-  font-size: 8.5px;
+.bait-rim-badge {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
   font-weight: 900;
-  letter-spacing: 0.09em;
-  color: #67e8f9;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+}
+
+.bait-rim-badge.is-record {
+  background: linear-gradient(135deg, #f59e0b, #fde047);
+  color: #1c1917;
+  border: 1.5px solid #fef9c3;
+}
+
+.bait-rim-badge.is-you {
+  background: linear-gradient(135deg, #22d3ee, #38bdf8);
+  color: #031d2b;
+  border: 1.5px solid #e0f2fe;
 }
 
 .bait-username {
-  max-width: 100%;
-  font-size: 11.5px;
-  font-weight: 900;
-  color: #fff7ed;
+  max-width: 108px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: rgba(255, 247, 237, 0.86);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-align: center;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
 .bait-username.is-viewer-name {
-  color: #e0f2fe;
+  color: #bae6fd;
 }
 
 .bait-time-pill {
@@ -715,23 +762,6 @@ body {
   letter-spacing: 0.03em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.bait-spot-line {
-  font-size: 12.5px;
-  font-weight: 900;
-  line-height: 1.3;
-  color: #fef08a;
-  background: rgba(251, 146, 60, 0.2);
-  border: 1px solid rgba(253, 224, 71, 0.52);
-  border-radius: 9px;
-  padding: 6px 9px;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.88);
-  transition: opacity 0.22s ease;
-}
-
-.bait-spot-line.swapping {
-  opacity: 0.22;
 }
 
 .bait-next-btn {
@@ -757,12 +787,18 @@ body {
 }
 
 .bait-quote {
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.38;
-  color: #f8fafc;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92);
-  transition: opacity 0.24s ease;
+  width: 100%;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1.32;
+  color: #fef08a;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.94);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  transition: opacity 0.22s ease;
 }
 
 .bait-quote.swapping {
@@ -1663,21 +1699,22 @@ body {
     justify-content: flex-start;
   }
   .splash-bait-card {
-    padding: 9px 10px;
-    gap: 6px;
+    padding: 11px 10px 10px;
+    gap: 8px;
   }
   .bait-avatar-ring {
-    flex: 0 0 32px;
-    width: 32px;
-    height: 32px;
+    flex: 0 0 66px;
+    width: 66px;
+    height: 66px;
   }
-  .bait-spot-line {
-    font-size: 11.5px;
-    padding: 5px 8px;
+  .bait-vs-pill {
+    width: 30px;
+    height: 30px;
+    font-size: 10px;
   }
   .bait-quote {
-    font-size: 11.5px;
-    line-height: 1.32;
+    font-size: 13px;
+    line-height: 1.28;
   }
   .splash-callout-card {
     padding: 5px 7px;

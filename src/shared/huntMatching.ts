@@ -275,3 +275,26 @@ export function isUnrepliedNudgeExpired(params: {
   }
   return false;
 }
+
+/**
+ * Formats how long a hidden relic survived unbeaten before its very first crack
+ * (used for the once-a-day 1st-find notification to the original hider).
+ */
+export function formatUnbeatenDuration(
+  placedAtMs: number | null | undefined,
+  nowMs: number
+): string {
+  if (!placedAtMs || !Number.isFinite(placedAtMs) || nowMs <= placedAtMs) return '';
+  const diffSec = Math.floor((nowMs - placedAtMs) / 1000);
+  if (diffSec < 60) return '';
+  const totalMin = Math.floor(diffSec / 60);
+  if (totalMin < 60) return ` after ${totalMin}m unbeaten`;
+  const hrs = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  if (hrs < 24) {
+    return remMin > 0 ? ` after ${hrs}h ${remMin}m unbeaten` : ` after ${hrs}h unbeaten`;
+  }
+  const days = Math.floor(hrs / 24);
+  const remHrs = hrs % 24;
+  return remHrs > 0 ? ` after ${days}d ${remHrs}h unbeaten` : ` after ${days}d unbeaten`;
+}

@@ -32,6 +32,7 @@ import { evaluateExceptionalHonors } from '../shared/honors.ts';
 import {
   evaluateHuntInviteState,
   findPendingCounterHuntSeats,
+  formatUnbeatenDuration,
   getSeatHideVersion,
   isUnrepliedNudgeExpired,
   selectClosestRankedRivals,
@@ -644,4 +645,18 @@ void test('all 15 classic Reddit Casual Humblebrag ragebaits pass safety screeni
     assert.equal(res.ok, true, `Classic ragebait MUST pass safety filter: ${bait}`);
     assert.equal(res.text, bait, `Classic ragebait should not be truncated: ${bait}`);
   }
+});
+
+void test('unbeaten relic survival duration formats cleanly for 1st-find notification', () => {
+  const base = 1_700_000_000_000;
+  assert.equal(formatUnbeatenDuration(base, base + 40_000), '');
+  assert.equal(formatUnbeatenDuration(base, base + 42 * 60_000), ' after 42m unbeaten');
+  assert.equal(
+    formatUnbeatenDuration(base, base + (6 * 60 + 15) * 60_000),
+    ' after 6h 15m unbeaten'
+  );
+  assert.equal(
+    formatUnbeatenDuration(base, base + (2 * 24 + 5) * 60 * 60_000),
+    ' after 2d 5h unbeaten'
+  );
 });

@@ -50,6 +50,7 @@ import {
 import {
   evaluateHuntInviteState,
   findPendingCounterHuntSeats,
+  formatUnbeatenDuration,
   getSeatHideVersion,
   isUnrepliedNudgeExpired,
   selectClosestRankedRivals,
@@ -498,16 +499,34 @@ async function saveRelicToPersistentVault(record: PersistentRelicRecord): Promis
   }
 }
 
-async function markVaultRelicFound(kind: ArtifactKind, relicId: string): Promise<void> {
+async function markVaultRelicFound(
+  kind: ArtifactKind,
+  relicId: string
+): Promise<{ wasFirstFind: boolean; placedAtMs: number | null; findsCount: number }> {
   const vaultKey = `tv:vault:relics:${kind}`;
   try {
     const raw = await redis.hGet(vaultKey, relicId);
-    if (!raw) return;
+    if (!raw) return { wasFirstFind: false, placedAtMs: null, findsCount: 0 };
     const parsed = JSON.parse(raw) as PersistentRelicRecord;
-    parsed.findsCount = (Number(parsed.findsCount) || 0) + 1;
+    const prevFinds = Number(parsed.findsCount) || 0;
+    const nextFinds = prevFinds + 1;
+    parsed.findsCount = nextFinds;
     await redis.hSet(vaultKey, { [relicId]: JSON.stringify(parsed) });
+    let wasFirstFind = false;
+    if (prevFinds === 0) {
+      const firstLock = await redis.set(`tv:relic_first_find:${relicId}`, '1', {
+        nx: true,
+        expiration: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      });
+      wasFirstFind = firstLock === 'OK';
+    }
+    return {
+      wasFirstFind,
+      placedAtMs: typeof parsed.placedAtMs === 'number' ? parsed.placedAtMs : null,
+      findsCount: nextFinds,
+    };
   } catch {
-    // Non-fatal vault count update
+    return { wasFirstFind: false, placedAtMs: null, findsCount: 0 };
   }
 }
 
@@ -4566,20 +4585,26 @@ api.post('/group/found', async (c) => {
         }
 
         if (!wasAlreadyFound && targetMeta?.hiderUsername) {
+          let firstFindInfo: {
+            wasFirstFind: boolean;
+            placedAtMs: number | null;
+            findsCount: number;
+          } | null = null;
           if (targetMeta.relicId) {
-            void markVaultRelicFound(targetPlacement.kind, targetMeta.relicId).catch(() => {});
+            firstFindInfo = await markVaultRelicFound(targetPlacement.kind, targetMeta.relicId);
             void redis
               .hSet(`tv:urelicsdone:${userKey}`, { [targetMeta.relicId]: '1' })
               .catch(() => {});
           }
-          // Silently credit original hider's Defense points on leaderboard (Challenge nudge only raises once re-hidden!)
+          // Credit original hider's Defense points on leaderboard
+          let defenseAward = 0;
           if (
             targetMeta.hiderUserKey &&
             targetMeta.hiderUserKey !== userKey &&
             !mySeat.awardedDefenseToSeats.includes(targetIdx)
           ) {
             mySeat.awardedDefenseToSeats.push(targetIdx);
-            const defenseAward = computeSingleSeekDefenseAward(elapsedSec, pings);
+            defenseAward = computeSingleSeekDefenseAward(elapsedSec, pings);
             void updatePlayerScoreBoards({
               trenchId: group.trenchId,
               dateKey: dive.dateKey,
@@ -4591,6 +4616,38 @@ api.post('/group/found', async (c) => {
               medal: 'C',
               groupsCompletedIncrement: 0,
             }).catch(() => {});
+          }
+          // "Someone finally cracked your unbeaten relic" — STRICTLY 1st find only & capped at 1/day per hider!
+          if (
+            firstFindInfo?.wasFirstFind &&
+            isRedditPostId(postId) &&
+            targetMeta.hiderUserKey &&
+            targetMeta.hiderUserKey !== userKey
+          ) {
+            const hiderKey = targetMeta.hiderUserKey;
+            const dailyFirstCrackKey = `tv:notif_first_crack:${trench.dateKey}:${hiderKey}`;
+            const survivedText = formatUnbeatenDuration(
+              firstFindInfo.placedAtMs ?? targetMeta.placedAtMs,
+              nowMs
+            );
+            const defPart = defenseAward > 0 ? ` (+${defenseAward} defense pts)` : '';
+            void (async () => {
+              const lock = await redis.set(dailyFirstCrackKey, '1', {
+                nx: true,
+                expiration: new Date(Date.now() + 36 * 60 * 60 * 1000),
+              });
+              if (lock !== 'OK') return;
+              await maybeNotifyHider({
+                postId,
+                groupId: group.groupId,
+                targetUserKey: hiderKey,
+                senderUsername: username,
+                kindTag: `first_crack_${targetMeta.relicId ?? targetIdx}`,
+                title: `💥 u/${username} finally cracked your unbeaten ${artDef.emoji}!`,
+                body: `u/${username} found your hidden ${artDef.emoji} ${artDef.shortName}${survivedText}${defPart} — dive back in to see where they stash it next!`,
+                directPostLink: true,
+              });
+            })().catch(() => {});
           }
         }
       }

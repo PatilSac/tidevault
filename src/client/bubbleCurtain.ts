@@ -257,11 +257,11 @@ export function createBubblePlungeCurtain(
 
     const veilAlpha = mode === 'clearing' ? Math.pow(Math.max(0, curtainAlpha), 1.35) : curtainAlpha;
 
-    // 1. Biome-matched smooth underwater scatter backdrop (blends seamlessly into the 3D WebGL sea!)
+    // 1. Biome-matched translucent underwater scatter veil so the ocean & rising bubbles remain visible while loading!
     if (veilAlpha > 0.004) {
       const [cTop, cMid, cDeep] = BIOME_VEIL_STOPS[activeBiome];
       ctx.save();
-      ctx.globalAlpha = veilAlpha;
+      ctx.globalAlpha = veilAlpha * 0.48;
 
       const bg = ctx.createLinearGradient(0, 0, 0, height);
       bg.addColorStop(0, cTop);

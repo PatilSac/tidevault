@@ -210,26 +210,26 @@
             <span class="insights-status-dot" id="insights-status-dot"></span>
             <span class="plunge-status" id="loading-stage">Plunging beneath the waves…</span>
           </div>
-          <div class="insights-cta-row" id="insights-cta-row">
+          <div class="insights-cta-row single-cta" id="insights-cta-row">
             <button
-              class="insights-ready-btn insights-btn-past loading-pending"
+              class="insights-ready-btn insights-btn-past loading-pending hidden"
               id="insights-hunt-past-btn"
               type="button"
               disabled
               title="Hunt relics hidden by past players &amp; ongoing nudges"
             >
-              <span class="cta-main" id="insights-past-main">⏳ LOADING REEF…</span>
+              <span class="cta-main" id="insights-past-main">⚔️ HUNT PAST HIDES</span>
               <span class="cta-sub" id="insights-past-sub">Past hides &amp; nudges</span>
             </button>
             <button
-              class="insights-ready-btn insights-btn-new loading-pending"
+              class="insights-ready-btn insights-btn-new is-solo-primary loading-pending"
               id="insights-dive-new-btn"
               type="button"
               disabled
-              title="Start a fresh dive with newly joining players"
+              title="Dive into the 3D coral canyon"
             >
-              <span class="cta-main" id="insights-new-main">⏳ LOADING…</span>
-              <span class="cta-sub" id="insights-new-sub">Fresh reef &amp; divers</span>
+              <span class="cta-main" id="insights-new-main">⏳ LOADING REEF…</span>
+              <span class="cta-sub" id="insights-new-sub">Find 4 hidden relics &amp; stash yours</span>
             </button>
           </div>
         </div>
@@ -249,25 +249,25 @@
             >
               🌊 REEF HUNT
             </button>
-            <button class="hud-tile-btn tile-squad" id="squad-btn" type="button" title="Relic Nudges, Banter & Safety">
+            <button class="hud-tile-btn tile-squad" id="squad-btn" type="button" title="Relic Nudges, Banter &amp; Safety" aria-label="Nudges and Safety">
               <span class="hud-tile-ico" aria-hidden="true">💬</span>
-              <span class="hud-tile-lbl">NUDGES</span>
+              <span class="hud-tile-lbl"></span>
             </button>
-            <button class="hud-tile-btn tile-ranks" id="lobby-btn" type="button" title="Leaderboards">
+            <button class="hud-tile-btn tile-ranks" id="lobby-btn" type="button" title="Leaderboards" aria-label="Leaderboards">
               <span class="hud-tile-ico" aria-hidden="true">🏆</span>
-              <span class="hud-tile-lbl">RANKS</span>
+              <span class="hud-tile-lbl"></span>
             </button>
-            <button class="hud-tile-btn tile-guide" id="help-btn" type="button" title="Dive Guide & Artifacts">
+            <button class="hud-tile-btn tile-guide" id="help-btn" type="button" title="Dive Guide &amp; Artifacts" aria-label="Dive Guide">
               <span class="hud-tile-ico" aria-hidden="true">❓</span>
-              <span class="hud-tile-lbl">GUIDE</span>
+              <span class="hud-tile-lbl"></span>
             </button>
-            <button class="hud-tile-btn tile-music is-off" id="music-btn" type="button" title="Ocean Music Muted — tap to turn music on (B)">
+            <button class="hud-tile-btn tile-music is-off has-badge" id="music-btn" type="button" title="Ocean Music Muted — tap to turn music on (B)" aria-label="Toggle Ocean Music">
               <span class="hud-tile-ico" aria-hidden="true">🎵</span>
-              <span class="hud-tile-lbl">OFF</span>
+              <span class="hud-tile-lbl">✕</span>
             </button>
-            <button class="hud-tile-btn tile-sound" id="mute-btn" type="button" title="Toggle All Sound (M)">
+            <button class="hud-tile-btn tile-sound" id="mute-btn" type="button" title="Toggle All Sound (M)" aria-label="Toggle All Sound">
               <span class="hud-tile-ico" aria-hidden="true">🔊</span>
-              <span class="hud-tile-lbl">SOUND</span>
+              <span class="hud-tile-lbl"></span>
             </button>
           </div>
 
@@ -628,8 +628,23 @@
 
         <!-- ALWAYS-PINNED END SCREEN ACTION BAR (Zero scrolling required on iPhone!) -->
         <div class="modal-pinned-footer debrief-footer-actions">
-          <div class="debrief-primary-row single-cta">
-            <button class="primary-btn" id="next-group-btn" type="button">🌊 DIVE AGAIN</button>
+          <div class="debrief-primary-row dual-cta">
+            <button
+              class="primary-btn debrief-btn-past"
+              id="debrief-hunt-past-btn"
+              type="button"
+              title="Jump back in with past players' hides &amp; open nudges"
+            >
+              ⚔️ HUNT PAST HIDES
+            </button>
+            <button
+              class="primary-btn debrief-btn-new"
+              id="next-group-btn"
+              type="button"
+              title="Start a fresh dive with newly joining players"
+            >
+              🌊 DIVE NEW CREW
+            </button>
           </div>
           <div class="debrief-secondary-row">
             <button class="secondary-btn compact-sec" id="comment-btn" type="button">💬 POST</button>

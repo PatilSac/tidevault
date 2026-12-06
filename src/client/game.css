@@ -926,8 +926,8 @@ body {
 
 .loading-overlay.insights-ready {
   z-index: 45;
-  background: rgba(2, 14, 26, 0.54);
-  backdrop-filter: blur(5px);
+  background: rgba(2, 14, 28, 0.22);
+  backdrop-filter: blur(2px);
   pointer-events: auto;
 }
 
@@ -943,17 +943,18 @@ body {
   position: relative;
   z-index: 2;
   pointer-events: auto;
-  width: min(532px, 95vw);
+  width: min(624px, 95vw);
   max-height: 100%;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 14px 16px;
-  border-radius: 20px;
-  background: linear-gradient(168deg, rgba(4, 24, 42, 0.95) 0%, rgba(2, 14, 28, 0.98) 100%);
-  border: 1.5px solid rgba(103, 232, 249, 0.52);
-  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.65);
+  gap: 11px;
+  padding: 18px 20px;
+  border-radius: 22px;
+  background: linear-gradient(168deg, rgba(4, 24, 42, 0.44) 0%, rgba(2, 14, 28, 0.56) 100%);
+  backdrop-filter: blur(7px) saturate(1.16);
+  border: 1.5px solid rgba(103, 232, 249, 0.58);
+  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.38);
   animation: insightsFadeIn 0.24s ease-out both;
 }
 
@@ -1021,8 +1022,8 @@ body {
 .insights-artifacts {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 7px;
-  min-height: 86px;
+  gap: 8px;
+  min-height: 92px;
 }
 
 .insight-art-chip {
@@ -1031,11 +1032,12 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 7px 4px 6px;
-  border-radius: 12px;
-  background: rgba(7, 32, 52, 0.84);
-  border: 1.5px solid rgba(103, 232, 249, 0.34);
+  padding: 8px 4px 7px;
+  border-radius: 13px;
+  background: rgba(6, 30, 52, 0.48);
+  border: 1.5px solid rgba(103, 232, 249, 0.38);
   text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 
 .insight-art-chip.is-mine {
@@ -1070,8 +1072,8 @@ body {
 }
 
 .insight-art-svg {
-  width: 46px;
-  height: 46px;
+  width: 50px;
+  height: 50px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1084,7 +1086,7 @@ body {
 }
 
 .insight-art-name {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 800;
   color: #f8fafc;
   line-height: 1.15;
@@ -1093,26 +1095,27 @@ body {
 .insights-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .insight-tile {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 11px;
-  border-radius: 13px;
-  background: rgba(8, 34, 56, 0.82);
-  border: 1px solid rgba(103, 232, 249, 0.30);
+  gap: 11px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: rgba(6, 30, 52, 0.50);
+  border: 1px solid rgba(103, 232, 249, 0.34);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 
 .insight-tile.insight-warn {
-  border-color: rgba(250, 204, 21, 0.58);
-  background: rgba(78, 38, 8, 0.48);
+  border-color: rgba(250, 204, 21, 0.62);
+  background: rgba(78, 38, 8, 0.42);
 }
 
 .insight-ico {
-  font-size: 24px;
+  font-size: 26px;
   line-height: 1.05;
   flex-shrink: 0;
   margin-top: 1px;
@@ -1126,17 +1129,17 @@ body {
 }
 
 .insight-copy strong {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 900;
   letter-spacing: 0.03em;
   color: #ffffff;
 }
 
 .insight-copy span {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: #d4f1ff;
-  line-height: 1.36;
+  color: #e0f6ff;
+  line-height: 1.38;
 }
 
 .insight-copy b {
@@ -1150,13 +1153,14 @@ body {
   justify-content: space-around;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 9px 14px;
   border-radius: 12px;
-  background: rgba(8, 40, 62, 0.78);
-  border: 1px solid rgba(125, 211, 252, 0.32);
-  font-size: 12px;
+  background: rgba(6, 32, 54, 0.48);
+  border: 1px solid rgba(125, 211, 252, 0.34);
+  font-size: 12.5px;
   font-weight: 800;
   color: #f0f9ff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 
 .insights-status-row {
@@ -1203,59 +1207,69 @@ body {
 .insights-cta-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
+}
+
+.insights-cta-row.single-cta {
+  grid-template-columns: 1fr;
 }
 
 .insights-ready-btn {
   width: 100%;
-  min-height: 46px;
+  min-height: 50px;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
+  gap: 2px;
   text-align: center;
   line-height: 1.15;
   border: 1.5px solid rgba(254, 240, 138, 0.92);
-  border-radius: 13px;
-  padding: 7px 10px;
-  font-size: 12.5px;
+  border-radius: 14px;
+  padding: 9px 12px;
+  font-size: 13.5px;
   font-weight: 900;
   letter-spacing: 0.04em;
   color: #031d2b;
   background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%);
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 8px 20px rgba(245, 158, 11, 0.36);
+  box-shadow: 0 8px 20px rgba(245, 158, 11, 0.38);
   transition: opacity 0.2s ease, filter 0.15s ease, transform 0.12s ease;
 }
 
 .insights-ready-btn.insights-btn-new {
   border-color: rgba(165, 243, 252, 0.92);
   background: linear-gradient(135deg, #5eead4 0%, #38bdf8 100%);
-  box-shadow: 0 8px 20px rgba(34, 211, 238, 0.38);
+  box-shadow: 0 8px 20px rgba(34, 211, 238, 0.40);
+}
+
+.insights-ready-btn.is-solo-primary:not(.loading-pending) {
+  border-color: rgba(254, 240, 138, 0.94);
+  background: linear-gradient(135deg, #fde047 0%, #5eead4 55%, #38bdf8 100%);
+  box-shadow: 0 8px 24px rgba(34, 211, 238, 0.44);
 }
 
 .insights-ready-btn .cta-main {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 900;
   letter-spacing: 0.04em;
   line-height: 1.12;
 }
 
 .insights-ready-btn .cta-sub {
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.01em;
-  opacity: 0.84;
+  opacity: 0.86;
   line-height: 1.1;
 }
 
 .insights-ready-btn.loading-pending {
-  border-color: rgba(125, 211, 252, 0.42);
-  background: rgba(12, 42, 64, 0.82);
-  color: #bae6fd;
+  border-color: rgba(125, 211, 252, 0.46);
+  background: rgba(8, 34, 54, 0.58);
+  color: #e0f2fe;
   box-shadow: none;
   cursor: default;
 }
@@ -1430,49 +1444,52 @@ body.world-loading .hud {
 }
 
 .hud-tile-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 6px 12px;
-  border-radius: 12px;
-  border: 1.5px solid rgba(125, 211, 252, 0.46);
-  background: rgba(4, 26, 44, 0.76);
+  width: 46px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(186, 230, 253, 0.36);
+  background: transparent;
   color: #f0f9ff;
   cursor: pointer;
   touch-action: manipulation;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
-  transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
+  box-shadow: none;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.92);
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
 .hud-tile-btn:hover {
   border-color: #67e8f9;
-  background: rgba(8, 44, 72, 0.86);
+  background: rgba(6, 36, 58, 0.28);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.32);
 }
 
 .hud-tile-btn:active {
-  transform: scale(0.96);
+  transform: scale(0.93);
 }
 
 .hud-tile-btn.active {
   border-color: #fde047;
-  background: rgba(14, 116, 144, 0.85);
-  box-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
+  background: rgba(14, 116, 144, 0.38);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.55);
 }
 
 .hud-tile-btn.tile-squad {
-  border-color: rgba(45, 212, 191, 0.62);
+  border-color: rgba(45, 212, 191, 0.54);
 }
 
 .hud-tile-btn.tile-ranks {
-  border-color: rgba(250, 204, 21, 0.58);
+  border-color: rgba(250, 204, 21, 0.50);
 }
 
-.hud-tile-btn.tile-ranks.has-invite {
+.hud-tile-btn.has-invite {
   border-color: rgba(250, 204, 21, 0.96);
-  background: linear-gradient(155deg, rgba(161, 98, 7, 0.92), rgba(13, 148, 136, 0.88));
+  background: rgba(161, 98, 7, 0.32);
   animation: inviteTilePulse 1.8s ease-in-out infinite;
 }
 
@@ -1486,29 +1503,60 @@ body.world-loading .hud {
 }
 
 .hud-tile-btn.tile-guide {
-  border-color: rgba(56, 189, 248, 0.62);
+  border-color: rgba(56, 189, 248, 0.54);
 }
 
 .hud-tile-btn.tile-music {
-  border-color: rgba(192, 132, 252, 0.62);
+  border-color: rgba(192, 132, 252, 0.52);
 }
 
 .hud-tile-btn.is-off {
-  opacity: 0.62;
-  border-color: rgba(148, 163, 184, 0.38);
+  opacity: 0.72;
+  border-color: rgba(148, 163, 184, 0.34);
 }
 
 .hud-tile-ico {
-  font-size: 17px;
+  font-size: 23px;
   line-height: 1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.92));
 }
 
 .hud-tile-lbl {
-  font-size: 11px;
+  display: none;
+}
+
+.hud-tile-btn.has-badge .hud-tile-lbl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f59e0b;
+  border: 1.5px solid #fef08a;
+  color: #091522;
+  font-size: 10px;
   font-weight: 900;
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
   line-height: 1;
-  color: #f8fafc;
+  text-shadow: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.hud-tile-btn.is-off.has-badge .hud-tile-lbl {
+  background: rgba(15, 23, 42, 0.86);
+  border-color: rgba(248, 113, 113, 0.82);
+  color: #fecaca;
+}
+
+.hud-tile-btn.is-roam-resume.has-badge .hud-tile-lbl {
+  background: #fde047;
+  border-color: #ffffff;
+  color: #031d2b;
 }
 
 .pill-cyan {
@@ -3121,8 +3169,9 @@ body.world-loading .hud {
     gap: 5px;
   }
   .hud-actions-group {
-    width: 100%;
-    justify-content: space-between;
+    width: auto;
+    justify-content: flex-start;
+    gap: 9px;
   }
   #hud-squad-pill {
     display: none;
@@ -3131,19 +3180,15 @@ body.world-loading .hud {
     display: none;
   }
   .hud-tile-btn {
-    flex: 1 1 0;
-    flex-direction: column;
-    gap: 2px;
-    min-height: 44px;
-    padding: 5px 4px;
-    border-radius: 12px;
+    flex: 0 0 auto;
+    width: 42px;
+    height: 42px;
+    min-height: 42px;
+    padding: 0;
+    border-radius: 50%;
   }
   .hud-tile-ico {
-    font-size: 17px;
-  }
-  .hud-tile-lbl {
-    font-size: 9px;
-    letter-spacing: 0.03em;
+    font-size: 21px;
   }
   .pill,
   .pill-btn {
@@ -4102,6 +4147,24 @@ body.modal-open .relic-dock {
   grid-template-columns: 1fr;
 }
 
+.debrief-primary-row.dual-cta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.primary-btn.debrief-btn-past {
+  border-color: rgba(254, 240, 138, 0.92);
+  background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%);
+  color: #031d2b;
+}
+
+.primary-btn.debrief-btn-new {
+  border-color: rgba(165, 243, 252, 0.92);
+  background: linear-gradient(135deg, #5eead4 0%, #38bdf8 100%);
+  color: #031d2b;
+}
+
 .ctrl-icon-btn.ctrl-torch.urgent {
   border-color: #fde047;
   background: rgba(180, 83, 9, 0.72);
@@ -4199,86 +4262,86 @@ body.modal-open .relic-dock {
   white-space: nowrap;
 }
 
-/* Compact Phones (6.2" Android ~360-400px wide) & Short Desktop/Embed Viewports (<= 740px tall) */
-@media (max-height: 740px), (max-width: 410px) {
+/* Compact Phones (6.2" Android ~360-400px wide) & Shorter Viewports (<= 640px tall) */
+@media (max-height: 640px), (max-width: 410px) {
   .overlay,
   .loading-overlay {
-    padding: 50px 8px max(8px, env(safe-area-inset-bottom, 8px));
+    padding: 52px 8px max(8px, env(safe-area-inset-bottom, 8px));
   }
   .panel-card,
   .insights-card {
-    padding: 9px 11px;
-    gap: 6px;
-    border-radius: 15px;
+    padding: 12px 13px;
+    gap: 8px;
+    border-radius: 17px;
   }
   .insights-body,
   .modal-pane {
-    gap: 6px;
+    gap: 7px;
   }
   .plunge-diver-ring {
-    width: 34px;
-    height: 34px;
+    width: 40px;
+    height: 40px;
   }
   .insights-artifacts {
-    gap: 4px;
-    min-height: 54px;
+    gap: 5px;
+    min-height: 64px;
   }
   .insight-art-chip {
-    padding: 4px 2px 3px;
-    gap: 1.5px;
-    border-radius: 9px;
+    padding: 5px 3px 4px;
+    gap: 2px;
+    border-radius: 10px;
   }
   .insight-art-svg {
-    width: 26px;
-    height: 26px;
+    width: 32px;
+    height: 32px;
   }
   .insight-art-tag {
-    font-size: 7px;
+    font-size: 7.5px;
     padding: 1px 4px;
   }
   .insight-art-name {
-    font-size: 8.5px;
+    font-size: 9.5px;
   }
   .insights-grid {
-    gap: 5px;
+    gap: 7px;
   }
   .insight-tile {
-    padding: 5px 7px;
-    gap: 5px;
-    border-radius: 10px;
+    padding: 8px 9px;
+    gap: 7px;
+    border-radius: 11px;
   }
   .insight-ico {
-    font-size: 16px;
+    font-size: 20px;
   }
   .insight-copy strong {
-    font-size: 10px;
+    font-size: 11.5px;
   }
   .insight-copy span {
-    font-size: 9.5px;
-    line-height: 1.2;
+    font-size: 11px;
+    line-height: 1.28;
   }
   .insights-controls-strip {
-    font-size: 10px;
-    padding: 4px 8px;
+    font-size: 11px;
+    padding: 6px 10px;
     gap: 6px;
   }
   .insights-footer {
-    gap: 5px;
-    padding-top: 2px;
+    gap: 6px;
+    padding-top: 3px;
   }
   .insights-cta-row {
-    gap: 6px;
+    gap: 7px;
   }
   .insights-ready-btn {
-    min-height: 38px;
-    padding: 6px 6px;
-    font-size: 11px;
+    min-height: 44px;
+    padding: 7px 8px;
+    font-size: 12px;
   }
   .insights-ready-btn .cta-main {
-    font-size: 11px;
+    font-size: 12px;
   }
   .insights-ready-btn .cta-sub {
-    font-size: 8.5px;
+    font-size: 9px;
   }
   .board-row {
     padding: 6px 9px;
@@ -4354,16 +4417,16 @@ body.modal-open .relic-dock {
   }
 }
 
-/* Very Short Viewports (e.g. 6.2" Android inside Reddit Chrome/WebView or 520px Desktop Embed) */
-@media (max-height: 610px) {
+/* Very Short Viewports (e.g. small embedded WebView <= 540px tall) */
+@media (max-height: 540px) {
   .overlay,
   .loading-overlay {
-    padding: 46px 6px max(6px, env(safe-area-inset-bottom, 6px));
+    padding: 48px 6px max(6px, env(safe-area-inset-bottom, 6px));
   }
   .panel-card,
   .insights-card {
-    padding: 7px 10px;
-    gap: 4px;
+    padding: 8px 11px;
+    gap: 5px;
   }
   .insights-controls-strip,
   .debrief-card .passport-strip,
@@ -4371,19 +4434,19 @@ body.modal-open .relic-dock {
     display: none;
   }
   .insight-art-svg {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
   }
   .insights-artifacts {
-    min-height: 46px;
+    min-height: 48px;
   }
   .insights-ready-btn {
-    min-height: 34px;
-    padding: 5px 6px;
-    font-size: 10.5px;
+    min-height: 38px;
+    padding: 6px 8px;
+    font-size: 11.5px;
   }
   .insights-ready-btn .cta-main {
-    font-size: 10.5px;
+    font-size: 11.5px;
   }
   .insights-ready-btn .cta-sub {
     display: none;

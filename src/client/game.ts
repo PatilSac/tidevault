@@ -139,6 +139,7 @@ const plungeDiverAvatar = document.getElementById('plunge-diver-avatar');
 const insightsStatusRow = document.getElementById('insights-status-row');
 const loadingStage = document.getElementById('loading-stage');
 const insightsArtifacts = document.getElementById('insights-artifacts');
+const insightsCtaRow = document.getElementById('insights-cta-row');
 const rawInsightsHuntPastBtn = document.getElementById('insights-hunt-past-btn');
 const insightsHuntPastBtn =
   rawInsightsHuntPastBtn instanceof HTMLButtonElement ? rawInsightsHuntPastBtn : null;
@@ -298,6 +299,9 @@ const debriefTabWeekly = document.getElementById('debrief-tab-weekly');
 const boardTitle = document.getElementById('board-title');
 const boardRank = document.getElementById('board-rank');
 const boardList = document.getElementById('board-list');
+const rawDebriefHuntPastBtn = document.getElementById('debrief-hunt-past-btn');
+const debriefHuntPastBtn =
+  rawDebriefHuntPastBtn instanceof HTMLButtonElement ? rawDebriefHuntPastBtn : null;
 const nextGroupBtn = document.getElementById('next-group-btn');
 const commentBtn = document.getElementById('comment-btn');
 const crownAlertBtn = document.getElementById('crown-alert-btn');
@@ -362,6 +366,7 @@ function syncAudioUi(): void {
   const soundIcon = soundMuted ? '🔇' : '🔊';
   if (muteBtn) {
     muteBtn.classList.toggle('is-off', soundMuted);
+    muteBtn.classList.toggle('has-badge', soundMuted);
     muteBtn.title = soundMuted
       ? 'All Sound Muted — tap to unmute ocean & music (M)'
       : 'Mute All Sound & Music (M)';
@@ -369,7 +374,7 @@ function syncAudioUi(): void {
     const lblEl = muteBtn.querySelector('.hud-tile-lbl');
     if (icoEl && lblEl) {
       icoEl.textContent = soundIcon;
-      lblEl.textContent = soundMuted ? 'MUTED' : 'SOUND';
+      lblEl.textContent = soundMuted ? '✕' : '';
     } else {
       muteBtn.textContent = soundIcon;
     }
@@ -381,16 +386,17 @@ function syncAudioUi(): void {
 
   if (musicBtn) {
     musicBtn.classList.toggle('is-off', musicEffectiveOff);
+    musicBtn.classList.toggle('has-badge', musicEffectiveOff);
     musicBtn.title = soundMuted
-      ? 'Sound is muted — tap SOUND (M) to hear ocean & music'
+      ? 'Sound is muted — tap 🔊 (M) to hear ocean & music'
       : musicMuted
         ? 'Ocean Music Muted — tap to turn music on (B)'
         : 'Mute Ocean Music only (B)';
     const icoEl = musicBtn.querySelector('.hud-tile-ico');
     const lblEl = musicBtn.querySelector('.hud-tile-lbl');
     if (icoEl && lblEl) {
-      icoEl.textContent = soundMuted ? '🔇' : '🎵';
-      lblEl.textContent = soundMuted ? 'MUTED' : musicMuted ? 'OFF' : 'MUSIC';
+      icoEl.textContent = '🎵';
+      lblEl.textContent = musicEffectiveOff ? '✕' : '';
     } else {
       musicBtn.textContent = musicEffectiveOff ? '🔇' : '🎵';
     }
@@ -584,6 +590,18 @@ function showHiderRevealToast(hider: RevealedRelicHider): void {
   }, 8500);
 }
 
+function hasPastHidesOrNudges(): boolean {
+  return Boolean(
+    getActionableBanterNudges().length > 0 ||
+      getActionableCounterHunts().length > 0 ||
+      banterThreads.length > 0 ||
+      playerState.allTimeScore > 0 ||
+      playerState.groupsCompletedToday > 0 ||
+      playerState.groupsCompletedInTrench > 0 ||
+      playerState.trenchBestScore !== null
+  );
+}
+
 function syncInsightsStartButtons(ready: boolean, loadingPct?: number): void {
   const buttons = [insightsHuntPastBtn, insightsDiveNewBtn];
   for (const btn of buttons) {
@@ -594,24 +612,61 @@ function syncInsightsStartButtons(ready: boolean, loadingPct?: number): void {
   if (!ready) {
     const pctText =
       typeof loadingPct === 'number' && loadingPct > 0 && loadingPct < 100
-        ? `⏳ LOADING · ${Math.round(loadingPct)}%`
+        ? `⏳ LOADING REEF · ${Math.round(loadingPct)}%`
         : '⏳ LOADING REEF…';
-    if (insightsPastMain) insightsPastMain.textContent = pctText;
-    if (insightsNewMain) insightsNewMain.textContent = '⏳ PREPARING…';
+    insightsCtaRow?.classList.add('single-cta');
+    insightsHuntPastBtn?.classList.add('hidden');
+    insightsDiveNewBtn?.classList.add('is-solo-primary');
+    if (insightsNewMain) insightsNewMain.textContent = pctText;
     return;
   }
+
+  const showDualModes = hasPastHidesOrNudges();
+  if (!showDualModes) {
+    // Brand-new player with zero past dives or nudges -> 1 clean, unmistakable button!
+    insightsCtaRow?.classList.add('single-cta');
+    insightsHuntPastBtn?.classList.add('hidden');
+    insightsDiveNewBtn?.classList.add('is-solo-primary');
+    if (insightsNewMain) {
+      insightsNewMain.textContent = hasEnteredReefOnce
+        ? '🌊 RESUME DIVE →'
+        : '🌊 DIVE INTO THE REEF →';
+    }
+    if (insightsNewSub) {
+      insightsNewSub.textContent = hasEnteredReefOnce
+        ? 'Back to the coral canyon'
+        : 'Find 4 hidden relics & stash yours';
+    }
+    return;
+  }
+
+  // Returning diver or diver with active nudges -> show BOTH clear modes side-by-side!
+  insightsCtaRow?.classList.remove('single-cta');
+  insightsHuntPastBtn?.classList.remove('hidden');
+  insightsDiveNewBtn?.classList.remove('is-solo-primary');
+  const pendingNudges = getActionableBanterNudges().length + getActionableCounterHunts().length;
+
   if (!hasEnteredReefOnce) {
-    if (insightsPastMain) insightsPastMain.textContent = '⚔️ HUNT PAST HIDES';
-    if (insightsPastSub) insightsPastSub.textContent = 'Old players & nudges';
+    if (insightsPastMain) {
+      insightsPastMain.textContent =
+        pendingNudges > 0 ? `😈 HUNT RIVAL NUDGE (${pendingNudges})` : '⚔️ HUNT PAST HIDES';
+    }
+    if (insightsPastSub) {
+      insightsPastSub.textContent =
+        pendingNudges > 0 ? 'Reply & find their new hide' : 'Past players & nudges';
+    }
     if (insightsNewMain) insightsNewMain.textContent = '🌊 DIVE NEW CREW';
-    if (insightsNewSub) insightsNewSub.textContent = 'Fresh reef & divers';
+    if (insightsNewSub) insightsNewSub.textContent = 'Fresh reef & new divers';
   } else if (activeDiveMode === 'new') {
-    if (insightsPastMain) insightsPastMain.textContent = '⚔️ HUNT PAST HIDES';
-    if (insightsPastSub) insightsPastSub.textContent = 'Old players & nudges';
-    if (insightsNewMain) insightsNewMain.textContent = '🌊 RESUME DIVE';
+    if (insightsPastMain) {
+      insightsPastMain.textContent =
+        pendingNudges > 0 ? `😈 HUNT RIVAL NUDGE (${pendingNudges})` : '⚔️ HUNT PAST HIDES';
+    }
+    if (insightsPastSub) insightsPastSub.textContent = 'Past players & nudges';
+    if (insightsNewMain) insightsNewMain.textContent = '🌊 RESUME NEW CREW';
     if (insightsNewSub) insightsNewSub.textContent = 'Keep diving now';
   } else {
-    if (insightsPastMain) insightsPastMain.textContent = '⚔️ RESUME HUNT';
+    if (insightsPastMain) insightsPastMain.textContent = '⚔️ RESUME PAST HUNT';
     if (insightsPastSub) insightsPastSub.textContent = 'Keep hunting now';
     if (insightsNewMain) insightsNewMain.textContent = '🌊 DIVE NEW CREW';
     if (insightsNewSub) insightsNewSub.textContent = 'Fresh reef & divers';
@@ -863,31 +918,33 @@ function getActionableBanterNudges(): RelicBanterThread[] {
 function syncIncomingInviteBadge(): void {
   const nudgeCount = getActionableBanterNudges().length;
   if (lobbyBtn) {
-    lobbyBtn.classList.remove('has-invite');
+    lobbyBtn.classList.remove('has-invite', 'has-badge');
     const icoEl = lobbyBtn.querySelector('.hud-tile-ico');
     const lblEl = lobbyBtn.querySelector('.hud-tile-lbl');
     if (icoEl && lblEl) {
       icoEl.textContent = '🏆';
-      lblEl.textContent = 'RANKS';
+      lblEl.textContent = '';
     }
     lobbyBtn.title = 'Leaderboards';
   }
   if (squadBtn) {
     const isRoamingOrQuiet = Boolean(safetySettings.quietMode || activeGroup?.isQuietDive);
-    squadBtn.classList.toggle('has-invite', nudgeCount > 0 && !isRoamingOrQuiet);
+    const showCountBadge = nudgeCount > 0 && !isRoamingOrQuiet;
+    squadBtn.classList.toggle('has-invite', showCountBadge);
     squadBtn.classList.toggle('is-roam-resume', isRoamingOrQuiet);
+    squadBtn.classList.toggle('has-badge', isRoamingOrQuiet || showCountBadge);
     const icoEl = squadBtn.querySelector('.hud-tile-ico');
     const lblEl = squadBtn.querySelector('.hud-tile-lbl');
     if (icoEl && lblEl) {
       if (isRoamingOrQuiet) {
         icoEl.textContent = '🧘';
-        lblEl.textContent = 'RESUME';
-      } else if (nudgeCount > 0) {
+        lblEl.textContent = '↺';
+      } else if (showCountBadge) {
         icoEl.textContent = '😈';
-        lblEl.textContent = `NUDGE (${nudgeCount})`;
+        lblEl.textContent = String(nudgeCount);
       } else {
         icoEl.textContent = '💬';
-        lblEl.textContent = 'NUDGES';
+        lblEl.textContent = '';
       }
     }
     squadBtn.title = isRoamingOrQuiet
@@ -2710,7 +2767,9 @@ function openDiveGuideOverlay(): void {
     insightsStatusRow.classList.remove('hidden');
   }
   if (loadingStage) {
-    loadingStage.textContent = 'Choose your reef — Hunt Past Hides or Dive New Crew!';
+    loadingStage.textContent = hasPastHidesOrNudges()
+      ? 'Choose your reef — Hunt Past Hides or Dive New Crew!'
+      : 'Reef ready — tap Dive Into the Reef to swim!';
   }
   syncInsightsStartButtons(true);
   insightsReady = true;
@@ -3572,6 +3631,13 @@ function finishAndShowDebrief(params: {
   syncDebriefViewTabs();
   renderDebriefTipRow();
   syncSocialComposerUI();
+
+  if (debriefHuntPastBtn) {
+    const pendingNudges = getActionableBanterNudges().length + getActionableCounterHunts().length;
+    debriefHuntPastBtn.textContent =
+      pendingNudges > 0 ? `😈 HUNT RIVAL NUDGE (${pendingNudges})` : '⚔️ HUNT PAST HIDES';
+  }
+
   renderDebriefBoard();
   closeAllOverlays(debriefOverlay);
   debriefOverlay?.classList.remove('hidden');
@@ -4940,7 +5006,8 @@ insightsHuntPastBtn?.addEventListener('click', (e) => {
 insightsDiveNewBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   if (!insightsReady) return;
-  const shouldSwitchToNew = !hasEnteredReefOnce || activeDiveMode !== 'new';
+  const dualModeVisible = hasPastHidesOrNudges();
+  const shouldSwitchToNew = dualModeVisible && (!hasEnteredReefOnce || activeDiveMode !== 'new');
   dismissDiveInsights();
   if (shouldSwitchToNew) {
     showToast('🌊 Diving into a fresh reef with new players!');
@@ -4988,9 +5055,20 @@ splashTabWeek?.addEventListener('click', () => {
   renderSplashRivalsStrip();
 });
 
+debriefHuntPastBtn?.addEventListener('click', () => {
+  audio.unlockFromGesture();
+  if (safetySettings.quietMode) {
+    void resumeLiveNudgesFromRoam();
+  } else {
+    showToast('⚔️ Hunting past players’ hides & open nudges!');
+    void handleStartNewDive(false, 'past');
+  }
+});
+
 nextGroupBtn?.addEventListener('click', () => {
   audio.unlockFromGesture();
-  void handleStartNewDive();
+  showToast('🌊 Diving into a fresh reef with new players!');
+  void handleStartNewDive(false, 'new');
 });
 
 bindQuipInput(debriefQuipInput);
@@ -5207,7 +5285,12 @@ async function initGame(): Promise<void> {
       sim.render();
     }
     await yieldPaint();
-    setLoadingProgress(100, 'Reef ready — Hunt Past Hides or Dive New Crew!');
+    setLoadingProgress(
+      100,
+      hasPastHidesOrNudges()
+        ? 'Reef ready — Hunt Past Hides or Dive New Crew!'
+        : 'Reef ready — tap Dive Into the Reef to swim!'
+    );
   } catch (err) {
     console.error('Ocean initialization failed:', err);
     setLoadingProgress(100, 'Ready — choose your dive below!');

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   COLLECT_REACH_M,
   HIDE_REACH_M,
+  RELICS_PER_DIVE,
   SONAR_REVEAL_SEC,
   SURFACE_Y,
   WORLD_HALF_X,
@@ -144,7 +145,7 @@ export class DiveSimulation {
 
   private matchPhase: SimMatchPhase = 'roam';
   private seekFirstMode = true;
-  private targetCount = 4;
+  private targetCount = RELICS_PER_DIVE;
   private mySeatIndex = 0;
   private myArtifactKind: ArtifactKind = 'flower_pot';
   private armedHideSeatIndex: number | null = null;
@@ -767,13 +768,15 @@ export class DiveSimulation {
         if (this.matchPhase === 'seek') {
           // Placed mid-dive while still finding remaining relics -> disarm cleanly so seeking resumes!
           this.armedHideSeatIndex = null;
-        } else if (this.hiddenSeatIndices.length >= 4) {
+        } else if (this.hiddenSeatIndices.length >= this.targetCount) {
           this.matchPhase = 'completed';
           this.armedHideSeatIndex = null;
           this.audio.playSurfaceSuccess();
         } else {
           // Advance hand to the next unhidden relic so diver can hide more or tap FINISH!
-          const nextSeat = [0, 1, 2, 3].find((i) => !this.hiddenSeatIndices.includes(i));
+          const nextSeat = Array.from({ length: this.targetCount }, (_, i) => i).find(
+            (i) => !this.hiddenSeatIndices.includes(i)
+          );
           if (nextSeat !== undefined) {
             this.mySeatIndex = nextSeat;
             this.myArtifactKind = getArtifactForSeat(nextSeat).id;
@@ -849,14 +852,16 @@ export class DiveSimulation {
 
       if (this.foundSeatIndices.length >= this.targetCount) {
         if (this.seekFirstMode) {
-          if (this.hiddenSeatIndices.length >= 4) {
+          if (this.hiddenSeatIndices.length >= this.targetCount) {
             this.matchPhase = 'completed';
             this.armedHideSeatIndex = null;
           } else {
-            // All 4 found! Enter 'hide' phase & arm first unhidden relic (forces hiding if none hidden yet!)
+            // Both relics found! Enter 'hide' phase & arm first unhidden relic (forces hiding if none hidden yet!)
             this.matchPhase = 'hide';
             const firstUnhidden =
-              [0, 1, 2, 3].find((i) => !this.hiddenSeatIndices.includes(i)) ?? 0;
+              Array.from({ length: this.targetCount }, (_, i) => i).find(
+                (i) => !this.hiddenSeatIndices.includes(i)
+              ) ?? 0;
             this.mySeatIndex = firstUnhidden;
             this.myArtifactKind = getArtifactForSeat(firstUnhidden).id;
             this.armedHideSeatIndex = firstUnhidden;

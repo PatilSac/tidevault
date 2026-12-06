@@ -2,9 +2,9 @@ import type { ArtifactKind, CamoSurfaceType, DailyDiveSpec } from './dailyDive';
 
 const SEAT_RELIC_LABELS: ReadonlyArray<{ shortName: string; emoji: string }> = [
   { shortName: 'Flower Pot', emoji: '🪴' },
-  { shortName: 'Seashell', emoji: '🐚' },
-  { shortName: 'Statue', emoji: '🗿' },
   { shortName: 'Wooden Boat', emoji: '⛵' },
+  { shortName: 'Statue', emoji: '🗿' },
+  { shortName: 'Seashell', emoji: '🐚' },
 ];
 
 function getSeatRelicLabel(seatIndex: number): { shortName: string; emoji: string } {
@@ -59,7 +59,7 @@ export function calculateGroupScore(params: {
   modifierBonus?: number;
   bountyBonus?: number;
 }): GroupScoreBreakdown {
-  const targetCount = params.targetCount ?? (params.foundCount > 3 ? 4 : 3);
+  const targetCount = params.targetCount ?? (params.foundCount > 3 ? 4 : params.foundCount <= 2 ? 2 : 3);
   const foundCount = Math.max(0, Math.min(targetCount, Math.round(params.foundCount)));
   const seekTime = Math.max(0, Number(params.seekTimeSec.toFixed(1)));
   const pings = Math.max(0, Math.round(params.sonarPingsUsed));
@@ -68,7 +68,7 @@ export function calculateGroupScore(params: {
   const modBonus = params.completedAll ? Math.max(0, Math.round(params.modifierBonus ?? 0)) : 0;
   const bountyBonus = Math.max(0, Math.round(params.bountyBonus ?? 0));
 
-  const perRelicPts = targetCount === 4 ? 550 : 700;
+  const perRelicPts = targetCount === 2 ? 1100 : targetCount === 4 ? 550 : 700;
   const artifactPoints = foundCount * perRelicPts;
   const seekSpeedBonus = params.completedAll
     ? Math.max(120, Math.round(1600 - seekTime * 4.2))
@@ -231,7 +231,12 @@ export function buildGroupShareText(params: {
   const ladder = formatSpoilerLadder(placementHint);
   const quip = sanitizeQuip(customQuip);
 
-  const countWord = breakdown.targetCount === 4 ? 'all 4 relics' : 'all 3 relics';
+  const countWord =
+    breakdown.targetCount === 2
+      ? 'both relics'
+      : breakdown.targetCount === 4
+        ? 'all 4 relics'
+        : 'all 3 relics';
   let achievementLine: string;
   if (sonarPingsUsed === 0) {
     achievementLine = `swept ${countWord} in ${timeStr} with ZERO sonar pings (${scoreStr} pts)`;

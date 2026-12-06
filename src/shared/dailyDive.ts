@@ -2,9 +2,10 @@ export const SURFACE_Y = 0;
 export const WORLD_HALF_X = 192;
 export const WORLD_HALF_Z = 240;
 
-export const TRENCH_HOURS = 4;
+export const TRENCH_HOURS = 24;
 export const TRENCH_DURATION_MS = TRENCH_HOURS * 60 * 60 * 1000;
-export const GROUP_MAX_PLAYERS = 4;
+export const GROUP_MAX_PLAYERS = 3; // 3-player background cohorts looping hides & ragebaits!
+export const RELICS_PER_DIVE = 2; // 2 very well-hidden relics per dive!
 export const SONAR_COOLDOWN_SEC = 60;
 export const SONAR_REVEAL_SEC = 22;
 export const HYDROPHONE_RANGE_M = 48;
@@ -194,8 +195,6 @@ export const OCEAN_ZONES: ReadonlyArray<OceanZoneSpec> = [
 
 export const ARTIFACT_SLOTS: ReadonlyArray<ArtifactKind> = [
   'flower_pot',
-  'seashell',
-  'statue',
   'wooden_boat',
 ];
 
@@ -217,13 +216,13 @@ export const ARTIFACT_CATALOG: Record<ArtifactKind, ArtifactCatalogEntry> = {
     emoji: '🪴',
     lore: 'Chipped terracotta vessel dusted with coralline growth.',
   },
-  seashell: {
-    id: 'seashell',
+  wooden_boat: {
+    id: 'wooden_boat',
     seatIndex: 1,
-    name: 'Ribbed Conch Seashell',
-    shortName: 'Seashell',
-    emoji: '🐚',
-    lore: 'Spiraled benthic shell blending cleanly against sand and stone.',
+    name: 'Small Wooden Boat',
+    shortName: 'Wooden Boat',
+    emoji: '⛵',
+    lore: 'Miniature planked hull resting silently beneath the waves.',
   },
   statue: {
     id: 'statue',
@@ -233,13 +232,13 @@ export const ARTIFACT_CATALOG: Record<ArtifactKind, ArtifactCatalogEntry> = {
     emoji: '🗿',
     lore: 'Weathered reef bust carved by forgotten divers.',
   },
-  wooden_boat: {
-    id: 'wooden_boat',
+  seashell: {
+    id: 'seashell',
     seatIndex: 3,
-    name: 'Small Wooden Boat',
-    shortName: 'Wooden Boat',
-    emoji: '⛵',
-    lore: 'Miniature planked hull resting silently beneath the waves.',
+    name: 'Ribbed Conch Seashell',
+    shortName: 'Seashell',
+    emoji: '🐚',
+    lore: 'Spiraled benthic shell blending cleanly against sand and stone.',
   },
 };
 
@@ -454,18 +453,16 @@ export function getDailyDiveNumber(dateKey: string): number {
 export function getTrenchSlotInfo(nowMs = Date.now()): TrenchSlotInfo {
   const epochMs = Date.UTC(2026, 0, 1);
   const clampedNow = Math.max(epochMs, nowMs);
-  const startMs = Math.floor(clampedNow / TRENCH_DURATION_MS) * TRENCH_DURATION_MS;
-  const endMs = startMs + TRENCH_DURATION_MS;
-  const startDate = new Date(startMs);
+  const startDate = new Date(clampedNow);
   const dateKey = getUtcDateKey(startDate);
-  const slotIndex = Math.floor(startDate.getUTCHours() / TRENCH_HOURS);
+  const startMs = Date.parse(`${dateKey}T00:00:00Z`) || Math.floor(clampedNow / TRENCH_DURATION_MS) * TRENCH_DURATION_MS;
+  const endMs = startMs + TRENCH_DURATION_MS;
   const diveDay = getDailyDiveNumber(dateKey);
-  const trenchNumber = (diveDay - 1) * (24 / TRENCH_HOURS) + slotIndex + 1;
   return {
-    trenchId: `${dateKey}-T${slotIndex}`,
+    trenchId: `${dateKey}-T0`,
     dateKey,
-    slotIndex,
-    trenchNumber,
+    slotIndex: 0,
+    trenchNumber: diveDay,
     startMs,
     endMs,
   };
@@ -475,11 +472,9 @@ export function parseTrenchId(trenchId: string): TrenchSlotInfo | null {
   const match = /^(\d{4}-\d{2}-\d{2})-T([0-5])$/.exec(trenchId.trim());
   if (!match) return null;
   const dateKey = match[1]!;
-  const slotIndex = Number.parseInt(match[2]!, 10);
   const baseMs = Date.parse(`${dateKey}T00:00:00Z`);
   if (Number.isNaN(baseMs)) return null;
-  const startMs = baseMs + slotIndex * TRENCH_DURATION_MS;
-  return getTrenchSlotInfo(startMs);
+  return getTrenchSlotInfo(baseMs);
 }
 
 export function getDailyFeaturedZone(dateKeyOrTrenchNumber: string | number): number {
@@ -1041,12 +1036,12 @@ export function generateBotPlacementsForGroup(
     archetypes[j] = tmp;
   }
 
-  for (let seat = 0; seat < GROUP_MAX_PLAYERS; seat++) {
+  for (let seat = 0; seat < RELICS_PER_DIVE; seat++) {
     const entry = getArtifactForSeat(seat);
     let chosen: ArtifactPlacement | null = null;
 
-    for (let attempt = 0; attempt < 24; attempt++) {
-      const arch = archetypes[(seat * 2 + attempt) % archetypes.length]!;
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const arch = archetypes[(seat * 3 + attempt) % archetypes.length]!;
       const raw = arch.buildPos();
       const clampedX = Math.max(-WORLD_HALF_X + 18, Math.min(WORLD_HALF_X - 18, raw.x));
       const clampedZ = Math.max(-WORLD_HALF_Z + 18, Math.min(WORLD_HALF_Z - 18, raw.z));
@@ -1083,8 +1078,12 @@ export function generateBotPlacementsForGroup(
         zoneHint: '',
       };
 
+      // Spread the 2 deeply hidden relics far apart across the canyon (>= 65m) so both feel rewarding!
+      const farEnough =
+        attempt > 16 ||
+        placements.every((prev) => Math.hypot(candidate.x - prev.x, candidate.z - prev.z) >= 65);
       const check = validateArtifactPlacement(candidate, dive, placements, seat);
-      if (check.valid) {
+      if (check.valid && farEnough) {
         candidate.craftScore = computeHideCraftScore(candidate, dive);
         candidate.zoneHint = classifyZoneHint(candidate.x, candidate.z, dive);
         chosen = candidate;

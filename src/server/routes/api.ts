@@ -14,6 +14,7 @@ import {
   CREATURE_CARRIER_COUNT,
   GROUP_MAX_PLAYERS,
   MAX_CAMO_PROPS_PER_RELIC,
+  RELICS_PER_DIVE,
   SURFACE_Y,
   WORLD_HALF_X,
   WORLD_HALF_Z,
@@ -398,25 +399,28 @@ async function createOpenGroup(trenchId: string, dive: DailyDiveSpec): Promise<G
   const groupSeed = (dive.seed ^ Math.imul(seq, 2654435761)) >>> 0;
   const botPlacements = generateBotPlacementsForGroup(dive, groupSeed);
 
-  const seats: GroupSeatRecord[] = botPlacements.map((placement, idx) => ({
-    seatIndex: idx,
-    kind: getArtifactForSeat(idx).id,
-    humanUserKey: null,
-    humanUsername: null,
-    joinedAtMs: null,
-    placement,
-    placementIsHuman: false,
-    hideSubmittedAtMs: null,
-    seekStartedAtMs: null,
-    foundTargetSeats: [],
-    sonarPingsUsed: 0,
-    seekTimeSec: 0,
-    seekTotalScore: 0,
-    hideDefenseScore: 0,
-    completedAtMs: null,
-    awardedDefenseToSeats: [],
-    tippedSeats: [],
-  }));
+  const seats: GroupSeatRecord[] = Array.from({ length: GROUP_MAX_PLAYERS }, (_, idx) => {
+    const basePlacement = botPlacements[idx % botPlacements.length]!;
+    return {
+      seatIndex: idx,
+      kind: getArtifactForSeat(idx % RELICS_PER_DIVE).id,
+      humanUserKey: null,
+      humanUsername: null,
+      joinedAtMs: null,
+      placement: { ...basePlacement, seatIndex: idx % RELICS_PER_DIVE },
+      placementIsHuman: false,
+      hideSubmittedAtMs: null,
+      seekStartedAtMs: null,
+      foundTargetSeats: [],
+      sonarPingsUsed: 0,
+      seekTimeSec: 0,
+      seekTotalScore: 0,
+      hideDefenseScore: 0,
+      completedAtMs: null,
+      awardedDefenseToSeats: [],
+      tippedSeats: [],
+    };
+  });
 
   const meta: GroupMeta = {
     trenchId,
@@ -1139,7 +1143,7 @@ async function buildSeekFourTargetsForPlayer(params: {
   const seekTargetMeta: Record<string, SeekTargetMeta> = {};
   const usedHiders = new Set<string>();
 
-  for (let seatIdx = 0; seatIdx < GROUP_MAX_PLAYERS; seatIdx++) {
+  for (let seatIdx = 0; seatIdx < RELICS_PER_DIVE; seatIdx++) {
     const kind = ARTIFACT_SLOTS[seatIdx]!;
     let pickedPlacement: ArtifactPlacement | null = null;
     let pickedMeta: SeekTargetMeta = {
@@ -1667,22 +1671,26 @@ function buildActiveGroupSession(
     options?.isCounterHunt && options.counterHuntSeats && options.counterHuntSeats.length > 0
   );
   const counterHuntSeats = isCounterHunt ? [...(options?.counterHuntSeats ?? [])] : [];
-  const isSeekFirst = mySeat.phaseMode === 'seek_first' && Array.isArray(mySeat.seekTargets) && mySeat.seekTargets.length === 4;
+  const isSeekFirst =
+    mySeat.phaseMode === 'seek_first' &&
+    Array.isArray(mySeat.seekTargets) &&
+    mySeat.seekTargets.length > 0;
 
   if (isSeekFirst && !isCounterHunt) {
     const seekTargets = mySeat.seekTargets!;
+    const targetTotal = seekTargets.length;
     const foundSet = new Set(mySeat.foundTargetSeats);
     const rehiddenMap = mySeat.rehiddenPlacements ?? {};
     const hiddenSeatIndices = Object.keys(rehiddenMap)
       .map((k) => Number.parseInt(k, 10))
-      .filter((n) => Number.isFinite(n) && n >= 0 && n < GROUP_MAX_PLAYERS);
+      .filter((n) => Number.isFinite(n) && n >= 0 && n < targetTotal);
     const myHiddenPlacements = hiddenSeatIndices.map((idx) => ({ ...rehiddenMap[String(idx)]! }));
 
-    // Step 1: Seek all 4 relics -> Step 2: Re-Hide 1..4 relics -> Completed
+    // Step 1: Seek the 2 deeply hidden relics -> Step 2: Re-Hide 1..2 relics -> Completed
     const phase: 'hide' | 'seek' | 'completed' =
       mySeat.completedAtMs !== null
         ? 'completed'
-        : mySeat.foundTargetSeats.length < GROUP_MAX_PLAYERS
+        : mySeat.foundTargetSeats.length < targetTotal
           ? 'seek'
           : 'hide';
 
@@ -1720,11 +1728,11 @@ function buildActiveGroupSession(
       }));
 
     // Pick next unhidden relic to hold in Step 2 (preferring one whose rival you just cracked!)
-    let activeHideSeat = mySeatIndex;
+    let activeHideSeat = Math.min(mySeatIndex, Math.max(0, targetTotal - 1));
     if (phase === 'hide') {
       const crackedFirst = revealedHiders.find((r) => !hiddenSeatIndices.includes(r.seatIndex));
-      const anyUnhidden = [0, 1, 2, 3].find((i) => !hiddenSeatIndices.includes(i));
-      activeHideSeat = crackedFirst?.seatIndex ?? anyUnhidden ?? mySeatIndex;
+      const anyUnhidden = seekTargets.find((t) => !hiddenSeatIndices.includes(t.seatIndex))?.seatIndex;
+      activeHideSeat = crackedFirst?.seatIndex ?? anyUnhidden ?? 0;
     }
 
     const craftSum = myHiddenPlacements.reduce((acc, p, idx) => {
@@ -1745,7 +1753,7 @@ function buildActiveGroupSession(
       myPlacement: myHiddenPlacements[myHiddenPlacements.length - 1] ?? null,
       myHiddenPlacements,
       hiddenSeatIndices,
-      totalTargets: GROUP_MAX_PLAYERS,
+      totalTargets: targetTotal,
       targetPlacements: seekTargets.map((p) => ({ ...p })),
       revealedHiders: isQuiet
         ? []
@@ -3123,7 +3131,7 @@ api.post('/group/join', async (c) => {
           type: 'join-group',
           ok: false,
           trenchRolledOver: true,
-          message: `New 4-hour trench started (${dive.trenchName})! Pick a fresh squad or hunt below.`,
+          message: `New daily reef started (${dive.trenchName})! Pick a fresh dive or hunt below.`,
           activeGroup: null,
           openGroups,
           bounties,
@@ -3362,11 +3370,12 @@ async function finalizeSeekFirstDive(params: {
     mySeat.completedAtMs = Date.now();
   }
 
+  const targetTotal = mySeat.seekTargets?.length || RELICS_PER_DIVE;
   const prevSeekTotal = mySeat.seekTotalScore;
   const computed = calculateGroupScore({
     mySeatIndex: firstSeatIdx,
-    foundCount: Math.max(mySeat.foundTargetSeats.length, GROUP_MAX_PLAYERS),
-    targetCount: GROUP_MAX_PLAYERS,
+    foundCount: Math.max(mySeat.foundTargetSeats.length, targetTotal),
+    targetCount: targetTotal,
     seekTimeSec: mySeat.seekTimeSec || 45,
     sonarPingsUsed: mySeat.sonarPingsUsed,
     hideCraftScore: Math.max(totalCraft, mySeat.placementIsHuman ? mySeat.placement.craftScore : 0),
@@ -3479,7 +3488,7 @@ async function finalizeSeekFirstDive(params: {
     void recordStartupActivity(group.trenchId, {
       username,
       kind: 'complete',
-      text: `found all 4 relics in ${Math.round(mySeat.seekTimeSec || 45)}s & re-hid ${rehiddenList.length} (${computed.rank}-Rank · ${computed.totalScore.toLocaleString()} pts)`,
+      text: `found both relics in ${Math.round(mySeat.seekTimeSec || 45)}s & re-hid ${rehiddenList.length} (${computed.rank}-Rank · ${computed.totalScore.toLocaleString()} pts)`,
     });
   }
 
@@ -3879,10 +3888,11 @@ api.post('/group/hide', async (c) => {
 
     const mySeat = group.seats[seatIdx]!;
     const isSeekFirst = mySeat.phaseMode === 'seek_first';
+    const seekTargetTotal = mySeat.seekTargets?.length || RELICS_PER_DIVE;
     const hideSeatIdx =
       isSeekFirst && typeof body.seatIndex === 'number'
-        ? Math.max(0, Math.min(GROUP_MAX_PLAYERS - 1, Math.round(body.seatIndex)))
-        : seatIdx;
+        ? Math.max(0, Math.min(seekTargetTotal - 1, Math.round(body.seatIndex)))
+        : Math.min(seatIdx, seekTargetTotal - 1);
     const hideKind = getArtifactForSeat(hideSeatIdx).id;
 
     const p = body.placement;
@@ -4110,9 +4120,9 @@ api.post('/group/hide', async (c) => {
 
     if (isSeekFirst) {
       const hiddenCount = Object.keys(mySeat.rehiddenPlacements ?? {}).length;
-      const foundAllFour = mySeat.foundTargetSeats.length >= GROUP_MAX_PLAYERS;
+      const foundAllRelics = mySeat.foundTargetSeats.length >= seekTargetTotal;
       const safety = await getUserSafetySettings(userKey);
-      if (foundAllFour && hiddenCount >= GROUP_MAX_PLAYERS) {
+      if (foundAllRelics && hiddenCount >= seekTargetTotal) {
         const fin = await finalizeSeekFirstDive({
           postId,
           subredditName,
@@ -4179,7 +4189,7 @@ api.post('/group/hide', async (c) => {
       return c.json<SubmitHideResponse>({
         type: 'submit-hide',
         ok: true,
-        canFinishNow: foundAllFour && hiddenCount >= 1,
+        canFinishNow: foundAllRelics && hiddenCount >= 1,
         completedMatch: false,
         placedRelicId: relicId,
         redditCommentPosted,
@@ -4389,16 +4399,18 @@ api.post('/group/found', async (c) => {
     }
 
     const mySeat = group.seats[mySeatIdx]!;
+    const seekTargetTotal = mySeat.seekTargets?.length || RELICS_PER_DIVE;
     const isSeekFirst =
       mySeat.phaseMode === 'seek_first' &&
       Array.isArray(mySeat.seekTargets) &&
-      mySeat.seekTargets.length === GROUP_MAX_PLAYERS &&
+      mySeat.seekTargets.length > 0 &&
       mySeat.completedAtMs === null;
 
     const targetIdx = Math.round(body.targetSeatIndex);
+    const maxTargetSeat = isSeekFirst ? seekTargetTotal : GROUP_MAX_PLAYERS;
     if (
       targetIdx < 0 ||
-      targetIdx >= GROUP_MAX_PLAYERS ||
+      targetIdx >= maxTargetSeat ||
       (!isSeekFirst && targetIdx === mySeatIdx)
     ) {
       return c.json<ErrorResponse>({ status: 'error', message: 'Invalid target artifact' }, 400);
@@ -4655,7 +4667,7 @@ api.post('/group/found', async (c) => {
         }
       }
 
-      const readyToRehide = mySeat.foundTargetSeats.length >= GROUP_MAX_PLAYERS;
+      const readyToRehide = mySeat.foundTargetSeats.length >= seekTargetTotal;
       await saveSeatRecord(group.groupId, mySeat);
 
       const weekKeyNow = getUtcWeekKey(trench.dateKey);
@@ -5915,7 +5927,7 @@ api.post('/hunt-invite/create', async (c) => {
         type: 'create-hunt-invite',
         ok: false,
         requiresHideFirst: true,
-        message: 'Find the 4 relics & hide yours first — then challenge rivals to crack your spot!',
+        message: 'Find both relics & hide yours first — then challenge rivals to crack your spot!',
         invite: null,
         activeGroup: existingActive
           ? buildActiveGroupSession(existingActive.group, existingActive.seatIndex)
@@ -6065,7 +6077,7 @@ api.post('/hunt-invite/accept', async (c) => {
         {
           type: 'accept-hunt-invite',
           ok: false,
-          message: 'That challenge was from an older 4-hour trench — dive into the live reef below!',
+          message: 'That challenge was from an earlier day — dive into today\'s live reef below!',
           activeGroup: null,
           openGroups,
           bounties,
@@ -6191,7 +6203,7 @@ api.post('/hunt-invite/accept', async (c) => {
       type: 'accept-hunt-invite',
       ok: true,
       rankShifted,
-      message: `⚔️ Accepted u/${invite.inviterUsername}'s Challenge! Find all 4 relics (including theirs), then re-hide & taunt back!${driftNote}`,
+      message: `⚔️ Accepted u/${invite.inviterUsername}'s Challenge! Find both relics (including theirs), then re-hide & taunt back!${driftNote}`,
       activeGroup: buildActiveGroupSession(started.group, started.seatIndex),
       openGroups,
       bounties,
@@ -6234,7 +6246,7 @@ api.post('/counter-hunt/start', async (c) => {
         {
           type: 'start-counter-hunt',
           ok: false,
-          message: 'That Counter-Hunt was from an older 4-hour trench — dive into the live reef!',
+          message: 'That Counter-Hunt was from an earlier day — dive into today\'s live reef!',
           activeGroup: null,
           openGroups,
           counterHunts,
@@ -6604,24 +6616,33 @@ api.post('/banter/taunt', async (c) => {
     const rehiddenList = Object.values(mySeat?.rehiddenPlacements ?? {});
     const primaryNewHide = rehiddenList[0] ?? (mySeat?.placementIsHuman ? mySeat.placement : null);
 
-    // Only post Reddit comment & notify rivals when explicit rivals were cracked AND within 5/day cap!
-    if (group && matchedThreads.length > 0 && isRedditPostId(postId) && body.postToReddit !== false) {
+    // ALWAYS post the ragebait comment to today's Reddit thread (subject to the 5/day banter cap!),
+    // whether cracking another player's relic OR laying down a fresh challenge for scrolling Redditors!
+    if (isRedditPostId(postId) && body.postToReddit !== false) {
       const quota = await consumeDailyBanterPingQuota(trench.dateKey, userKey);
       dailyBanterRemaining = quota.remaining;
       if (quota.allowed) {
-        const hiderMentions = Array.from(
-          new Set(matchedThreads.map((t) => `u/${t.originalHider}`))
-        ).join(', ');
-        const firstRec = matchedThreads[0]!;
-        const art = ARTIFACT_CATALOG[firstRec.relicKind];
-        const existingRoot =
-          matchedThreads.find((t) => isRedditCommentId(t.commentId))?.commentId ?? null;
         const timeTag = cleanTimeSec > 0 ? ` in ${cleanTimeSec.toFixed(1)}s` : '';
-        const commentBody = `😈 u/${username} cleared ${hiderMentions}'s ${art.emoji}${timeTag} & re-hid it — "${tauntText}"`;
+
+        let existingRoot: `t1_${string}` | null = null;
+        let commentBody: string;
+
+        if (matchedThreads.length > 0) {
+          const hiderMentions = Array.from(
+            new Set(matchedThreads.map((t) => `u/${t.originalHider}`))
+          ).join(', ');
+          const firstRec = matchedThreads[0]!;
+          const art = ARTIFACT_CATALOG[firstRec.relicKind];
+          const banterRoot = matchedThreads.find((t) => isRedditCommentId(t.commentId))?.commentId;
+          existingRoot = isRedditCommentId(banterRoot) ? banterRoot : null;
+          commentBody = `😈 u/${username} cleared ${hiderMentions}'s ${art.emoji}${timeTag} & re-hid it — "${tauntText}"`;
+        } else {
+          commentBody = `😈 u/${username} cleared both relics${timeTag} & hid 2 fresh traps — "${tauntText}"`;
+        }
 
         const posted = await postThreadedBanterComment({
           postId,
-          groupId: group.groupId,
+          groupId: group?.groupId ?? `daily-${trench.dateKey}`,
           authorUsername: username,
           preferredRootCommentId: existingRoot,
           commentText: commentBody,
@@ -6708,10 +6729,12 @@ api.post('/banter/taunt', async (c) => {
 
     const uniqueNotified = Array.from(new Set(notifiedUsers));
     const msg = dailyQuotaHit
-      ? `😈 Live on Start Screen! (Daily ${MAX_DAILY_BANTER_PINGS}/${MAX_DAILY_BANTER_PINGS} Reddit tag limit reached — resets tomorrow)`
-      : uniqueNotified.length > 0 && commentPosted
-        ? `😈 Live on Start Screen & tagged ${uniqueNotified.map((u) => `u/${u}`).join(', ')} in comments!`
-        : '😈 Your ragebait is now live on the Start Screen to bait the next diver!';
+      ? `😈 Live on Start Screen! (Daily ${MAX_DAILY_BANTER_PINGS}/${MAX_DAILY_BANTER_PINGS} Reddit comment cap reached — resets tomorrow)`
+      : commentPosted && uniqueNotified.length > 0
+        ? `😈 Posted to today's thread, live on Start Screen & tagged ${uniqueNotified.map((u) => `u/${u}`).join(', ')}!`
+        : commentPosted
+          ? `😈 Ragebait commented on today's thread & live on Start Screen!`
+          : '😈 Saved to Start Screen (Reddit comment could not post in this mode).';
 
     return c.json<PostRehideTauntResponse>({
       type: 'rehide-taunt',

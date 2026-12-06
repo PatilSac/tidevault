@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ARTIFACT_SLOTS,
+  GROUP_MAX_PLAYERS,
   HYDROPHONE_RANGE_M,
   OCEAN_ZONES,
+  RELICS_PER_DIVE,
   SONAR_REVEAL_SEC,
   SURFACE_Y,
   TRENCH_DURATION_MS,
@@ -45,14 +47,15 @@ import {
   sanitizeAndScreenUserText,
 } from '../shared/textSafety.ts';
 
-void test('4-hour trench windows partition days cleanly and build deterministic canyon maps', () => {
+void test('24-hour daily reef windows partition days cleanly and build deterministic canyon maps', () => {
   const slotA = getTrenchSlotInfo(Date.UTC(2026, 10, 18, 9, 15));
-  const slotB = getTrenchSlotInfo(Date.UTC(2026, 10, 18, 11, 59));
-  const slotNext = getTrenchSlotInfo(Date.UTC(2026, 10, 18, 12, 0));
+  const slotB = getTrenchSlotInfo(Date.UTC(2026, 10, 18, 23, 59));
+  const slotNext = getTrenchSlotInfo(Date.UTC(2026, 10, 19, 0, 0));
 
   assert.equal(slotA.trenchId, slotB.trenchId);
   assert.notEqual(slotA.trenchId, slotNext.trenchId);
   assert.equal(slotNext.startMs - slotA.startMs, TRENCH_DURATION_MS);
+  assert.equal(TRENCH_DURATION_MS, 24 * 60 * 60 * 1000);
 
   const parsed = parseTrenchId(slotA.trenchId);
   assert.ok(parsed);
@@ -78,13 +81,15 @@ void test('4-hour trench windows partition days cleanly and build deterministic 
   assert.ok(rightMountain > centerFloor + 10, 'Right canyon wall should rise into mountain ridge');
 });
 
-void test('OCEAN_ZONES rotates across 4-hour trenches and bot backfill places all 4 relic kinds validly', () => {
+void test('OCEAN_ZONES rotates across days, loops 3 players, and places 2 deeply hidden relics validly', () => {
   assert.equal(OCEAN_ZONES.length, 6);
+  assert.equal(GROUP_MAX_PLAYERS, 3);
+  assert.equal(RELICS_PER_DIVE, 2);
   assert.notEqual(getDailyFeaturedZone(1), getDailyFeaturedZone(2));
 
-  const dive = buildDailyDive('2026-11-18-T2', 2);
+  const dive = buildDailyDive('2026-11-18-T0', 2);
   const placements = generateBotPlacementsForGroup(dive, 42);
-  assert.equal(placements.length, 4);
+  assert.equal(placements.length, RELICS_PER_DIVE);
   assert.deepEqual(
     placements.map((p) => p.kind),
     [...ARTIFACT_SLOTS]
@@ -187,10 +192,10 @@ void test('hide craft, seeker defense, combined scoring, honors, and share card 
   assert.match(spoilerShare, /good luck beating 52s!/);
 });
 
-void test('rotating trench modifiers, bounty bonuses, and streak/passport honors evaluate cleanly', () => {
+void test('rotating daily modifiers, bounty bonuses, and streak/passport honors evaluate cleanly', () => {
   const seenModIds = new Set<string>();
-  for (let slot = 0; slot < TRENCH_MODIFIERS.length; slot++) {
-    const d = buildDailyDive(`2026-11-19-T${slot}`);
+  for (let dayOffset = 0; dayOffset < TRENCH_MODIFIERS.length; dayOffset++) {
+    const d = buildDailyDive(`2026-11-${19 + dayOffset}-T0`);
     seenModIds.add(d.modifier.id);
     assert.ok(d.modifier.sonarCooldownSec >= 60);
     assert.ok(d.modifier.boostSpeedMs >= 24.5);
@@ -454,11 +459,11 @@ void test('living squad Counter-Hunt detection unlocks newly hidden squadmates a
   );
 });
 
-void test('upgraded sneaky default hiding spots avoid open flat sand and Seek-4 scoring computes cleanly', () => {
-  const dive = buildDailyDive('2026-11-20-T3', 3);
+void test('upgraded sneaky default hiding spots avoid open flat sand and Seek-2 scoring computes cleanly', () => {
+  const dive = buildDailyDive('2026-11-20-T0', 3);
   for (let seedOffset = 0; seedOffset < 8; seedOffset++) {
     const spots = generateBotPlacementsForGroup(dive, dive.seed ^ ((seedOffset + 1) * 7919));
-    assert.equal(spots.length, 4);
+    assert.equal(spots.length, RELICS_PER_DIVE);
     let nonSandCount = 0;
     for (const p of spots) {
       const check = validateArtifactPlacement(p, dive, spots, p.seatIndex);
@@ -466,37 +471,37 @@ void test('upgraded sneaky default hiding spots avoid open flat sand and Seek-4 
       assert.ok(p.craftScore >= 500, `Sneaky default spot craftScore too low (${p.craftScore}) at ${p.zoneHint}`);
       if (p.surfaceType !== 'sand') nonSandCount += 1;
     }
-    assert.equal(nonSandCount, 4, 'All 4 default sneaky hides should use tucked-away rock/wood/coral cover');
+    assert.equal(nonSandCount, RELICS_PER_DIVE, 'Both default sneaky hides should use tucked-away rock/wood/coral cover');
   }
 
-  const seekFourScore = calculateGroupScore({
-    mySeatIndex: 2,
-    foundCount: 4,
-    targetCount: 4,
-    seekTimeSec: 72.5,
+  const seekTwoScore = calculateGroupScore({
+    mySeatIndex: 1,
+    foundCount: RELICS_PER_DIVE,
+    targetCount: RELICS_PER_DIVE,
+    seekTimeSec: 52.5,
     sonarPingsUsed: 1,
     hideCraftScore: 1120,
     hideDefenseScore: 240,
     completedAll: true,
     modifierBonus: dive.modifier.completionBonusPts,
   });
-  assert.equal(seekFourScore.targetCount, 4);
-  assert.equal(seekFourScore.foundCount, 4);
-  assert.equal(seekFourScore.artifactPoints, 2200);
-  assert.equal(seekFourScore.rank, 'S');
-  assert.ok(seekFourScore.styleBadges.includes('🔍 4/4 SEEKER'));
+  assert.equal(seekTwoScore.targetCount, RELICS_PER_DIVE);
+  assert.equal(seekTwoScore.foundCount, RELICS_PER_DIVE);
+  assert.equal(seekTwoScore.artifactPoints, 2200);
+  assert.equal(seekTwoScore.rank, 'S');
+  assert.ok(seekTwoScore.styleBadges.includes('🔍 2/2 SEEKER'));
 
   const share = buildGroupShareText({
     dive,
     groupName: 'Living Reef',
-    mySeatIndex: 2,
+    mySeatIndex: 1,
     teammates: ['zara'],
-    seekTimeSec: 72.5,
+    seekTimeSec: 52.5,
     sonarPingsUsed: 1,
-    breakdown: seekFourScore,
+    breakdown: seekTwoScore,
     placementHint: { surfaceType: 'wood', depthMeters: 24, zoneHint: 'Crashed Plane Reef' },
   });
-  assert.match(share, /all 4 relics|72\.5s/);
+  assert.match(share, /both relics|52\.5s/);
   assert.match(share, /u\/zara/);
 });
 

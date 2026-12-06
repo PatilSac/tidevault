@@ -116,26 +116,38 @@
             </svg>
             <h1 class="splash-title">TIDEVAULT</h1>
           </div>
-          <span class="splash-water" id="splash-water-badge">⏳ 3h 59m</span>
+          <button
+            class="bait-next-btn"
+            id="splash-bait-next-btn"
+            type="button"
+            title="Next ragebait"
+            aria-label="Next ragebait"
+          >
+            ↻
+          </button>
         </div>
 
-        <!-- Clutter-Free Hero Ragebait Card (Player Snoovatar + Name + Clear Time + 15 Classic Reddit Humblebrags!) -->
+        <!-- Clutter-Free On-The-Spot VS Ragebait Card (Challenger Snoovatar + Time VS Scrolling Viewer's Snoovatar + Name!) -->
         <div class="splash-bait-card" id="splash-bait-card">
-          <div class="bait-challenger-row">
-            <div class="bait-avatar-ring" id="splash-player-avatar"></div>
-            <div class="bait-meta">
-              <span class="bait-username" id="splash-bait-username">Reef Challenger</span>
-              <span class="bait-time-pill" id="splash-bait-time">⏱️ 14.2s CLEAR</span>
+          <div class="bait-vs-row">
+            <div class="bait-side is-challenger">
+              <div class="bait-avatar-ring" id="splash-player-avatar"></div>
+              <div class="bait-side-meta">
+                <span class="bait-username" id="splash-bait-username">Reef Challenger</span>
+                <span class="bait-time-pill" id="splash-bait-time">⏱️ 14.2s</span>
+              </div>
             </div>
-            <button
-              class="bait-next-btn"
-              id="splash-bait-next-btn"
-              type="button"
-              title="Next ragebait"
-              aria-label="Next ragebait"
-            >
-              ↻
-            </button>
+            <span class="bait-vs-pill" aria-hidden="true">VS</span>
+            <div class="bait-side is-viewer">
+              <div class="bait-side-meta is-right">
+                <span class="bait-viewer-tag">YOU</span>
+                <span class="bait-username is-viewer-name" id="splash-viewer-name">u/diver</span>
+              </div>
+              <div class="bait-avatar-ring is-viewer-ring" id="splash-viewer-avatar"></div>
+            </div>
+          </div>
+          <div class="bait-spot-line" id="splash-spot-line">
+            I doubt you can break 14.2s — can you do it really?
           </div>
           <p class="bait-quote" id="splash-callout-text">
             “Tagged this as &quot;Medium&quot; but honestly it's a 3-second find, not sure why the comments are struggling.”
@@ -145,7 +157,7 @@
         <!-- Clean High-CTR Start Button -->
         <button class="splash-launch-btn" id="splash-start-btn" type="button">
           <span class="launch-btn-shine" aria-hidden="true"></span>
-          <span id="splash-start-label">🌊 FIND THEIR RELIC →</span>
+          <span id="splash-start-label">😈 PROVE THEM WRONG →</span>
         </button>
       </aside>
     </section>
@@ -162,7 +174,7 @@
         </div>
 
         <div class="insights-body">
-          <!-- Visual 4-Artifact + Dive Torch SVG Showcase -->
+          <!-- Visual 2-Relic + Dive Torch SVG Showcase -->
           <div class="insights-artifacts" id="insights-artifacts"></div>
 
           <!-- Combined Clear 2x2 Mission Guide (Visual icons + crystal-clear instructions, fits iPhone with zero scroll!) -->
@@ -170,8 +182,8 @@
             <div class="insight-tile">
               <span class="insight-ico">👀</span>
               <div class="insight-copy">
-                <strong>1. FIND RELICS</strong>
-                <span>Search wrecks, plane, + wings &amp; cliffs. Found relics wiggle by your right stick!</span>
+                <strong>1. FIND 2 RELICS</strong>
+                <span>Hunt 2 deeply hidden relics across wrecks, plane &amp; cliffs. Found relics wiggle by your right stick!</span>
               </div>
             </div>
             <div class="insight-tile">
@@ -228,7 +240,7 @@
               title="Dive into the 3D coral canyon"
             >
               <span class="cta-main" id="insights-new-main">⏳ LOADING REEF…</span>
-              <span class="cta-sub" id="insights-new-sub">Find 4 hidden relics &amp; stash yours</span>
+              <span class="cta-sub" id="insights-new-sub">Find 2 hidden relics &amp; stash yours</span>
             </button>
           </div>
         </div>
@@ -274,7 +286,6 @@
             <span class="pill pill-cyan" id="hud-light-pill">☀️ SUNLIT</span>
             <span class="pill pill-slate" id="hud-depth">⚓ 18m</span>
             <span class="pill pill-amber" id="hud-time">0.0s</span>
-            <span class="pill pill-slate" id="hud-trench-clock">4h 00m</span>
           </div>
         </header>
 
@@ -307,7 +318,7 @@
         </div>
 
         <div class="mission-banner" id="mission-banner">
-          <span class="mission-step" id="mission-step">STEP 1 · FIND ALL 4 RELICS (0/4)</span>
+          <span class="mission-step" id="mission-step">STEP 1 · FIND BOTH RELICS (0/2)</span>
           <span class="mission-sub" id="mission-sub">
             Explore wrecks, cliff shelves &amp; coves — tap 📡 Sonar &amp; listen for clicks!
           </span>
@@ -383,12 +394,10 @@
             </button>
           </div>
           <div class="right-stick-cluster">
-            <div class="relic-dock" id="relic-bar" title="Found relics wiggle — tap any found relic to place it!">
+            <div class="relic-dock" id="relic-bar" title="Found relics wiggle — tap either relic to hide it!">
               <div class="relic-dock-hint hidden" id="relic-dock-hint">TAP TO HIDE</div>
               <div class="relic-dock-grid">
                 <button class="relic-slot" data-relic="flower_pot" type="button" title="Flower Pot (Find first)">🪴</button>
-                <button class="relic-slot" data-relic="seashell" type="button" title="Seashell (Find first)">🐚</button>
-                <button class="relic-slot" data-relic="statue" type="button" title="Statue (Find first)">🗿</button>
                 <button class="relic-slot" data-relic="wooden_boat" type="button" title="Wooden Boat (Find first)">⛵</button>
               </div>
             </div>
@@ -444,7 +453,6 @@
             <h2 class="panel-title" id="lobby-title">🏆 LEADERBOARD</h2>
           </div>
           <div class="panel-head-right">
-            <span class="pill pill-cyan" id="lobby-countdown">3h 59m left</span>
             <button class="icon-btn modal-close-btn" id="lobby-close-btn" type="button" title="Close">✕</button>
           </div>
         </div>
@@ -452,8 +460,7 @@
         <div class="panel-scroll-body">
           <div class="passport-strip hidden" id="lobby-passport-bar"></div>
           <div class="board-tabs">
-            <button class="tab-btn active" id="lobby-tab-trench" type="button">🏆 4H TRENCH</button>
-            <button class="tab-btn" id="lobby-tab-cumul" type="button">📈 TODAY</button>
+            <button class="tab-btn active" id="lobby-tab-cumul" type="button">📈 TODAY</button>
             <button class="tab-btn" id="lobby-tab-weekly" type="button">👑 WEEKLY</button>
           </div>
           <div class="board-list" id="lobby-board-list"></div>
@@ -541,7 +548,7 @@
           </div>
           <div class="clean-debrief-titles">
             <div class="debrief-mode-tag" id="debrief-mode-tag">DIVE COMPLETE</div>
-            <h2 class="debrief-title" id="debrief-title">ALL 4 RELICS FOUND &amp; HIDDEN!</h2>
+            <h2 class="debrief-title" id="debrief-title">BOTH RELICS FOUND &amp; HIDDEN!</h2>
           </div>
         </div>
 
@@ -581,7 +588,7 @@
             placeholder="Pick a classic Reddit ragebait or write your own…"
           ></textarea>
           <button class="primary-btn debrief-btn-past" id="save-tease-btn" type="button">
-            🔥 POST RAGEBAIT TO START SCREEN
+            🔥 POST RAGEBAIT COMMENT &amp; BAIT FEED
           </button>
         </div>
 

@@ -50,7 +50,7 @@ export function buildDailyLeaderboardCommentText(params: {
   if (leaders.length === 0) {
     const emptyLine =
       phase === 'midday'
-        ? `🌊 The reef board is wide open — first diver to find & re-hide all 4 relics claims **#1**!`
+        ? `🌊 The reef board is wide open — first diver to find & re-hide both relics claims **#1**!`
         : `🌊 Quiet tides today — tomorrow's throne is wide open for whoever dives in first!`;
     const footer =
       phase === 'midday'

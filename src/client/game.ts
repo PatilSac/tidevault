@@ -13,6 +13,7 @@ import {
   GROUP_MAX_PLAYERS,
   MAX_CAMO_PROPS_PER_RELIC,
   OCEAN_ZONES,
+  RELICS_PER_DIVE,
   buildDailyDive,
   computeHideCraftScore,
   generateBotPlacementsForGroup,
@@ -121,11 +122,13 @@ const splashDiverAvatar = document.getElementById('splash-diver-avatar');
 const splashDiverNametag = document.getElementById('splash-diver-nametag');
 const glassRelicPin = document.getElementById('glass-relic-pin');
 const glassPinTag = document.getElementById('glass-pin-tag');
-const splashWaterBadge = document.getElementById('splash-water-badge');
 const splashBaitCard = document.getElementById('splash-bait-card');
 const splashPlayerAvatar = document.getElementById('splash-player-avatar');
 const splashBaitUsername = document.getElementById('splash-bait-username');
 const splashBaitTime = document.getElementById('splash-bait-time');
+const splashViewerAvatar = document.getElementById('splash-viewer-avatar');
+const splashViewerName = document.getElementById('splash-viewer-name');
+const splashSpotLine = document.getElementById('splash-spot-line');
 const splashBaitNextBtn = document.getElementById('splash-bait-next-btn');
 const splashCalloutText = document.getElementById('splash-callout-text');
 const splashStartBtn = document.getElementById('splash-start-btn');
@@ -164,7 +167,6 @@ const relicSlots = Array.from(document.querySelectorAll<HTMLElement>('.relic-slo
 const hudDepth = document.getElementById('hud-depth');
 const hudLightPill = document.getElementById('hud-light-pill');
 const hudTime = document.getElementById('hud-time');
-const hudTrenchClock = document.getElementById('hud-trench-clock');
 const compassHeadingEl = document.getElementById('compass-heading');
 const compassLandmarksEl = document.getElementById('compass-landmarks');
 const challengeBanner = document.getElementById('challenge-banner');
@@ -214,9 +216,7 @@ const boostBtn = document.getElementById('boost-btn');
 const lobbyOverlay = document.getElementById('lobby-overlay');
 const lobbyTrenchKicker = document.getElementById('lobby-trench-kicker');
 const lobbyTitle = document.getElementById('lobby-title');
-const lobbyCountdown = document.getElementById('lobby-countdown');
 const lobbyPassportBar = document.getElementById('lobby-passport-bar');
-const lobbyTabTrench = document.getElementById('lobby-tab-trench');
 const lobbyTabCumul = document.getElementById('lobby-tab-cumul');
 const lobbyTabWeekly = document.getElementById('lobby-tab-weekly');
 const lobbyBoardList = document.getElementById('lobby-board-list');
@@ -425,7 +425,6 @@ function handleToggleMusic(): void {
 syncAudioUi();
 
 let activeDive: DailyDiveSpec = buildDailyDive(getTrenchSlotInfo().trenchId);
-let serverClockOffsetMs = 0;
 let playerState: DiverTrenchStats = {
   username: 'diver',
   trenchBestScore: null,
@@ -457,7 +456,9 @@ type SplashBaitSlide = {
   username: string;
   snoovatarUrl?: string | null;
   timeLabel: string;
+  spotLine: string;
   quote: string;
+  ctaLabel: string;
 };
 let feedBaits: FeedRagebaitEntry[] = [];
 let splashBaitDeck: SplashBaitSlide[] = [];
@@ -467,7 +468,7 @@ let splashCycleTimer: number | null = null;
 let trenchLeaderboard: LeaderboardEntry[] = [];
 let cumulativeLeaderboard: LeaderboardEntry[] = [];
 let weeklyLeaderboard: LeaderboardEntry[] = [];
-let activeBoardTab: 'trench' | 'cumulative' | 'weekly' = 'trench';
+let activeBoardTab: 'trench' | 'cumulative' | 'weekly' = 'cumulative';
 let offlineMode = false;
 
 let latestShareText = '';
@@ -541,13 +542,44 @@ function isRecordObj(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null;
 }
 
-function formatTrenchRemaining(endMs: number): string {
-  const now = Date.now() + serverClockOffsetMs;
-  const remMs = Math.max(0, endMs - now);
-  const totalMin = Math.floor(remMs / 60_000);
-  const hrs = Math.floor(totalMin / 60);
-  const mins = totalMin % 60;
-  return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+function buildViewerSpotHook(params: {
+  viewerUsername: string;
+  challengerName: string;
+  timeSecText: string | null;
+  variantIdx: number;
+}): { spotLine: string; ctaLabel: string } {
+  const hasRealViewer =
+    Boolean(params.viewerUsername) && params.viewerUsername.toLowerCase() !== 'diver';
+  const vShort = hasRealViewer ? `u/${params.viewerUsername}` : 'you';
+  const vLead = hasRealViewer ? `u/${params.viewerUsername}` : 'Hey diver';
+  const cLabel =
+    params.challengerName === 'Reef Challenger' ? 'the top diver' : `u/${params.challengerName}`;
+  const t = params.timeSecText;
+
+  const lines = t
+    ? [
+        `${vLead}, I doubt you can break ${t} — can you do it really?`,
+        `Hey ${vShort} — I hid both relics so far away you can't find them.`,
+        `${vLead}, can you really beat ${cLabel}'s ${t}?`,
+        `Bet ${vShort} burns every sonar ping and still misses them.`,
+        `${vLead}, ${cLabel} cleared both in ${t} — still scrolling?`,
+        `Think you've got sharper eyes than ${cLabel}, ${vShort}? Prove it.`,
+      ]
+    : [
+        `Hey ${vShort} — I hid both relics so far away you can't find them.`,
+        `${vLead}, I doubt you can beat ${cLabel} — can you do it really?`,
+        `Bet ${vShort} burns every sonar ping and still misses them.`,
+        `Think you've got sharper eyes than ${cLabel}, ${vShort}? Prove it.`,
+      ];
+
+  const spotLine = lines[Math.abs(params.variantIdx) % lines.length]!;
+  const ctaLabel =
+    hasRealViewer && params.viewerUsername.length <= 13
+      ? `😈 PROVE THEM WRONG, u/${params.viewerUsername} →`
+      : t
+        ? `😈 BEAT ${t} RIGHT NOW →`
+        : `😈 PROVE THEM WRONG →`;
+  return { spotLine, ctaLabel };
 }
 
 function showCallout(message: string, durationMs = 2600): void {
@@ -636,7 +668,7 @@ function syncInsightsStartButtons(ready: boolean, loadingPct?: number): void {
     if (insightsNewSub) {
       insightsNewSub.textContent = hasEnteredReefOnce
         ? 'Back to the coral canyon'
-        : 'Find 4 hidden relics & stash yours';
+        : 'Find 2 hidden relics & stash yours';
     }
     return;
   }
@@ -785,14 +817,22 @@ function renderCurrentSplashBait(animate = false): void {
     if (splashBaitTime) {
       splashBaitTime.textContent = slide.timeLabel;
     }
+    if (splashSpotLine) {
+      splashSpotLine.textContent = slide.spotLine;
+      splashSpotLine.classList.remove('swapping');
+    }
     if (splashCalloutText) {
       splashCalloutText.textContent = `“${slide.quote}”`;
       splashCalloutText.classList.remove('swapping');
     }
+    if (splashStartLabel && slide.ctaLabel) {
+      splashStartLabel.textContent = slide.ctaLabel;
+    }
   };
   if (animate && splashCalloutText) {
     splashCalloutText.classList.add('swapping');
-    window.setTimeout(apply, 220);
+    splashSpotLine?.classList.add('swapping');
+    window.setTimeout(apply, 200);
   } else {
     apply();
   }
@@ -983,7 +1023,6 @@ function syncIncomingInviteBadge(): void {
 }
 
 function applyInitResponse(raw: TrenchInitResponse): void {
-  serverClockOffsetMs = raw.serverNowMs - Date.now();
   activeDive = raw.dive;
   bubbleCurtain.setBiome(activeDive.biome);
   playerState = raw.player;
@@ -1020,31 +1059,33 @@ function renderSplashIdentityAndHooks(params: {
   const displayName =
     player.username && player.username !== 'diver' ? `u/${player.username}` : 'diver';
 
-  // 1. Player's original Reddit character in the swimming scuba diver + dive guide ring
+  // 1. Current scrolling viewer's original Reddit Snoovatar in scuba diver, dive guide, AND right side of VS ragebait card!
   renderSnooAvatarInto(splashDiverAvatar, snoovatarUrl, player.username);
   renderSnooAvatarInto(plungeDiverAvatar, snoovatarUrl, player.username);
+  renderSnooAvatarInto(splashViewerAvatar, snoovatarUrl, player.username);
   if (splashDiverNametag) {
     splashDiverNametag.textContent = displayName;
   }
-
-  // 2. Compact trench timer beside brand logo
-  if (splashWaterBadge) {
-    splashWaterBadge.textContent = `⏳ ${formatTrenchRemaining(dive.endMs)}`;
+  if (splashViewerName) {
+    splashViewerName.textContent = displayName;
   }
 
-  // 3. Build clutter-free Start Screen Ragebait Deck:
-  //    Priority 1: Real players who clicked "😈 RAGEBAIT OTHERS" (their Snoovatar + name + clear time + classic Reddit bait!)
-  //    Priority 2: Any incoming rival nudge waiting for you
-  //    Priority 3: Top diver or Reef Challenger paired with all 15 Classic Reddit Casual Humblebrag ragebaits!
+  // 2. Build clutter-free On-The-Spot VS Ragebait Deck:
+  //    Priority 1: Incoming rival nudge directly calling out this viewer
+  //    Priority 2: Real players who clicked "😈 RAGEBAIT OTHERS" (their Snoovatar + name + time VS the scrolling viewer!)
+  //    Priority 3: Best players on the board (rotating top divers' names & avatars!) paired with on-the-spot hooks & 15 Classic Reddit Humblebrags!
   const deck: SplashBaitSlide[] = [];
   const topBanterNudge = getActionableBanterNudges()[0] ?? null;
+  const meLower = (player.username || '').toLowerCase();
 
   if (safetySettings.quietMode) {
     deck.push({
       username: player.username || 'Reef Challenger',
       snoovatarUrl,
-      timeLabel: '🧘 QUIET REEF',
-      quote: 'Quiet Reef is ON — explore, find & hide relics in total peace.',
+      timeLabel: '🧘 QUIET',
+      spotLine: 'Quiet Reef is ON — find & hide both relics at your own pace.',
+      quote: 'Solo exploration active — turn off Quiet Reef anytime in Safety.',
+      ctaLabel: '🧘 ENTER QUIET REEF →',
     });
   } else {
     if (topBanterNudge) {
@@ -1052,42 +1093,83 @@ function renderSplashIdentityAndHooks(params: {
       const leaderMatch = [...dailyBoard, ...trenchBoard].find(
         (l) => l.username.toLowerCase() === topBanterNudge.finderUsername.toLowerCase()
       );
+      const viewerLabel =
+        player.username && player.username !== 'diver' ? `u/${player.username}` : 'Hey diver';
+      const fName =
+        topBanterNudge.finderUsername.length <= 12
+          ? `u/${topBanterNudge.finderUsername}`
+          : 'THEM';
       deck.push({
         username: topBanterNudge.finderUsername,
         snoovatarUrl: leaderMatch?.snoovatarUrl ?? null,
-        timeLabel: `😈 MOVED YOUR ${art.emoji}`,
+        timeLabel: `😈 HID ${art.emoji}`,
+        spotLine: `${viewerLabel}, u/${topBanterNudge.finderUsername} moved your ${art.shortName} — can you really find it?`,
         quote: topBanterNudge.finderTaunt || CLASSIC_REDDIT_RAGEBAITS[0]!,
+        ctaLabel: `😈 PROVE ${fName} WRONG →`,
       });
     }
 
-    for (const fb of feedBaits) {
+    // Real players who chose Ragebait = Yes at the end of a dive (prefer other players first so viewer isn't pitted against themselves!)
+    const sortedBaits = [...feedBaits].sort((a, b) => {
+      const aSelf = a.username.toLowerCase() === meLower ? 1 : 0;
+      const bSelf = b.username.toLowerCase() === meLower ? 1 : 0;
+      return aSelf - bSelf || b.createdAtMs - a.createdAtMs;
+    });
+    for (let idx = 0; idx < sortedBaits.length; idx++) {
+      const fb = sortedBaits[idx]!;
+      const timeSecText = fb.seekTimeSec > 0 ? `${fb.seekTimeSec.toFixed(1)}s` : null;
+      const hook = buildViewerSpotHook({
+        viewerUsername: player.username,
+        challengerName: fb.username,
+        timeSecText,
+        variantIdx: idx,
+      });
       deck.push({
         username: fb.username,
         snoovatarUrl: fb.snoovatarUrl ?? null,
-        timeLabel:
-          fb.seekTimeSec > 0
-            ? `⏱️ ${fb.seekTimeSec.toFixed(1)}s CLEAR`
-            : fb.score > 0
-              ? `🏆 ${fb.score.toLocaleString()} PTS`
-              : '😈 HID A RELIC',
+        timeLabel: timeSecText
+          ? `⏱️ ${timeSecText}`
+          : fb.score > 0
+            ? `🏆 ${fb.score.toLocaleString()}`
+            : '😈 HID 2',
+        spotLine: hook.spotLine,
         quote: fb.text,
+        ctaLabel: hook.ctaLabel,
       });
     }
 
-    // Pad with classic Reddit Casual Humblebrag baits so scrolling Redditors always see fresh banter!
-    const fallbackLeader = dailyBoard[0] ?? trenchBoard[0] ?? null;
+    // Rotate our best players on today's & weekly boards so the scrolling viewer gets called out by top divers!
+    const topPoolRaw = [...dailyBoard, ...weeklyLeaderboard, ...trenchBoard].filter(
+      (entry, index, arr) =>
+        entry.username &&
+        entry.username.toLowerCase() !== 'diver' &&
+        arr.findIndex((o) => o.username.toLowerCase() === entry.username.toLowerCase()) === index
+    );
+    const otherTopPlayers = topPoolRaw.filter((e) => e.username.toLowerCase() !== meLower);
+    const challengerPool = otherTopPlayers.length > 0 ? otherTopPlayers : topPoolRaw;
+
     const baseSeed = dive.seed >>> 0;
     const needed = Math.max(4, CLASSIC_REDDIT_RAGEBAITS.length - deck.length);
     for (let i = 0; i < needed && deck.length < 15; i++) {
       const bait = CLASSIC_REDDIT_RAGEBAITS[(baseSeed + i) % CLASSIC_REDDIT_RAGEBAITS.length]!;
-      const sampleSec = (11.4 + ((baseSeed + i * 7) % 24) * 0.9).toFixed(1);
+      const topPick = challengerPool.length > 0 ? challengerPool[i % challengerPool.length]! : null;
+      const sampleSec = `${(11.4 + ((baseSeed + i * 7) % 22) * 0.8).toFixed(1)}s`;
+      const cName = topPick ? topPick.username : 'Reef Challenger';
+      const hook = buildViewerSpotHook({
+        viewerUsername: player.username,
+        challengerName: cName,
+        timeSecText: sampleSec,
+        variantIdx: deck.length + i,
+      });
       deck.push({
-        username: fallbackLeader ? fallbackLeader.username : 'Reef Challenger',
-        snoovatarUrl: fallbackLeader ? fallbackLeader.snoovatarUrl ?? null : null,
-        timeLabel: fallbackLeader
-          ? `🏆 ${fallbackLeader.score.toLocaleString()} PTS`
-          : `⏱️ ${sampleSec}s CLEAR`,
+        username: cName,
+        snoovatarUrl: topPick ? topPick.snoovatarUrl ?? null : null,
+        timeLabel: topPick
+          ? `🏆 ${topPick.score.toLocaleString()} PTS`
+          : `⏱️ ${sampleSec}`,
+        spotLine: hook.spotLine,
         quote: bait,
+        ctaLabel: hook.ctaLabel,
       });
     }
   }
@@ -1095,21 +1177,6 @@ function renderSplashIdentityAndHooks(params: {
   splashBaitDeck = deck;
   splashBaitIdx = 0;
   renderCurrentSplashBait(false);
-
-  // 4. Crisp High-CTR Start CTA label
-  if (splashStartLabel) {
-    if (safetySettings.quietMode) {
-      splashStartLabel.textContent = '🧘 ENTER QUIET REEF';
-    } else if (topBanterNudge) {
-      const fName =
-        topBanterNudge.finderUsername.length <= 12
-          ? `u/${topBanterNudge.finderUsername}`
-          : 'THEM';
-      splashStartLabel.textContent = `😈 PROVE ${fName} WRONG →`;
-    } else {
-      splashStartLabel.textContent = '🌊 FIND THEIR RELIC →';
-    }
-  }
 }
 
 function renderInlineSplash(raw: TrenchInitResponse): void {
@@ -1160,7 +1227,6 @@ async function refreshLobbyLiveFromServer(manual = false): Promise<void> {
       if (isRecordObj(raw) && raw.type === 'trench-init') {
         const typed = raw as TrenchInitResponse;
         cachedInit = typed;
-        serverClockOffsetMs = typed.serverNowMs - Date.now();
         playerState = typed.player;
         honorsState = typed.honors;
         counterHunts = typed.counterHunts ?? [];
@@ -1271,9 +1337,6 @@ async function syncActiveGroupWithServer(): Promise<void> {
 }
 
 function syncSquadHeaderUI(): void {
-  if (hudTrenchClock) {
-    hudTrenchClock.textContent = formatTrenchRemaining(activeDive.endMs);
-  }
   if (!activeGroup) {
     if (hudSquadPill) hudSquadPill.textContent = '🌊 REEF HUNT';
     challengeBanner?.classList.add('hidden');
@@ -1501,9 +1564,6 @@ function renderLobbyOverlay(skipRefresh = false): void {
   if (lobbyTrenchKicker) {
     lobbyTrenchKicker.textContent = `TIDEVAULT · ${activeDive.trenchName.toUpperCase()} · ${activeDive.modifier.badge}`;
   }
-  if (lobbyCountdown) {
-    lobbyCountdown.textContent = `${formatTrenchRemaining(activeDive.endMs)} left`;
-  }
   if (lobbyTitle) {
     lobbyTitle.textContent = '🏆 LEADERBOARDS';
   }
@@ -1513,16 +1573,14 @@ function renderLobbyOverlay(skipRefresh = false): void {
 
   renderPassportInto(lobbyPassportBar);
 
-  lobbyTabTrench?.classList.toggle('active', activeBoardTab === 'trench');
+  if (activeBoardTab === 'trench') {
+    activeBoardTab = 'cumulative';
+  }
   lobbyTabCumul?.classList.toggle('active', activeBoardTab === 'cumulative');
   lobbyTabWeekly?.classList.toggle('active', activeBoardTab === 'weekly');
   renderBoardListInto(
     lobbyBoardList,
-    activeBoardTab === 'trench'
-      ? trenchLeaderboard
-      : activeBoardTab === 'cumulative'
-        ? cumulativeLeaderboard
-        : weeklyLeaderboard,
+    activeBoardTab === 'cumulative' ? cumulativeLeaderboard : weeklyLeaderboard,
     activeBoardTab
   );
 
@@ -1566,7 +1624,7 @@ async function handleStartNewDive(
     }
   }
 
-  // Offline local Seek-4 fallback (all 4 sneaky tucked-away default hiding spots!)
+  // Offline local Seek-2 fallback (2 deeply hidden tucked-away default hiding spots!)
   const seq = offlineGroupSeq++;
   const gId = `${activeDive.trenchId}-local-d${seq}`;
   const gName = generateGroupName(seq, activeDive.seed);
@@ -1579,11 +1637,11 @@ async function handleStartNewDive(
     myArtifactKind: getArtifactForSeat(0).id,
     phase: 'seek',
     humanMembers: [playerState.username],
-    openSeatsCount: 3,
+    openSeatsCount: Math.max(0, GROUP_MAX_PLAYERS - 1),
     myPlacement: null,
     myHiddenPlacements: [],
     hiddenSeatIndices: [],
-    totalTargets: GROUP_MAX_PLAYERS,
+    totalTargets: RELICS_PER_DIVE,
     targetPlacements: placements,
     revealedHiders: [],
     foundSeatIndices: [],
@@ -1692,8 +1750,8 @@ async function handleFinishDive(): Promise<void> {
   );
   const localBreakdown = calculateGroupScore({
     mySeatIndex: snapHidden[0] ?? snapGroup.mySeatIndex,
-    foundCount: GROUP_MAX_PLAYERS,
-    targetCount: GROUP_MAX_PLAYERS,
+    foundCount: RELICS_PER_DIVE,
+    targetCount: RELICS_PER_DIVE,
     seekTimeSec: snapSeekSec,
     sonarPingsUsed: snapPings,
     hideCraftScore: bestCraft,
@@ -1793,11 +1851,17 @@ async function handleSaveRelicTease(noteOverride?: string, showFeedback = true):
         if (showFeedback) {
           showToast(data.message);
           if (saveTeaseBtn) {
-            saveTeaseBtn.textContent = data.ok ? '🔥 RAGEBAIT LIVE ✓' : '🔥 POST RAGEBAIT TO START SCREEN';
+            saveTeaseBtn.textContent = data.ok
+              ? data.commentPosted
+                ? '🔥 COMMENTED & LIVE ON FEED ✓'
+                : '🔥 RAGEBAIT LIVE ON FEED ✓'
+              : '🔥 POST RAGEBAIT COMMENT & BAIT FEED';
             saveTeaseBtn.disabled = false;
           }
           if (data.ok && debriefRagebaitToggleBtn) {
-            debriefRagebaitToggleBtn.textContent = '😈 RAGEBAIT LIVE ✓';
+            debriefRagebaitToggleBtn.textContent = data.commentPosted
+              ? '😈 COMMENTED & BAITING ✓'
+              : '😈 RAGEBAIT LIVE ✓';
           }
         }
         return;
@@ -2683,7 +2747,7 @@ function openDiveGuideOverlay(): void {
     if (activeGroup?.challengeHostUsername) {
       loadingBiomePill.textContent = `⚔️ CHALLENGE FROM u/${activeGroup.challengeHostUsername}`;
     } else if (activeGroup) {
-      const targetTotal = activeGroup.totalTargets ?? GROUP_MAX_PLAYERS;
+      const targetTotal = activeGroup.totalTargets ?? RELICS_PER_DIVE;
       const rem = Math.max(0, targetTotal - activeGroup.foundSeatIndices.length);
       loadingBiomePill.textContent =
         activeGroup.phase === 'hide'
@@ -2767,7 +2831,7 @@ function startMatchFromActiveGroup(resetPosition: boolean): void {
 
   if (activeGroup.challengeHostUsername) {
     showCallout(
-      `⚔️ CHALLENGE FROM u/${activeGroup.challengeHostUsername}: Find all 4 relics (including theirs), then re-hide & ragebait!`,
+      `⚔️ CHALLENGE FROM u/${activeGroup.challengeHostUsername}: Find both relics (including theirs), then re-hide & ragebait!`,
       5400
     );
   } else if (activeGroup.isCounterHunt) {
@@ -2783,7 +2847,7 @@ function startMatchFromActiveGroup(resetPosition: boolean): void {
     );
   } else {
     showCallout(
-      `FIND 4 RELICS · Tap any wiggling found icon by the right stick to re-hide anytime, & tap ? bottles to tease!`,
+      `FIND BOTH RELICS · Tap a wiggling found icon by the right stick to re-hide anytime, & tap ? bottles to tease!`,
       5000
     );
   }
@@ -2931,10 +2995,10 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
             : ' — challenge raised!';
 
           if (activeGroup.phase === 'seek') {
-            // Mid-dive re-hide! Keep seeking the remaining relics seamlessly.
+            // Mid-dive re-hide! Keep seeking the remaining relic seamlessly.
             const rem = Math.max(
               0,
-              (activeGroup.totalTargets ?? GROUP_MAX_PLAYERS) - activeGroup.foundSeatIndices.length
+              (activeGroup.totalTargets ?? RELICS_PER_DIVE) - activeGroup.foundSeatIndices.length
             );
             syncSquadHeaderUI();
             triggerMissionFlash(4200);
@@ -2945,9 +3009,13 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
             return;
           }
 
-          // Final Hide phase (all 4 found): advance hand to next unhidden relic or let player Finish!
+          // Final Hide phase (both found): advance hand to next unhidden relic or let player Finish!
           const hiddenSeats = activeGroup.hiddenSeatIndices ?? [placedSeat];
-          const nextUnhidden = [0, 1, 2, 3].find((i) => !hiddenSeats.includes(i));
+          const seatPool = Array.from(
+            { length: activeGroup.totalTargets ?? RELICS_PER_DIVE },
+            (_, i) => i
+          );
+          const nextUnhidden = seatPool.find((i) => !hiddenSeats.includes(i));
           if (nextUnhidden !== undefined) {
             activeGroup.mySeatIndex = nextUnhidden;
             activeGroup.myArtifactKind = getArtifactForSeat(nextUnhidden).id;
@@ -3027,14 +3095,15 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
     sim?.syncMessageBottles(activeGroup.bottles);
   }
 
-  const foundAllFour = activeGroup.foundSeatIndices.length >= GROUP_MAX_PLAYERS;
-  if (foundAllFour && nextHidden.length >= GROUP_MAX_PLAYERS) {
+  const targetTotal = activeGroup.totalTargets ?? RELICS_PER_DIVE;
+  const foundAllTargets = activeGroup.foundSeatIndices.length >= targetTotal;
+  if (foundAllTargets && nextHidden.length >= targetTotal) {
     void handleFinishDive();
     return;
   }
 
-  if (!foundAllFour) {
-    const rem = Math.max(0, GROUP_MAX_PLAYERS - activeGroup.foundSeatIndices.length);
+  if (!foundAllTargets) {
+    const rem = Math.max(0, targetTotal - activeGroup.foundSeatIndices.length);
     syncSquadHeaderUI();
     triggerMissionFlash(4200);
     showCallout(
@@ -3044,7 +3113,9 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
     return;
   }
 
-  const nextUnhidden = [0, 1, 2, 3].find((i) => !nextHidden.includes(i));
+  const nextUnhidden = Array.from({ length: targetTotal }, (_, i) => i).find(
+    (i) => !nextHidden.includes(i)
+  );
   if (nextUnhidden !== undefined) {
     activeGroup.mySeatIndex = nextUnhidden;
     activeGroup.myArtifactKind = getArtifactForSeat(nextUnhidden).id;
@@ -3134,7 +3205,7 @@ async function handleTargetCollected(ev: {
 }): Promise<void> {
   if (!activeGroup) return;
   const entry = getArtifactForSeat(ev.seatIndex);
-  const targetTotal = activeGroup.totalTargets ?? GROUP_MAX_PLAYERS;
+  const targetTotal = activeGroup.totalTargets ?? RELICS_PER_DIVE;
   if (!activeGroup.foundSeatIndices.includes(ev.seatIndex)) {
     activeGroup.foundSeatIndices.push(ev.seatIndex);
   }
@@ -3161,8 +3232,8 @@ async function handleTargetCollected(ev: {
       activeGroup.isCounterHunt
         ? `⚔️ COUNTER-HUNT COMPLETE!`
         : alreadyHid >= 1
-          ? `🎉 ALL 4 FOUND! Tap ✅ FINISH (${alreadyHid}/4 re-hidden) or hide another relic!`
-          : '🎉 ALL 4 FOUND! Re-hide at least 1 relic somewhere sneaky to finish!',
+          ? `🎉 BOTH FOUND! Tap ✅ FINISH (${alreadyHid}/${targetTotal} re-hidden) or hide the other relic!`
+          : '🎉 BOTH FOUND! Re-hide at least 1 relic somewhere sneaky to finish!',
       4800
     );
   }
@@ -3312,14 +3383,15 @@ async function handleTargetCollected(ev: {
     sim?.syncMessageBottles(activeGroup.bottles);
   }
 
-  // Offline transition: Finding all 4 enters final Re-Hide step (or finishes if all 4 already re-hidden mid-dive!)
+  // Offline transition: Finding both enters final Re-Hide step (or finishes if both already re-hidden mid-dive!)
   if (ev.foundCount >= targetTotal && !activeGroup.isCounterHunt) {
     const alreadyHidden = activeGroup.hiddenSeatIndices ?? [];
-    if (alreadyHidden.length >= GROUP_MAX_PLAYERS) {
+    if (alreadyHidden.length >= targetTotal) {
       void handleFinishDive();
       return;
     }
-    const firstUnhidden = [0, 1, 2, 3].find((i) => !alreadyHidden.includes(i)) ?? 0;
+    const firstUnhidden =
+      Array.from({ length: targetTotal }, (_, i) => i).find((i) => !alreadyHidden.includes(i)) ?? 0;
     activeGroup.phase = 'hide';
     activeGroup.mySeatIndex = firstUnhidden;
     activeGroup.myArtifactKind = getArtifactForSeat(firstUnhidden).id;
@@ -3433,7 +3505,7 @@ function finishAndShowDebrief(params: {
   if (debriefTitle) {
     debriefTitle.textContent = isCounterHunt
       ? 'RIVAL RELIC CRACKED!'
-      : 'ALL 4 RELICS FOUND & HIDDEN!';
+      : 'BOTH RELICS FOUND & HIDDEN!';
   }
   if (debriefScore) {
     debriefScore.textContent = breakdown.totalScore.toLocaleString();
@@ -3465,8 +3537,8 @@ function finishAndShowDebrief(params: {
   if (saveTeaseBtn) {
     saveTeaseBtn.textContent =
       revealedList.length > 0
-        ? '🔥 POST TO START SCREEN & TAG RIVALS'
-        : '🔥 POST RAGEBAIT TO START SCREEN';
+        ? '🔥 POST RAGEBAIT COMMENT & TAG RIVALS'
+        : '🔥 POST RAGEBAIT COMMENT & BAIT FEED';
     saveTeaseBtn.disabled = false;
   }
   renderDebriefBanterPresets();
@@ -3815,7 +3887,6 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
   }
   if (hudDepth) hudDepth.textContent = `⚓ ${t.depthMeters}m`;
   if (hudTime) hudTime.textContent = `${t.diveTimeSec.toFixed(1)}s`;
-  if (hudTrenchClock) hudTrenchClock.textContent = formatTrenchRemaining(activeDive.endMs);
 
   if (compassHeadingEl) {
     const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
@@ -3917,7 +3988,7 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
 
     if (t.matchPhase === 'hide') {
       const hidCount = t.hiddenSeatIndices.length;
-      missionStep.textContent = `RE-HIDE ${myEntry.shortName.toUpperCase()} ${myEntry.emoji} (${hidCount}/4)`;
+      missionStep.textContent = `RE-HIDE ${myEntry.shortName.toUpperCase()} ${myEntry.emoji} (${hidCount}/${t.targetCount})`;
       missionSub.textContent = t.canHideAtAim
         ? `Tap/Click surface to hide (~${t.aimCraftScorePreview} craft) · tap icons by right stick to switch!`
         : t.hideBlockedReason ?? 'Aim at rock, wreck, plane, or coral to hide (tap right-stick relics to switch).';
@@ -3938,7 +4009,10 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
         const hasUnhiddenFound = t.foundSeatIndices.some(
           (s) => !t.hiddenSeatIndices.includes(s)
         );
-        missionStep.textContent = `FIND ALL ${t.targetCount} RELICS (${t.foundSeatIndices.length}/${t.targetCount})`;
+        missionStep.textContent =
+          t.targetCount === 2
+            ? `FIND BOTH RELICS (${t.foundSeatIndices.length}/2)`
+            : `FIND ALL ${t.targetCount} RELICS (${t.foundSeatIndices.length}/${t.targetCount})`;
         missionSub.textContent = hasUnhiddenFound
           ? 'Tap wiggling relic by right stick to hide anytime — or keep searching & tap ? bottles!'
           : isCompactPhone
@@ -3947,7 +4021,7 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
       }
     } else {
       missionStep.textContent = 'EXPEDITION COMPLETE';
-      missionSub.textContent = 'All 4 relics found & re-hidden!';
+      missionSub.textContent = 'Both relics found & re-hidden!';
     }
   }
 
@@ -3956,7 +4030,7 @@ function updateHudFromSim(t: DiveHudTelemetry): void {
     finishHideBtn.classList.toggle('hidden', !canFinish);
     if (canFinish && !finishingDiveInFlight) {
       finishHideBtn.disabled = false;
-      finishHideBtn.textContent = `✅ FINISH & RAGEBAIT (${t.hiddenSeatIndices.length}/4) →`;
+      finishHideBtn.textContent = `✅ FINISH & RAGEBAIT (${t.hiddenSeatIndices.length}/${t.targetCount}) →`;
     }
   }
 
@@ -4846,11 +4920,6 @@ insightsDiveNewBtn?.addEventListener('click', (e) => {
     showToast('🌊 Diving into a fresh reef with new players!');
     void handleStartNewDive(false, 'new');
   }
-});
-
-lobbyTabTrench?.addEventListener('click', () => {
-  activeBoardTab = 'trench';
-  renderLobbyOverlay(true);
 });
 
 lobbyTabCumul?.addEventListener('click', () => {

@@ -669,8 +669,8 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     float phaseGain = 0.94 + 0.26 * hgPhase;
 
     vec3 dayScatter = waterTint(zoneBlend) * ext * exp(-kdCol * roDepth) * opticalInt * phaseGain;
-    vec3 nightScatter = mix(vec3(0.018, 0.048, 0.128), vec3(0.042, 0.105, 0.245), sat(rd.y * 0.5 + 0.5));
-    return mix(dayScatter, nightScatter * (1.0 - exp(-d * 0.024)) * 0.80, uNightMix * 0.88);
+    vec3 nightScatter = mix(vec3(0.011, 0.032, 0.092), vec3(0.028, 0.074, 0.182), sat(rd.y * 0.5 + 0.5));
+    return mix(dayScatter, nightScatter * (1.0 - exp(-d * 0.024)) * 0.78, uNightMix * 0.90);
   }
 
   // Hemispheric underwater sky-to-seabed diffuse fill (vibrant azure zenith, deep sapphire shadow bounce)
@@ -682,7 +682,7 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     vec3 depthFade = exp(-kdAt(zoneBlend) * depth * 1.10);
     float openTerm = mix(0.20, 1.0, skyOpen);
     vec3 dayAmb = mix(nadirCol, zenithCol, hemi) * depthFade * openTerm * (0.58 + 0.42 * sat(depth / 30.0)) + vec3(0.003, 0.010, 0.022);
-    vec3 nightAmb = mix(vec3(0.030, 0.072, 0.168), vec3(0.072, 0.162, 0.325), skyOpen * hemi) * (0.58 + 0.42 * sat(1.0 - depth / 40.0));
+    vec3 nightAmb = mix(vec3(0.019, 0.048, 0.118), vec3(0.048, 0.114, 0.240), skyOpen * hemi) * (0.55 + 0.45 * sat(1.0 - depth / 40.0));
     return mix(dayAmb, nightAmb, uNightMix);
   }
 
@@ -690,7 +690,7 @@ const OCEAN_COMMON_GLSL = /* glsl */ `
     float horizMask = sqrt(max(1.0 - n.y * n.y, 0.0));
     float depth = max(-wp.y, 0.0);
     vec3 lateral = waterTint(zoneBlend) * exp(-kdAt(zoneBlend) * depth) * open * horizMask * 0.52;
-    return lateral * mix(1.0, 0.34, uNightMix);
+    return lateral * mix(1.0, 0.24, uNightMix);
   }
 
   vec3 computeTorchOrigin() {
@@ -2539,8 +2539,8 @@ export function createOceanPostProcessor(renderer: THREE.WebGLRenderer): OceanPo
         vec3 shaftCol = texture2D(uRayTex, lensUv).rgb;
         vec3 haloCol = texture2D(uBloomTex, lensUv).rgb;
 
-        vec3 hdr = sceneCol + shaftCol + haloCol * mix(0.105, 0.135, uNightMix);
-        hdr *= uExposure * mix(1.03, 1.24, uNightMix);
+        vec3 hdr = sceneCol + shaftCol + haloCol * mix(0.105, 0.145, uNightMix);
+        hdr *= uExposure * mix(1.03, 1.07, uNightMix);
 
         // Gentle dive-mask peripheral vignette
         hdr *= 1.0 - dot(centered, centered) * 0.45;

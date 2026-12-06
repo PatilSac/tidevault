@@ -85,6 +85,7 @@ export type DiveHudTelemetry = {
   canDropCamoAtAim: boolean;
   canCollectAtAim: boolean;
   collectTargetKind: ArtifactKind | null;
+  blockedCollectByCover: CamoPropKind | null;
   hasFlashlight: boolean;
   torchOn: boolean;
   lightPhase: OceanLightPhase;
@@ -117,6 +118,7 @@ export type SimCallbacks = {
   onFlashlightFound?: () => void;
   onBottleClicked?: (bottle: BottleMessage) => void;
   onCamoPropPickedUp?: (kind: CamoPropKind) => void;
+  onCollectBlockedByCover?: (coverKind: CamoPropKind) => void;
   onCamoPropPlaced?: (ev: {
     kind: CamoPropKind;
     attachedSeatIndex: number | null;
@@ -177,6 +179,7 @@ export class DiveSimulation {
   private lastHideReason: string | null = null;
   private lastHideCraftPreview = 0;
   private lastCollectHit: { seatIndex: number; kind: ArtifactKind } | null = null;
+  private lastBlockedCoverKind: CamoPropKind | null = null;
   private lastAimedBottle: BottleMessage | null = null;
   private lastFlashlightAim = false;
   private carriedCamoKind: CamoPropKind | null = null;
@@ -592,6 +595,8 @@ export class DiveSimulation {
     for (const tv of this.world.targets) {
       if (tv.collected || !tv.group.visible) continue;
       if (this.foundSeatIndices.includes(tv.seatIndex)) continue;
+      // If a movable boulder/coral hides this relic, seekers MUST pull that stone aside first!
+      if (this.world.getTargetCoverBlocker(this.camera.position, tv.seatIndex) !== null) continue;
       const toObj = tv.group.position.clone().sub(this.pos);
       const dist = toObj.length();
       if (dist <= bestDist && toObj.normalize().dot(camFwd) > 0.2) {
@@ -600,6 +605,26 @@ export class DiveSimulation {
       }
     }
     return best;
+  }
+
+  private findBlockedFrontTargetCover(maxDist = 8.5): CamoPropKind | null {
+    const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    let bestDist = maxDist;
+    let blockerKind: CamoPropKind | null = null;
+    for (const tv of this.world.targets) {
+      if (tv.collected || !tv.group.visible) continue;
+      if (this.foundSeatIndices.includes(tv.seatIndex)) continue;
+      const toObj = tv.group.position.clone().sub(this.pos);
+      const dist = toObj.length();
+      if (dist <= bestDist && toObj.normalize().dot(camFwd) > 0.45) {
+        const blocker = this.world.getTargetCoverBlocker(this.camera.position, tv.seatIndex);
+        if (blocker) {
+          bestDist = dist;
+          blockerKind = blocker;
+        }
+      }
+    }
+    return blockerKind;
   }
 
   /**
@@ -803,6 +828,11 @@ export class DiveSimulation {
             this.callbacks.onCamoPropPickedUp?.(picked.kind);
             return true;
           }
+        }
+        const blockedBy = this.findBlockedFrontTargetCover(8.5);
+        if (blockedBy) {
+          this.callbacks.onCollectBlockedByCover?.(blockedBy);
+          return false;
         }
         return false;
       }
@@ -1190,6 +1220,7 @@ export class DiveSimulation {
       }
 
       this.lastAimedBottle = null;
+      this.lastBlockedCoverKind = null;
       if (this.matchPhase === 'seek' && !isPlacingNow) {
         // Close-range reticle Collect raycast check (<= 18m) + immediate nearby grab prompt
         const ray = this.computeRayFromNdc(aimX, aimY);
@@ -1202,6 +1233,9 @@ export class DiveSimulation {
           this.lastAimedBottle = this.world.raycastBottle(ray.origin, ray.dir, COLLECT_REACH_M);
           if (!this.lastAimedBottle && this.carriedCamoKind === null) {
             this.lastAimedMovableProp = this.world.raycastMovableProp(ray.origin, ray.dir, 14.0);
+          }
+          if (this.sonarRevealSec > 0 || hydrophoneNear) {
+            this.lastBlockedCoverKind = this.findBlockedFrontTargetCover(8.5);
           }
         }
       }
@@ -1318,6 +1352,8 @@ export class DiveSimulation {
         this.carriedCamoKind === null &&
         this.lastCollectHit !== null,
       collectTargetKind: !isPlacingNow ? (this.lastCollectHit?.kind ?? null) : null,
+      blockedCollectByCover:
+        !isPlacingNow && this.lastCollectHit === null ? this.lastBlockedCoverKind : null,
       hasFlashlight: this.world.hasFlashlight(),
       torchOn: this.world.isTorchOn(),
       lightPhase: this.world.getLightPhase(),

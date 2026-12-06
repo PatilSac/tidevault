@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  ARTIFACT_CATALOG,
   MAX_CAMO_PROPS_PER_RELIC,
   SURFACE_Y,
   WORLD_HALF_X,
@@ -250,6 +251,7 @@ export type BuiltOceanWorld = {
     maxDist: number
   ) => BottleMessage | null;
   markTargetCollected: (seatIndex: number) => void;
+  getTargetCoverBlocker: (origin: THREE.Vector3, seatIndex: number) => CamoPropKind | null;
   raycastTargetArtifact: (
     origin: THREE.Vector3,
     dir: THREE.Vector3,
@@ -3549,7 +3551,7 @@ export async function buildOceanWorldAsync(
     return entry;
   };
 
-  // Scatter abundant large movable boulders (~55% stones), lush corals & vertical kelp stands across the reef!
+  // Scatter abundant large movable boulders (~66% stones), lush corals & vertical kelp stands across the reef!
   {
     const weightedKinds: ReadonlyArray<CamoPropKind> = [
       'stone',
@@ -3557,24 +3559,26 @@ export async function buildOceanWorldAsync(
       'stone',
       'coral',
       'stone',
+      'stone',
       'kelp',
+      'stone',
       'coral',
       'stone',
       'kelp',
     ];
-    const totalScatter = mobile ? 44 : 58;
+    const totalScatter = mobile ? 76 : 104;
     for (let i = 0; i < totalScatter; i++) {
       const kind = weightedKinds[i % weightedKinds.length]!;
       const z = 156 - (i / Math.max(1, totalScatter - 1)) * 296 + (rng() - 0.5) * 14;
       const cx = getChannelCenterX(z, dive);
       const hw = getChannelHalfWidth(z, dive);
-      const x = cx + (rng() - 0.5) * Math.max(22, hw * 1.55);
+      const x = cx + (rng() - 0.5) * Math.max(22, hw * 1.58);
       const y = terrain.sampleFloorY(x, z);
       if (y > SURFACE_Y - 3.0) continue;
-      if (Math.hypot(x - dive.spawn.x, z - dive.spawn.z) < 9.5) continue;
+      if (Math.hypot(x - dive.spawn.x, z - dive.spawn.z) < 8.5) continue;
       const baseScale =
         kind === 'stone'
-          ? 0.96 + rng() * 0.42
+          ? 0.98 + rng() * 0.44
           : kind === 'coral'
             ? 0.94 + rng() * 0.36
             : 0.95 + rng() * 0.32;
@@ -3592,6 +3596,40 @@ export async function buildOceanWorldAsync(
         },
         { userPlaced: false }
       );
+    }
+
+    // Guarantee 3 large movable boulders near every major landmark & Plane Reef so divers ALWAYS find cover stones nearby!
+    const planeAnchor = getPlaneReefSpot(dive);
+    const stoneAnchors: Array<{ x: number; z: number }> = [
+      ...dive.landmarks.map((lm) => ({ x: lm.x, z: lm.z })),
+      { x: planeAnchor.x, z: planeAnchor.z },
+      { x: dive.spawn.x, z: dive.spawn.z - 22 },
+    ];
+    for (let a = 0; a < stoneAnchors.length; a++) {
+      const anchor = stoneAnchors[a]!;
+      for (let k = 0; k < 3; k++) {
+        const ang = (k / 3) * Math.PI * 2 + a * 0.9 + rng() * 0.45;
+        const dist = 7.5 + rng() * 8.0;
+        const x = anchor.x + Math.cos(ang) * dist;
+        const z = anchor.z + Math.sin(ang) * dist;
+        const y = terrain.sampleFloorY(x, z);
+        if (y > SURFACE_Y - 3.0) continue;
+        if (Math.hypot(x - dive.spawn.x, z - dive.spawn.z) < 7.5) continue;
+        spawnMovableProp(
+          {
+            kind: 'stone',
+            x: Number(x.toFixed(2)),
+            y: Number((y + 0.04).toFixed(2)),
+            z: Number(z.toFixed(2)),
+            nx: 0,
+            ny: 1,
+            nz: 0,
+            yaw: Number((rng() * Math.PI * 2).toFixed(2)),
+            scale: Number((1.02 + rng() * 0.38).toFixed(2)),
+          },
+          { userPlaced: false }
+        );
+      }
     }
   }
 
@@ -3719,16 +3757,84 @@ export async function buildOceanWorldAsync(
     return matches.slice(0, MAX_CAMO_PROPS_PER_RELIC).map((m) => ({ ...m.p }));
   };
 
+  // Glowing distance beacon sprites + pulsing ring halo ONLY for the player's OWN hidden relics
+  // (lets you swim away for stones/kelp and easily spot where you hid your relics; invisible to seekers!)
+  const myHideBeaconGeo = new THREE.TorusGeometry(0.92, 0.065, 10, 28);
+  disposables.push(myHideBeaconGeo);
+  const myHideRingMat = new THREE.MeshBasicMaterial({
+    color: 0x38f8e2,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  disposables.push(myHideRingMat);
+
+  const myHideBadgeCache = new Map<ArtifactKind, THREE.SpriteMaterial>();
+  const getMyHideBadgeMat = (kind: ArtifactKind): THREE.SpriteMaterial => {
+    const cached = myHideBadgeCache.get(kind);
+    if (cached) return cached;
+    const emoji = ARTIFACT_CATALOG[kind].emoji;
+    const cv = document.createElement('canvas');
+    cv.width = 128;
+    cv.height = 128;
+    const ctx = cv.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 128, 128);
+      // Outer soft aqua glow so your own hidden relic is unmistakable from far across the canyon
+      const outerGlow = ctx.createRadialGradient(64, 64, 18, 64, 64, 62);
+      outerGlow.addColorStop(0, 'rgba(94, 234, 212, 0.92)');
+      outerGlow.addColorStop(0.55, 'rgba(14, 165, 233, 0.55)');
+      outerGlow.addColorStop(1, 'rgba(14, 165, 233, 0.0)');
+      ctx.fillStyle = outerGlow;
+      ctx.fillRect(0, 0, 128, 128);
+
+      const core = ctx.createRadialGradient(54, 46, 6, 64, 64, 42);
+      core.addColorStop(0, '#cffafe');
+      core.addColorStop(1, '#0891b2');
+      ctx.beginPath();
+      ctx.arc(64, 64, 40, 0, Math.PI * 2);
+      ctx.fillStyle = core;
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.font = '700 46px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(emoji, 64, 66);
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    disposables.push(tex);
+    const sMat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      fog: false,
+      opacity: 0.94,
+    });
+    disposables.push(sMat);
+    myHideBadgeCache.set(kind, sMat);
+    return sMat;
+  };
+
   const myPlacedEntries: Array<{
     seatIndex: number;
     placement: ArtifactPlacement;
     group: THREE.Group;
     mat: THREE.ShaderMaterial;
+    beacon: THREE.Sprite;
+    haloRing: THREE.Mesh;
   }> = [];
 
   const clearMyPlacedArtifacts = (): void => {
     for (const e of myPlacedEntries) {
       scene.remove(e.group);
+      scene.remove(e.beacon);
+      scene.remove(e.haloRing);
       disposeGroupGeometries(e.group);
       e.mat.dispose();
     }
@@ -3747,6 +3853,8 @@ export async function buildOceanWorldAsync(
       if (prevIdx >= 0) {
         const prev = myPlacedEntries[prevIdx]!;
         scene.remove(prev.group);
+        scene.remove(prev.beacon);
+        scene.remove(prev.haloRing);
         disposeGroupGeometries(prev.group);
         prev.mat.dispose();
         myPlacedEntries.splice(prevIdx, 1);
@@ -3768,7 +3876,26 @@ export async function buildOceanWorldAsync(
       alignGroupToNormal(grp, placement.nx, placement.ny, placement.nz, placement.yaw);
     }
     scene.add(grp);
-    myPlacedEntries.push({ seatIndex: placement.seatIndex, placement: { ...placement }, group: grp, mat });
+
+    const beacon = new THREE.Sprite(getMyHideBadgeMat(placement.kind));
+    beacon.renderOrder = 22;
+    beacon.position.set(grp.position.x, grp.position.y + 1.45, grp.position.z);
+    beacon.scale.setScalar(1.35);
+    scene.add(beacon);
+
+    const haloRing = new THREE.Mesh(myHideBeaconGeo, myHideRingMat);
+    haloRing.position.set(grp.position.x, grp.position.y + 0.45, grp.position.z);
+    haloRing.rotation.x = Math.PI * 0.5;
+    scene.add(haloRing);
+
+    myPlacedEntries.push({
+      seatIndex: placement.seatIndex,
+      placement: { ...placement },
+      group: grp,
+      mat,
+      beacon,
+      haloRing,
+    });
   };
 
   const targets: TargetArtifactVisual[] = [];
@@ -4271,6 +4398,66 @@ export async function buildOceanWorldAsync(
     };
   };
 
+  /**
+   * Returns the blocking cover kind ('stone' | 'coral') if a target relic is buried under
+   * or physically screened behind a movable boulder/coral from `origin`.
+   * Sonar & Hydrophone still detect covered relics normally — seekers simply have to move
+   * the blocking boulder aside before they can grab the relic!
+   */
+  const getTargetCoverBlocker = (
+    origin: THREE.Vector3,
+    seatIndex: number
+  ): CamoPropKind | null => {
+    const tv = targets.find((t) => t.seatIndex === seatIndex && !t.collected && t.group.visible);
+    if (!tv) return null;
+    if (typeof tv.placement.carrierIndex === 'number') return null;
+
+    tmpTargetCenter.set(0, 0.72, 0).applyQuaternion(tv.group.quaternion).add(tv.group.position);
+    const tx = tmpTargetCenter.x;
+    const ty = tmpTargetCenter.y;
+    const tz = tmpTargetCenter.z;
+    const segX = tx - origin.x;
+    const segY = ty - origin.y;
+    const segZ = tz - origin.z;
+    const segLen = Math.hypot(segX, segY, segZ);
+    if (segLen < 0.15) return null;
+    const invLen = 1 / segLen;
+    const dirX = segX * invLen;
+    const dirY = segY * invLen;
+    const dirZ = segZ * invLen;
+
+    for (const mp of movableProps) {
+      if (!mp.mesh.visible) continue;
+      if (mp.kind !== 'stone' && mp.kind !== 'coral') continue;
+      const sc = mp.placement.scale;
+      const lift = (mp.kind === 'stone' ? 0.96 : 1.02) * sc;
+      const cx = mp.placement.x + mp.placement.nx * lift;
+      const cy = mp.placement.y + mp.placement.ny * lift;
+      const cz = mp.placement.z + mp.placement.nz * lift;
+
+      // 1) Relic directly buried under / inside the boulder's cover footprint -> must move stone first!
+      const coverDist = Math.hypot(cx - tx, cy - ty, cz - tz);
+      const buryRad = (mp.kind === 'stone' ? 1.88 : 1.32) * sc;
+      if (coverDist <= buryRad) {
+        return mp.kind;
+      }
+
+      // 2) Boulder physically sits along the diver's line-of-sight between camera and relic!
+      const ox = cx - origin.x;
+      const oy = cy - origin.y;
+      const oz = cz - origin.z;
+      const proj = ox * dirX + oy * dirY + oz * dirZ;
+      if (proj > 0.25 && proj < segLen + 0.3) {
+        const perpSq = Math.max(0, ox * ox + oy * oy + oz * oz - proj * proj);
+        const screenRad = (mp.kind === 'stone' ? 1.72 : 1.38) * sc;
+        if (perpSq <= screenRad * screenRad) {
+          return mp.kind;
+        }
+      }
+    }
+    return null;
+  };
+
   const raycastTargetArtifact = (
     origin: THREE.Vector3,
     dir: THREE.Vector3,
@@ -4290,18 +4477,18 @@ export async function buildOceanWorldAsync(
     targetRaycaster.near = 0.25;
     targetRaycaster.far = maxDist;
     const hits = targetRaycaster.intersectObjects(activeGroups, true);
-    if (hits.length > 0) {
-      const first = hits[0]!;
-      let cur: THREE.Object3D | null = first.object;
+    for (const hitItem of hits) {
+      let cur: THREE.Object3D | null = hitItem.object;
       while (cur && cur.userData.seatIndex === undefined) {
         cur = cur.parent;
       }
       const seatIdx = cur?.userData.seatIndex;
       if (typeof seatIdx === 'number') {
+        if (getTargetCoverBlocker(origin, seatIdx) !== null) continue;
         return {
           seatIndex: seatIdx,
           kind: getArtifactForSeat(seatIdx).id,
-          distance: first.distance,
+          distance: hitItem.distance,
         };
       }
     }
@@ -4309,6 +4496,7 @@ export async function buildOceanWorldAsync(
     // Generous proximity cone fallback oriented along each artifact's outward surface normal
     let bestConeHit: TargetHit | null = null;
     for (const tv of activeTargets) {
+      if (getTargetCoverBlocker(origin, tv.seatIndex) !== null) continue;
       const isCarrier = typeof tv.placement.carrierIndex === 'number';
       if (isCarrier) {
         tmpTargetCenter.copy(tv.group.position);
@@ -4494,7 +4682,7 @@ export async function buildOceanWorldAsync(
   const camRightTmp = new THREE.Vector3();
   const camUpTmp = new THREE.Vector3();
 
-  const nightBgColor = new THREE.Color(0x081a38);
+  const nightBgColor = new THREE.Color(0x041026);
   const dayBgColor = new THREE.Color(palette.deepFog);
   const workingBgColor = new THREE.Color();
 
@@ -4522,6 +4710,18 @@ export async function buildOceanWorldAsync(
       if (typeof me.placement.carrierIndex === 'number') {
         applyCarrierTransform(me.group, me.placement, elapsed);
       }
+      // Keep your own placed relic's distance glow beacon & halo synced so you can easily bring stones/kelp back!
+      const bob = Math.sin(elapsed * 2.4 + me.seatIndex * 1.7) * 0.22;
+      me.beacon.position.set(me.group.position.x, me.group.position.y + 1.48 + bob, me.group.position.z);
+      const camDist = camera.position.distanceTo(me.group.position);
+      const beaconScale =
+        THREE.MathUtils.clamp(0.95 + camDist * 0.042, 1.05, 4.4) *
+        (1.0 + Math.sin(elapsed * 4.2 + me.seatIndex) * 0.08);
+      me.beacon.scale.setScalar(beaconScale);
+      me.haloRing.position.set(me.group.position.x, me.group.position.y + 0.42, me.group.position.z);
+      me.haloRing.rotation.z = elapsed * 1.1 + me.seatIndex;
+      const ringScale = 0.96 + Math.sin(elapsed * 3.1 + me.seatIndex) * 0.14;
+      me.haloRing.scale.setScalar(ringScale);
     }
 
     const solar = computeSolarCycle(elapsed, palette.sunCol, dive.modifier.id);
@@ -4537,8 +4737,8 @@ export async function buildOceanWorldAsync(
     }
 
     sunLight.position.copy(solar.sunDir).multiplyScalar(110);
-    sunLight.intensity = 1.75 * (1 - solar.nightMix * 0.72);
-    hemiLight.intensity = 1.2 * (1 - solar.nightMix * 0.65);
+    sunLight.intensity = 1.75 * (1 - solar.nightMix * 0.81);
+    hemiLight.intensity = 1.2 * (1 - solar.nightMix * 0.74);
     workingBgColor.copy(dayBgColor).lerp(nightBgColor, solar.nightMix);
     if (scene.background instanceof THREE.Color) {
       scene.background.copy(workingBgColor);
@@ -4672,6 +4872,7 @@ export async function buildOceanWorldAsync(
     syncGhostTrails,
     raycastBottle,
     markTargetCollected,
+    getTargetCoverBlocker,
     raycastTargetArtifact,
     update,
     renderFrame,

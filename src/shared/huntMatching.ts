@@ -236,3 +236,42 @@ export function findPendingCounterHuntSeats(params: {
   }
   return pending;
 }
+
+/**
+ * Returns true when a nudge/banter thread has NOT been replied to by `myUsername`
+ * since its latest incoming activity AND more than `maxUnrepliedGames` (default 3)
+ * dives have been started since that activity. Keeps actively-replied threads alive
+ * while auto-cleaning stale ignored nudges from the Nudge panel.
+ */
+export function isUnrepliedNudgeExpired(params: {
+  myUsername: string;
+  nudgeUpdatedAtMs: number;
+  replies: ReadonlyArray<{ author: string; createdAtMs: number }>;
+  userDiveTimestampsMs: ReadonlyArray<number>;
+  maxUnrepliedGames?: number;
+}): boolean {
+  const limit = Math.max(1, params.maxUnrepliedGames ?? 3);
+  const meLower = params.myUsername.trim().toLowerCase();
+  let myLatestReplyMs = 0;
+  let latestReplyMs = 0;
+  for (const r of params.replies) {
+    const ts = Number(r.createdAtMs) || 0;
+    if (ts > latestReplyMs) latestReplyMs = ts;
+    if (r.author.trim().toLowerCase() === meLower && ts > myLatestReplyMs) {
+      myLatestReplyMs = ts;
+    }
+  }
+  const referenceActivityMs = Math.max(params.nudgeUpdatedAtMs, latestReplyMs);
+  // If I already replied to the latest nudge/message in this thread, do NOT expire it
+  if (myLatestReplyMs >= referenceActivityMs && myLatestReplyMs > 0) {
+    return false;
+  }
+  let divesSince = 0;
+  for (const diveTs of params.userDiveTimestampsMs) {
+    if (diveTs > referenceActivityMs) {
+      divesSince++;
+      if (divesSince > limit) return true;
+    }
+  }
+  return false;
+}

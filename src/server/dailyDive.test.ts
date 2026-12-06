@@ -33,6 +33,7 @@ import {
   evaluateHuntInviteState,
   findPendingCounterHuntSeats,
   getSeatHideVersion,
+  isUnrepliedNudgeExpired,
   selectClosestRankedRivals,
 } from '../shared/huntMatching.ts';
 import {
@@ -577,4 +578,58 @@ void test('moving sea-creature carrier hides and camouflage cover props validate
     dive
   );
   assert.ok(camoCraft >= baseCraft + 200, '3 hand-placed camo props should boost hide craft score');
+});
+
+void test('unreplied nudges expire strictly after 3 newer games while replied banter stays active', () => {
+  const nudgeAt = 1_000;
+  // 0, 1, 2, 3 dives after nudge -> still visible in Nudge panel
+  assert.equal(
+    isUnrepliedNudgeExpired({
+      myUsername: 'Alice',
+      nudgeUpdatedAtMs: nudgeAt,
+      replies: [],
+      userDiveTimestampsMs: [500, 1_100, 1_200, 1_300],
+      maxUnrepliedGames: 3,
+    }),
+    false
+  );
+
+  // 4th dive after nudge with no reply -> pruned (> 3 games old)
+  assert.equal(
+    isUnrepliedNudgeExpired({
+      myUsername: 'Alice',
+      nudgeUpdatedAtMs: nudgeAt,
+      replies: [],
+      userDiveTimestampsMs: [500, 1_100, 1_200, 1_300, 1_400],
+      maxUnrepliedGames: 3,
+    }),
+    true
+  );
+
+  // If Alice DID reply to the nudge, keep the thread even after 4+ dives
+  assert.equal(
+    isUnrepliedNudgeExpired({
+      myUsername: 'Alice',
+      nudgeUpdatedAtMs: nudgeAt,
+      replies: [{ author: 'alice', createdAtMs: 1_050 }],
+      userDiveTimestampsMs: [1_100, 1_200, 1_300, 1_400, 1_500],
+      maxUnrepliedGames: 3,
+    }),
+    false
+  );
+
+  // If rival replies later and Alice ignores that reply for > 3 more dives -> pruned cleanly
+  assert.equal(
+    isUnrepliedNudgeExpired({
+      myUsername: 'Alice',
+      nudgeUpdatedAtMs: nudgeAt,
+      replies: [
+        { author: 'alice', createdAtMs: 1_050 },
+        { author: 'Bob', createdAtMs: 1_250 },
+      ],
+      userDiveTimestampsMs: [1_100, 1_300, 1_400, 1_500, 1_600],
+      maxUnrepliedGames: 3,
+    }),
+    true
+  );
 });

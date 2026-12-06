@@ -501,10 +501,18 @@ export type UpdateTeaseResponse = {
   message: string;
 };
 
+export type DiveMode = 'past' | 'new';
+
+export type StartNewDiveRequest = {
+  forceQuiet?: boolean;
+  diveMode?: DiveMode;
+};
+
 export type StartNewDiveResponse = {
   type: 'start-new-dive';
   ok: boolean;
   message?: string;
+  diveMode?: DiveMode;
   activeGroup: ActiveGroupSession;
   closestRivals: RankedRivalPeer[];
   huntInvites: HuntInviteSummary[];

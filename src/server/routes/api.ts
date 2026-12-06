@@ -51,6 +51,7 @@ import {
   evaluateHuntInviteState,
   findPendingCounterHuntSeats,
   getSeatHideVersion,
+  isUnrepliedNudgeExpired,
   selectClosestRankedRivals,
   type RankedPeerInput,
 } from '../../shared/huntMatching';
@@ -63,6 +64,7 @@ import type {
   CounterHuntOpportunity,
   CreateHuntInviteRequest,
   CreateHuntInviteResponse,
+  DiveMode,
   DiverTrenchStats,
   DropBottleRequest,
   DropBottleResponse,
@@ -101,6 +103,7 @@ import type {
   StartBanterHuntResponse,
   StartCounterHuntRequest,
   StartCounterHuntResponse,
+  StartNewDiveRequest,
   StartNewDiveResponse,
   StartupActivityItem,
   SubmitHideRequest,
@@ -811,6 +814,43 @@ function toPublicBanterThread(rec: StoredBanterRecord, myUsername: string): Reli
   };
 }
 
+const USER_DIVE_HISTORY_TTL_SEC = 60 * 60 * 24 * 60;
+
+async function recordUserDiveTimestamp(userKey: string, nowMs = Date.now()): Promise<void> {
+  if (!userKey) return;
+  const key = `tv:udive_times:${userKey}`;
+  try {
+    const raw = await redis.get(key);
+    let list: number[] = [];
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+      }
+    }
+    list.push(nowMs);
+    const trimmed = list.slice(-24);
+    await redis.set(key, JSON.stringify(trimmed), {
+      expiration: new Date(nowMs + USER_DIVE_HISTORY_TTL_SEC * 1000),
+    });
+  } catch {
+    // Non-fatal dive counter skip
+  }
+}
+
+async function getUserDiveTimestamps(userKey: string): Promise<number[]> {
+  if (!userKey) return [];
+  try {
+    const raw = await redis.get(`tv:udive_times:${userKey}`);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+  } catch {
+    return [];
+  }
+}
+
 async function listBanterThreadsForUser(params: {
   postId: string | undefined;
   userKey: string;
@@ -821,10 +861,13 @@ async function listBanterThreadsForUser(params: {
   const { postId, userKey, username, safety, syncRedditReplies } = params;
   if (safety.quietMode) return [];
   try {
-    const rawIds = await redis.zRange(`tv:ubanter:${userKey}`, 0, 19, {
-      by: 'rank',
-      reverse: true,
-    });
+    const [rawIds, userDiveTimestampsMs] = await Promise.all([
+      redis.zRange(`tv:ubanter:${userKey}`, 0, 19, {
+        by: 'rank',
+        reverse: true,
+      }),
+      getUserDiveTimestamps(userKey),
+    ]);
     if (rawIds.length === 0) return [];
     const records = await Promise.all(rawIds.map((r) => loadBanterRecord(r.member)));
     const blocked = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
@@ -907,8 +950,29 @@ async function listBanterThreadsForUser(params: {
       );
     }
 
+    // Auto-prune unreplied nudges older than 3 games (after syncing any direct Reddit comment replies!)
+    const expiredIds: string[] = [];
+    const activeValid = valid.filter((rec) => {
+      if (
+        isUnrepliedNudgeExpired({
+          myUsername: username,
+          nudgeUpdatedAtMs: rec.updatedAtMs,
+          replies: rec.replies,
+          userDiveTimestampsMs,
+          maxUnrepliedGames: 3,
+        })
+      ) {
+        expiredIds.push(rec.banterId);
+        return false;
+      }
+      return true;
+    });
+    if (expiredIds.length > 0) {
+      void redis.zRem(`tv:ubanter:${userKey}`, expiredIds).catch(() => {});
+    }
+
     // Filter blocked authors out of replies too
-    return valid.map((rec) => {
+    return activeValid.map((rec) => {
       const safeReplies = rec.replies.filter((rp) => !blocked.has(rp.author.toLowerCase()));
       return toPublicBanterThread({ ...rec, replies: safeReplies }, username);
     });
@@ -933,6 +997,7 @@ async function buildSeekFourTargetsForPlayer(params: {
   priorityByKind?: Partial<Record<ArtifactKind, PersistentRelicRecord>>;
   blockedUsernames?: Set<string>;
   quietMode?: boolean;
+  diveMode?: DiveMode;
 }): Promise<{
   seekTargets: ArtifactPlacement[];
   seekTargetMeta: Record<string, SeekTargetMeta>;
@@ -946,6 +1011,7 @@ async function buildSeekFourTargetsForPlayer(params: {
     priorityByKind,
     blockedUsernames,
     quietMode,
+    diveMode = 'past',
   } = params;
   const meLower = username.toLowerCase();
   const isBlocked = (name: string | null | undefined): boolean =>
@@ -1050,7 +1116,8 @@ async function buildSeekFourTargetsForPlayer(params: {
     }
 
     // 3. Persistent Living Relic Vault (unfound hides from ANY window or earlier day!)
-    if (!pickedPlacement && !quietMode) {
+    // Skipped in 'new' mode so players diving with a fresh crew get live current-trench teammates & fresh hides!
+    if (!pickedPlacement && !quietMode && diveMode !== 'new') {
       const pool = (vaultLists[seatIdx] ?? []).filter(
         (r) =>
           r.hiderUserKey !== userKey &&
@@ -1124,6 +1191,7 @@ async function startFreshSeekFirstDive(params: {
   preferredGroupId?: string | null;
   safety?: SafetySettings;
   forceQuiet?: boolean;
+  diveMode?: DiveMode;
 }): Promise<{ group: GroupRecord; seatIndex: number }> {
   const {
     trenchId,
@@ -1137,6 +1205,7 @@ async function startFreshSeekFirstDive(params: {
     nudgeRelicKind,
     preferredGroupId,
     forceQuiet,
+    diveMode = 'past',
   } = params;
 
   const safety = params.safety ?? (await getUserSafetySettings(userKey));
@@ -1207,9 +1276,11 @@ async function startFreshSeekFirstDive(params: {
     ...(priorityByKind && !effectiveQuiet ? { priorityByKind } : {}),
     blockedUsernames: blockedSet,
     quietMode: effectiveQuiet,
+    diveMode,
   });
 
   const now = Date.now();
+  void recordUserDiveTimestamp(userKey, now);
   const seat = group.seats[claimedSeat]!;
   seat.humanUserKey = userKey;
   seat.humanUsername = username;
@@ -3410,9 +3481,13 @@ api.post('/dive/new', async (c) => {
     }
 
     let forceQuiet = false;
+    let diveMode: DiveMode = 'past';
     try {
-      const reqBody = await c.req.json<{ forceQuiet?: boolean }>();
+      const reqBody = await c.req.json<StartNewDiveRequest>();
       forceQuiet = Boolean(reqBody?.forceQuiet);
+      if (reqBody?.diveMode === 'new' || reqBody?.diveMode === 'past') {
+        diveMode = reqBody.diveMode;
+      }
     } catch {
       // Optional JSON body
     }
@@ -3422,6 +3497,57 @@ api.post('/dive/new', async (c) => {
       ? { ...safety, quietMode: true }
       : safety;
 
+    // In 'past' mode (Hunt Past Hides), automatically prioritize any unfound rival re-hide nudge if available!
+    let autoPriorityByKind: Partial<Record<ArtifactKind, PersistentRelicRecord>> | undefined;
+    let autoChallengeHost: string | null = null;
+    let autoChallengeNote: string | null = null;
+    let autoNudgeBanterId: string | null = null;
+    let autoNudgeRelicKind: ArtifactKind | null = null;
+
+    if (diveMode === 'past' && !effectiveSafety.quietMode) {
+      const [activeThreads, foundDoneMap] = await Promise.all([
+        listBanterThreadsForUser({
+          postId,
+          userKey,
+          username,
+          safety: effectiveSafety,
+          syncRedditReplies: false,
+        }),
+        redis.hGetAll(`tv:urelicsdone:${userKey}`),
+      ]);
+      for (const th of activeThreads) {
+        if (!th.canHuntNewSpot) continue;
+        const fullRec = await loadBanterRecord(th.banterId);
+        if (!fullRec || !fullRec.newHidePlacement) continue;
+        const relicId = fullRec.newHideRelicId ?? `banter-rehide-${fullRec.banterId}`;
+        if (foundDoneMap[relicId] === '1') continue;
+        const art = ARTIFACT_CATALOG[fullRec.relicKind];
+        autoPriorityByKind = {
+          [fullRec.relicKind]: {
+            relicId,
+            kind: fullRec.relicKind,
+            seatIndex: fullRec.seatIndex,
+            hiderUserKey: fullRec.finderUserKey,
+            hiderUsername: fullRec.finderUsername,
+            teaseNote: fullRec.finderTaunt || `Find where I moved your ${art.shortName}!`,
+            placement: fullRec.newHidePlacement,
+            trenchId: fullRec.trenchId,
+            sourceGroupId: fullRec.groupId,
+            placedAtMs: fullRec.updatedAtMs,
+            findsCount: 0,
+            volleyCount: fullRec.volleyCount ?? 1,
+            ...(fullRec.commentId ? { rootCommentId: fullRec.commentId } : {}),
+          },
+        };
+        autoChallengeHost = fullRec.finderUsername;
+        autoChallengeNote =
+          fullRec.finderTaunt || `Moved your ${art.emoji} — find where I stashed it!`;
+        autoNudgeBanterId = fullRec.banterId;
+        autoNudgeRelicKind = fullRec.relicKind;
+        break;
+      }
+    }
+
     const started = await startFreshSeekFirstDive({
       trenchId: trench.trenchId,
       dive,
@@ -3429,6 +3555,12 @@ api.post('/dive/new', async (c) => {
       username,
       safety: effectiveSafety,
       forceQuiet,
+      diveMode,
+      ...(autoPriorityByKind ? { priorityByKind: autoPriorityByKind } : {}),
+      ...(autoChallengeHost ? { challengeHostUsername: autoChallengeHost } : {}),
+      ...(autoChallengeNote ? { challengeNote: autoChallengeNote } : {}),
+      ...(autoNudgeBanterId ? { nudgeBanterId: autoNudgeBanterId } : {}),
+      ...(autoNudgeRelicKind ? { nudgeRelicKind: autoNudgeRelicKind } : {}),
     });
 
     const [closestPeerInfo, rawCounterHunts, revealBottles] = await Promise.all([
@@ -3460,6 +3592,7 @@ api.post('/dive/new', async (c) => {
     return c.json<StartNewDiveResponse>({
       type: 'start-new-dive',
       ok: true,
+      diveMode,
       activeGroup: buildActiveGroupSession(started.group, started.seatIndex, {
         safety: effectiveSafety,
         extraBottles: revealBottles,
@@ -3858,22 +3991,19 @@ api.post('/group/hide', async (c) => {
           if (cleanTease) rec.finderTaunt = cleanTease;
           rec.updatedAtMs = now;
 
-          // Automatically post a threaded nudge comment to the Reddit post so both users can banter in-app AND on Reddit!
+          // Automatically post a short, cheeky threaded comment to the Reddit post!
           if (!hadAlreadyRaised && isRedditPostId(postId) && rec.originalHiderUserKey !== userKey) {
-            const volleyBadge = nextVolley >= 2 ? ` (🔥 Volley ×${nextVolley})` : '';
+            const volleyBadge = nextVolley >= 2 ? `🔥×${nextVolley} ` : '';
             const specialTwist =
               carrierKind === 'manta'
-                ? ' — riding a **gliding Manta Ray** 🦈'
+                ? ' onto a Manta Ray 🦈'
                 : carrierKind === 'dolphin'
-                  ? ' — riding a **porpoising Dolphin** 🐬'
+                  ? ' onto a Dolphin 🐬'
                   : cleanedCamoProps.length > 0
-                    ? ` — camouflaged with **${cleanedCamoProps.length} reef prop${cleanedCamoProps.length === 1 ? '' : 's'}** 🪸🪨`
+                    ? ' behind reef cover 🪨'
                     : '';
-            const quotePart = rec.finderTaunt ? `\n\n> "${rec.finderTaunt}"` : '';
-            const commentText =
-              `🎯 **u/${username}** found **u/${rec.originalHider}**'s ${artMeta.emoji} **${artMeta.shortName}**${volleyBadge} near **${rec.foundAt.zoneHint}** & re-hid it somewhere sneakier (${sanitizedPlacement.craftScore} craft)${specialTwist}!` +
-              quotePart +
-              `\n\nYour turn, u/${rec.originalHider} — reply right under this thread or jump back into Tidevault to find where **u/${username}** hid it!`;
+            const quotePart = rec.finderTaunt ? ` — "${rec.finderTaunt}"` : ' — good luck finding it 👀';
+            const commentText = `${volleyBadge}u/${username} swiped u/${rec.originalHider}'s ${artMeta.emoji} & stashed it somewhere sneakier${specialTwist}${quotePart}`;
 
             const posted = await postThreadedBanterComment({
               postId,
@@ -3945,10 +4075,10 @@ api.post('/group/hide', async (c) => {
           targetUserKey: crackedMeta.hiderUserKey,
           senderUsername: username,
           kindTag: `rehide_${hideSeatIdx}_${now}`,
-          title: `${volleyPrefix}u/${username} found your ${artMeta.emoji} & re-hid it!`,
+          title: `${volleyPrefix}u/${username} swiped your ${artMeta.emoji}!`,
           body: cleanTease
-            ? `u/${username} left a bottle at your old spot: "${cleanTease}" — dive back in or reply in the Reddit thread!`
-            : `u/${username} found your ${artMeta.shortName} & hid it somewhere new${carrierHint} (${sanitizedPlacement.craftScore} craft) — reply in comments or jump back in!`,
+            ? `u/${username} → u/${crackedMeta.hiderUsername ?? 'you'}: "${cleanTease}"`
+            : `u/${username} moved your ${artMeta.emoji}${carrierHint} — bet you can't find it!`,
           ...(threadCommentIdForNotify
             ? { explicitLinkId: threadCommentIdForNotify }
             : { directPostLink: true }),
@@ -5784,7 +5914,6 @@ api.post('/hunt-invite/create', async (c) => {
     const rehiddenEntries = Object.values(hostSeat.rehiddenPlacements ?? {});
     const primaryHide = rehiddenEntries[0] ?? hostSeat.placement;
     const hostArt = ARTIFACT_CATALOG[primaryHide.kind];
-    const hostDepthM = Math.round(Math.max(4, -primaryHide.y));
 
     const screenedNote = sanitizeAndScreenUserText(body.note ?? '', 120);
     if (!screenedNote.ok) {
@@ -5818,17 +5947,11 @@ api.post('/hunt-invite/create', async (c) => {
       invitedRanksAtInvite[r.username] = r.rank;
     }
 
-    // Build Reddit Challenge comment featuring the host's real hidden relic + ragebait tease!
     const tagList =
       invitedUsernames.length > 0
         ? invitedUsernames.map((u) => `u/${u}`).join(' ')
         : 'fellow divers';
-    const rankTag = closestPeerInfo.myRank !== null ? ` (Rank #${closestPeerInfo.myRank})` : '';
-    const commentText =
-      `🤿 **Tidevault Hide Challenge — ${dive.trenchName}**\n\n` +
-      `u/${username}${rankTag} hid **${hostArt.emoji} ${hostArt.shortName}** (~${hostDepthM}m deep) and dares ${tagList} to find it!\n\n` +
-      `> "${customNote}"\n\n` +
-      `**Accept the challenge:** Open Tidevault above & tap **⚔️ HUNT u/${username}'S REEF** (or **🏆 Ranks → ⚔️ Challenges**) to find it, re-hide it somewhere sneakier, and taunt them back!`;
+    const commentText = `🤿 u/${username} stashed ${hostArt.emoji} & dares ${tagList} to find it — "${customNote}"`;
 
     let postedCommentId: string | null = null;
     let commentPosted = false;
@@ -6453,8 +6576,6 @@ api.post('/banter/taunt', async (c) => {
       );
     }
 
-    const trench = getTrenchSlotInfo();
-    const dive = buildDailyDive(trench.trenchId);
     const username = (await reddit.getCurrentUsername()) ?? 'diver';
     const userKey = userId ?? username;
     const safety = await getUserSafetySettings(userKey);
@@ -6508,16 +6629,9 @@ api.post('/banter/taunt', async (c) => {
       ).join(', ');
       const firstRec = matchedThreads[0]!;
       const art = ARTIFACT_CATALOG[firstRec.relicKind];
-      const newDepth = primaryNewHide ? Math.round(Math.max(4, -primaryNewHide.y)) : null;
-      const whereMoved = newDepth ? ` (~${newDepth}m deep somewhere sneaky)` : ' somewhere sneakier';
       const existingRoot =
         matchedThreads.find((t) => isRedditCommentId(t.commentId))?.commentId ?? null;
-      const commentBody = existingRoot
-        ? `😈 ${hiderMentions} — **u/${username}**'s taunt on your ${art.emoji} ${art.shortName}: "${tauntText}" — come find where I hid it now!`
-        : `🎯 **u/${username} cracked ${hiderMentions}'s hiding spot in ${dive.trenchName}!**\n\n` +
-          `Found ${art.emoji} **${art.shortName}** near **${firstRec.foundAt.zoneHint}** (left a glowing reveal bottle right at the old spot!) and re-hid it${whereMoved}!\n\n` +
-          `> "${tauntText}"\n\n` +
-          `Think you can find where **u/${username}** hid it now, ${hiderMentions}? Reply right here for banter or jump back into Tidevault!`;
+      const commentBody = `😈 u/${username} raided ${hiderMentions}'s ${art.emoji} & stashed it somewhere sneakier — "${tauntText}"`;
 
       const posted = await postThreadedBanterComment({
         postId,
@@ -6702,10 +6816,7 @@ api.post('/banter/reply', async (c) => {
     let replyCommentId: `t1_${string}` | null = null;
     if (isRedditPostId(postId) && body.postToReddit !== false) {
       const art = ARTIFACT_CATALOG[rec.relicKind];
-      const hasRoot = isRedditCommentId(rec.commentId);
-      const redditBody = hasRoot
-        ? `u/${otherUsername} — ${replyText}`
-        : `🍾 **Reef Banter (${art.emoji} ${art.shortName} · u/${username} ↔ u/${otherUsername}):** ${replyText}`;
+      const redditBody = `💬 u/${username} → u/${otherUsername} (${art.emoji}): "${replyText}"`;
       const posted = await postThreadedBanterComment({
         postId,
         groupId: rec.groupId,
@@ -7007,8 +7118,6 @@ api.post('/bottle/found-note', async (c) => {
       );
     }
 
-    const trench = getTrenchSlotInfo();
-    const dive = buildDailyDive(trench.trenchId);
     const username = (await reddit.getCurrentUsername()) ?? 'diver';
     const userKey = userId ?? username;
     const safety = await getUserSafetySettings(userKey);
@@ -7063,14 +7172,8 @@ api.post('/bottle/found-note', async (c) => {
             ? rec.commentId
             : null;
           if (isRedditPostId(postId) && body.postToReddit !== false) {
-            const volleyTag = (rec.volleyCount ?? 1) >= 2 ? ` (🔥 Volley ×${rec.volleyCount})` : '';
-            const hasExistingThread = isRedditCommentId(rec.commentId);
-            const bottleCommentBody = hasExistingThread
-              ? `🍾 **u/${username}** sealed a bottle at **u/${rec.originalHider}**'s old ${art.emoji} spot (${rec.foundAt.zoneHint}):\n\n> "${cleanText}"\n\nReply right here or dive back in, u/${rec.originalHider}!`
-              : `🍾 **u/${username} cracked u/${rec.originalHider}'s ${art.emoji} ${art.shortName}${volleyTag} in ${dive.trenchName}!**\n\n` +
-                `Left a message bottle at **${rec.foundAt.zoneHint}** and re-hid the ${art.shortName} somewhere sneakier!\n\n` +
-                `> "${cleanText}"\n\n` +
-                `Your turn, u/${rec.originalHider} — reply right here or dive back in to find where **u/${username}** tucked it!`;
+            const volleyTag = (rec.volleyCount ?? 1) >= 2 ? `🔥×${rec.volleyCount} ` : '';
+            const bottleCommentBody = `${volleyTag}🍾 u/${username} cracked u/${rec.originalHider}'s ${art.emoji} & left a bottle — "${cleanText}"`;
             const posted = await postThreadedBanterComment({
               postId,
               groupId: group.groupId,

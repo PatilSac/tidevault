@@ -326,10 +326,10 @@
         <div class="sonar-strip hidden" id="sonar-strip"></div>
         <div class="hydrophone-pill hidden" id="hydrophone-pill">〰️ FAINT HYDROPHONE CLICK NEARBY</div>
         <div class="hider-reveal-toast hidden" id="hider-reveal-toast">
+          <button class="toast-block-btn" id="hider-reveal-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
           <span class="toast-msg-text" id="hider-reveal-text"></span>
           <div class="toast-actions">
             <button class="toast-mini-btn" id="hider-reveal-reply-btn" type="button">💬 BANTER</button>
-            <button class="toast-block-btn" id="hider-reveal-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
             <button class="toast-close-btn" id="hider-reveal-close-btn" type="button" title="Dismiss" aria-label="Close reveal banner">✕</button>
           </div>
         </div>
@@ -338,10 +338,10 @@
           <button class="toast-close-btn" id="callout-close-btn" type="button" title="Dismiss" aria-label="Close notice">✕</button>
         </div>
         <div class="bottle-toast hidden" id="bottle-toast">
+          <button class="toast-block-btn hidden" id="bottle-toast-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
           <span class="toast-msg-text" id="bottle-toast-text"></span>
           <div class="toast-actions">
             <button class="toast-mini-btn hidden" id="bottle-toast-banter-btn" type="button">💬 BANTER</button>
-            <button class="toast-block-btn hidden" id="bottle-toast-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
             <button class="toast-close-btn" id="bottle-toast-close-btn" type="button" title="Dismiss" aria-label="Close bottle note">✕</button>
           </div>
         </div>
@@ -414,12 +414,14 @@
     <div class="overlay hidden" id="bottle-note-overlay">
       <div class="panel-card bottle-note-card">
         <div class="panel-head">
-          <div>
-            <div class="panel-kicker" id="bottle-note-kicker">🍾 FOUND-SPOT BOTTLE</div>
-            <h2 class="panel-title" id="bottle-note-title">LEAVE A BOTTLE MESSAGE</h2>
+          <div class="panel-head-left">
+            <button class="toast-block-btn hidden" id="bottle-note-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
+            <div>
+              <div class="panel-kicker" id="bottle-note-kicker">🍾 FOUND-SPOT BOTTLE</div>
+              <h2 class="panel-title" id="bottle-note-title">LEAVE A BOTTLE MESSAGE</h2>
+            </div>
           </div>
           <div class="panel-head-right">
-            <button class="toast-block-btn hidden" id="bottle-note-block-btn" type="button" title="Mute &amp; block this diver">🚫</button>
             <button class="icon-btn modal-close-btn" id="bottle-note-close-btn" type="button" title="Close">✕</button>
           </div>
         </div>

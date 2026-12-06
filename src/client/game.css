@@ -2802,6 +2802,14 @@ body.world-loading .hud {
   flex-shrink: 0;
 }
 
+.panel-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .panel-scroll-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -4092,6 +4100,7 @@ body.world-loading .hud {
 }
 
 .toast-block-btn {
+  flex-shrink: 0;
   border: 1px solid rgba(248, 113, 113, 0.55);
   border-radius: 999px;
   padding: 3px 7px;
@@ -4233,8 +4242,13 @@ body.world-loading .hud {
 .banter-card-head {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
+}
+
+.banter-card-meta {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .banter-card-title {

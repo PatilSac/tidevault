@@ -2348,6 +2348,7 @@ function renderBanterInbox(): void {
     head.className = 'banter-card-head';
 
     const metaWrap = document.createElement('div');
+    metaWrap.className = 'banter-card-meta';
     const title = document.createElement('div');
     title.className = 'banter-card-title';
     const volleyPrefix =
@@ -2375,7 +2376,7 @@ function renderBanterInbox(): void {
       void handleUpdateSafety({ action: 'block_user', username: otherUser });
     });
 
-    head.append(metaWrap, blockBtn);
+    head.append(blockBtn, metaWrap);
     card.appendChild(head);
 
     if (thread.finderTaunt) {

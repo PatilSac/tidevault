@@ -2963,6 +2963,9 @@ api.get('/trench/init', async (c) => {
     const username = (await reddit.getCurrentUsername()) ?? 'diver';
     const userKey = userId ?? username;
     void recordUsernameToUserId(username, userId);
+    if (isRedditPostId(postId)) {
+      void redis.set('tv:active_post_id', postId).catch(() => {});
+    }
 
     const weekKey = getUtcWeekKey(trench.dateKey);
     const [

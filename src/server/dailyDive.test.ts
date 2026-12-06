@@ -41,6 +41,7 @@ import {
   CLASSIC_REDDIT_RAGEBAITS,
   MAX_DAILY_BANTER_PINGS,
   PLAYFUL_BANTER_PRESETS,
+  buildDailyLeaderboardCommentText,
   sanitizeAndScreenUserText,
 } from '../shared/textSafety.ts';
 
@@ -659,4 +660,29 @@ void test('unbeaten relic survival duration formats cleanly for 1st-find notific
     formatUnbeatenDuration(base, base + (2 * 24 + 5) * 60 * 60_000),
     ' after 2d 5h unbeaten'
   );
+});
+
+void test('pinned midday & end-of-day daily leaderboard comment formats cleanly', () => {
+  const midday = buildDailyLeaderboardCommentText({
+    phase: 'midday',
+    dateKey: '2026-12-06',
+    leaders: [
+      { username: 'Alice', score: 6420 },
+      { username: 'Bob', score: 5910 },
+    ],
+  });
+  assert.match(midday, /MIDDAY LEADERBOARD \(2026-12-06\)/);
+  assert.match(midday, /🥇 \*\*u\/Alice\*\*/);
+  assert.match(midday, /🥈 \*\*u\/Bob\*\*/);
+
+  const eod = buildDailyLeaderboardCommentText({
+    phase: 'eod',
+    dateKey: '2026-12-06',
+    leaders: [
+      { username: 'Bob', score: 7100 },
+      { username: 'Alice', score: 6420 },
+    ],
+  });
+  assert.match(eod, /FINAL DAILY LEADERBOARD \(2026-12-06\)/);
+  assert.match(eod, /\*\*u\/Bob\*\* takes today's crown/);
 });

@@ -27,6 +27,56 @@ export const PLAYFUL_BANTER_PRESETS: ReadonlyArray<{ label: string; text: string
   { label: '🔥 Tilted?', text: CLASSIC_REDDIT_RAGEBAITS[6]! },
 ];
 
+/**
+ * Formats the single pinned daily leaderboard comment body for either:
+ * - 'midday' (pinned at 12:00 UTC as a live check-in), or
+ * - 'eod' (edited in place at 23:55 UTC with final daily winners & crown).
+ */
+export function buildDailyLeaderboardCommentText(params: {
+  phase: 'midday' | 'eod';
+  dateKey: string;
+  leaders: ReadonlyArray<{ username: string; score: number }>;
+}): string {
+  const { phase, dateKey, leaders } = params;
+  const daySeed = Number.parseInt(dateKey.replace(/-/g, ''), 10) || 1;
+  const baitIdx = (daySeed + (phase === 'eod' ? 7 : 0)) % CLASSIC_REDDIT_RAGEBAITS.length;
+  const baitLine = CLASSIC_REDDIT_RAGEBAITS[baitIdx] ?? CLASSIC_REDDIT_RAGEBAITS[0]!;
+
+  const heading =
+    phase === 'midday'
+      ? `🏆 **TIDEVAULT · MIDDAY LEADERBOARD (${dateKey})** 🌊`
+      : `👑 **TIDEVAULT · FINAL DAILY LEADERBOARD (${dateKey})** 🌊`;
+
+  if (leaders.length === 0) {
+    const emptyLine =
+      phase === 'midday'
+        ? `🌊 The reef board is wide open — first diver to find & re-hide all 4 relics claims **#1**!`
+        : `🌊 Quiet tides today — tomorrow's throne is wide open for whoever dives in first!`;
+    const footer =
+      phase === 'midday'
+        ? `*Pinned for the day — updates tonight with final winners. Drop your banter below!*`
+        : `*Final daily board locked — dive back in above to claim tomorrow's top spot!*`;
+    return `${heading}\n\n${emptyLine}\n\n> *"${baitLine}"*\n\n${footer}`;
+  }
+
+  const medals = ['🥇', '🥈', '🥉', '4️⃣'];
+  const boardLines = leaders
+    .slice(0, 4)
+    .map(
+      (e, idx) =>
+        `${medals[idx] ?? '🏅'} **u/${e.username}** — ${Math.round(e.score).toLocaleString()} pts`
+    )
+    .join('\n');
+
+  const topName = leaders[0]!.username;
+  const ctaLine =
+    phase === 'midday'
+      ? `Still half a day left — can anyone knock **u/${topName}** off #1 before tonight's final update?`
+      : `**u/${topName}** takes today's crown! Reply below with banter or dive back in to beat them tomorrow.`;
+
+  return `${heading}\n\n${boardLines}\n\n> *"${baitLine}"*\n\n${ctaLine}`;
+}
+
 export type TextSafetyResult = {
   ok: boolean;
   text: string;

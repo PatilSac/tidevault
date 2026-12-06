@@ -43,9 +43,13 @@
   },
   "scheduler": {
     "tasks": {
-      "daily-trench-post": {
-        "endpoint": "/internal/scheduler/daily-dive-post",
+      "midday-leaderboard": {
+        "endpoint": "/internal/scheduler/midday-leaderboard",
         "cron": "0 12 * * *"
+      },
+      "eod-leaderboard": {
+        "endpoint": "/internal/scheduler/eod-leaderboard",
+        "cron": "55 23 * * *"
       }
     }
   },

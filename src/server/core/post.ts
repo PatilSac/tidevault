@@ -1,5 +1,7 @@
-import { reddit } from '@devvit/web/server';
+import { reddit, redis } from '@devvit/web/server';
 import { buildDailyDive, getTrenchSlotInfo } from '../../shared/dailyDive';
+
+export const ACTIVE_POST_ID_KEY = 'tv:active_post_id';
 
 export const createPost = async (prevChampion?: { username: string; score: number } | null) => {
   const trench = getTrenchSlotInfo();
@@ -12,15 +14,11 @@ export const createPost = async (prevChampion?: { username: string; score: numbe
     title: `Tidevault · ${dive.trenchName} (${dive.modifier.label})${champTag}`,
   });
 
-  if (prevChampion && prevChampion.username && prevChampion.username !== 'diver') {
-    try {
-      await reddit.submitComment({
-        id: post.id,
-        text: `🌊 Fresh Daily Trench live: **${dive.trenchName}** (${dive.modifier.badge})! Yesterday's top diver was **u/${prevChampion.username}** (${prevChampion.score.toLocaleString()} pts). Jump in, hide your relic, and reply under your squad's thread with clues!`,
-      });
-    } catch {
-      // Non-fatal welcome comment skip
-    }
+  try {
+    await redis.set(ACTIVE_POST_ID_KEY, post.id);
+  } catch {
+    // Non-fatal active post registration skip
   }
+
   return post;
 };

@@ -43,9 +43,13 @@
   },
   "scheduler": {
     "tasks": {
+      "morning-leaderboard": {
+        "endpoint": "/internal/scheduler/morning-leaderboard",
+        "cron": "0 8 * * *"
+      },
       "midday-leaderboard": {
         "endpoint": "/internal/scheduler/midday-leaderboard",
-        "cron": "0 12 * * *"
+        "cron": "0 16 * * *"
       },
       "eod-leaderboard": {
         "endpoint": "/internal/scheduler/eod-leaderboard",

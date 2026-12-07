@@ -28,39 +28,43 @@ export const PLAYFUL_BANTER_PRESETS: ReadonlyArray<{ label: string; text: string
 ];
 
 /**
- * Formats the single pinned daily leaderboard comment body for either:
- * - 'midday' (pinned at 12:00 UTC as a live check-in), or
- * - 'eod' (edited in place at 23:55 UTC with final daily winners & crown).
+ * Formats the single pinned daily leaderboard comment body as a Markdown table for:
+ * - 'morning' (08:00 UTC — pins today's leaderboard comment),
+ * - 'midday'  (16:00 UTC — edits the same pinned comment with live afternoon standings), or
+ * - 'eod'     (23:55 UTC — edits the same pinned comment with final daily winners & crown).
  */
 export function buildDailyLeaderboardCommentText(params: {
-  phase: 'midday' | 'eod';
+  phase: 'morning' | 'midday' | 'eod';
   dateKey: string;
   leaders: ReadonlyArray<{ username: string; score: number }>;
 }): string {
   const { phase, dateKey, leaders } = params;
   const daySeed = Number.parseInt(dateKey.replace(/-/g, ''), 10) || 1;
-  const baitIdx = (daySeed + (phase === 'eod' ? 7 : 0)) % CLASSIC_REDDIT_RAGEBAITS.length;
+  const phaseOffset = phase === 'eod' ? 7 : phase === 'midday' ? 3 : 0;
+  const baitIdx = (daySeed + phaseOffset) % CLASSIC_REDDIT_RAGEBAITS.length;
   const baitLine = CLASSIC_REDDIT_RAGEBAITS[baitIdx] ?? CLASSIC_REDDIT_RAGEBAITS[0]!;
 
   const heading =
-    phase === 'midday'
-      ? `🏆 **TIDEVAULT · MIDDAY LEADERBOARD (${dateKey})** 🌊`
-      : `👑 **TIDEVAULT · FINAL DAILY LEADERBOARD (${dateKey})** 🌊`;
+    phase === 'morning'
+      ? `🌅 **TIDEVAULT · MORNING LEADERBOARD (${dateKey})** 🌊`
+      : phase === 'midday'
+        ? `🏆 **TIDEVAULT · AFTERNOON LEADERBOARD (${dateKey})** 🌊`
+        : `👑 **TIDEVAULT · FINAL DAILY LEADERBOARD (${dateKey})** 🌊`;
 
   const tableHeader = ['| Rank | Diver | Score |', '| :---: | :--- | ---: |'].join('\n');
 
   if (leaders.length === 0) {
     const emptyTable = `${tableHeader}\n| 🥇 #1 | *Open Throne — Dive In!* | — |`;
     const footer =
-      phase === 'midday'
-        ? `*Pinned for the day — updates tonight with final winners. Drop your banter below!*`
-        : `*Final daily board locked — dive back in above to claim tomorrow's top spot!*`;
+      phase === 'eod'
+        ? `*Final daily board locked — dive back in above to claim tomorrow's top spot!*`
+        : `*Pinned & updated 3× daily — dive in above to claim #1 and drop your banter below!*`;
     return `${heading}\n\n${emptyTable}\n\n> *"${baitLine}"*\n\n${footer}`;
   }
 
-  const medals = ['🥇', '🥈', '🥉', '4️⃣'];
+  const medals = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣'];
   const tableRows = leaders
-    .slice(0, 4)
+    .slice(0, 5)
     .map((e, idx) => {
       const rankCell = `${medals[idx] ?? '🏅'} #${idx + 1}`;
       const scoreCell = `${Math.round(e.score).toLocaleString('en-US')} pts`;
@@ -71,9 +75,11 @@ export function buildDailyLeaderboardCommentText(params: {
 
   const topName = leaders[0]!.username;
   const ctaLine =
-    phase === 'midday'
-      ? `Still half a day left — can anyone knock **u/${topName}** off #1 before tonight's final update?`
-      : `**u/${topName}** takes today's crown! Reply below with banter or dive back in to beat them tomorrow.`;
+    phase === 'morning'
+      ? `Early tides are in — can anyone overtake **u/${topName}** before the afternoon check-in?`
+      : phase === 'midday'
+        ? `Final stretch — can anyone knock **u/${topName}** off #1 before tonight's final lock?`
+        : `**u/${topName}** takes today's crown! Reply below with banter or dive back in to beat them tomorrow.`;
 
   return `${heading}\n\n${boardTable}\n\n> *"${baitLine}"*\n\n${ctaLine}`;
 }

@@ -38,7 +38,7 @@ async function unpinPreviousLeaderboardComment(exceptCommentId?: string): Promis
   }
 }
 
-async function upsertDailyLeaderboardComment(phase: 'midday' | 'eod'): Promise<{
+async function upsertDailyLeaderboardComment(phase: 'morning' | 'midday' | 'eod'): Promise<{
   ok: boolean;
   action: 'pinned_new' | 'edited_existing' | 'skipped_no_post';
   postId?: string;
@@ -51,7 +51,7 @@ async function upsertDailyLeaderboardComment(phase: 'midday' | 'eod'): Promise<{
 
   const dateKey = getUtcDateKey();
   const topRaw = await redis
-    .zRange(`tv:cumul_lb:${dateKey}`, 0, 3, { by: 'rank', reverse: true })
+    .zRange(`tv:cumul_lb:${dateKey}`, 0, 4, { by: 'rank', reverse: true })
     .catch(() => [] as Array<{ member: string; score: number }>);
 
   const leaders = topRaw
@@ -148,13 +148,23 @@ async function upsertDailyLeaderboardComment(phase: 'midday' | 'eod'): Promise<{
   };
 }
 
+scheduler.post('/morning-leaderboard', async (c) => {
+  try {
+    const result = await upsertDailyLeaderboardComment('morning');
+    return c.json({ status: 'ok', ...result }, 200);
+  } catch (error) {
+    console.error('Scheduler /morning-leaderboard error:', error);
+    return c.json({ status: 'error', message: 'Failed to pin morning leaderboard comment' }, 500);
+  }
+});
+
 scheduler.post('/midday-leaderboard', async (c) => {
   try {
     const result = await upsertDailyLeaderboardComment('midday');
     return c.json({ status: 'ok', ...result }, 200);
   } catch (error) {
     console.error('Scheduler /midday-leaderboard error:', error);
-    return c.json({ status: 'error', message: 'Failed to pin midday leaderboard comment' }, 500);
+    return c.json({ status: 'error', message: 'Failed to update afternoon leaderboard comment' }, 500);
   }
 });
 

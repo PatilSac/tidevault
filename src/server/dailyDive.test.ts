@@ -667,18 +667,33 @@ void test('unbeaten relic survival duration formats cleanly for 1st-find notific
   );
 });
 
-void test('pinned midday & end-of-day daily leaderboard comment formats cleanly as a Markdown table', () => {
+void test('pinned 3x-daily leaderboard comment formats top 5 divers as a clean Markdown table', () => {
+  const sampleFive = [
+    { username: 'Alice', score: 6420 },
+    { username: 'Bob', score: 5910 },
+    { username: 'Cara', score: 5200 },
+    { username: 'Dan', score: 4100 },
+    { username: 'Eve', score: 3350 },
+    { username: 'Frank', score: 2100 },
+  ];
+
+  const morning = buildDailyLeaderboardCommentText({
+    phase: 'morning',
+    dateKey: '2026-12-06',
+    leaders: sampleFive,
+  });
+  assert.match(morning, /MORNING LEADERBOARD \(2026-12-06\)/);
+  assert.match(morning, /\| Rank \| Diver \| Score \|\n\| :---: \| :--- \| ---: \|/);
+  assert.match(morning, /\| 🥇 #1 \| \*\*u\/Alice\*\* \| \*\*6,420 pts\*\* \|/);
+  assert.match(morning, /\| 5️⃣ #5 \| \*\*u\/Eve\*\* \| \*\*3,350 pts\*\* \|/);
+  assert.doesNotMatch(morning, /u\/Frank/);
+
   const midday = buildDailyLeaderboardCommentText({
     phase: 'midday',
     dateKey: '2026-12-06',
-    leaders: [
-      { username: 'Alice', score: 6420 },
-      { username: 'Bob', score: 5910 },
-    ],
+    leaders: sampleFive,
   });
-  assert.match(midday, /MIDDAY LEADERBOARD \(2026-12-06\)/);
-  assert.match(midday, /\| Rank \| Diver \| Score \|\n\| :---: \| :--- \| ---: \|/);
-  assert.match(midday, /\| 🥇 #1 \| \*\*u\/Alice\*\* \| \*\*6,420 pts\*\* \|/);
+  assert.match(midday, /AFTERNOON LEADERBOARD \(2026-12-06\)/);
   assert.match(midday, /\| 🥈 #2 \| \*\*u\/Bob\*\* \| \*\*5,910 pts\*\* \|/);
 
   const eod = buildDailyLeaderboardCommentText({
@@ -694,7 +709,7 @@ void test('pinned midday & end-of-day daily leaderboard comment formats cleanly 
   assert.match(eod, /\*\*u\/Bob\*\* takes today's crown/);
 
   const empty = buildDailyLeaderboardCommentText({
-    phase: 'midday',
+    phase: 'morning',
     dateKey: '2026-12-06',
     leaders: [],
   });

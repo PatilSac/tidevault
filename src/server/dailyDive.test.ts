@@ -667,7 +667,7 @@ void test('unbeaten relic survival duration formats cleanly for 1st-find notific
   );
 });
 
-void test('pinned midday & end-of-day daily leaderboard comment formats cleanly', () => {
+void test('pinned midday & end-of-day daily leaderboard comment formats cleanly as a Markdown table', () => {
   const midday = buildDailyLeaderboardCommentText({
     phase: 'midday',
     dateKey: '2026-12-06',
@@ -677,8 +677,9 @@ void test('pinned midday & end-of-day daily leaderboard comment formats cleanly'
     ],
   });
   assert.match(midday, /MIDDAY LEADERBOARD \(2026-12-06\)/);
-  assert.match(midday, /🥇 \*\*u\/Alice\*\*/);
-  assert.match(midday, /🥈 \*\*u\/Bob\*\*/);
+  assert.match(midday, /\| Rank \| Diver \| Score \|\n\| :---: \| :--- \| ---: \|/);
+  assert.match(midday, /\| 🥇 #1 \| \*\*u\/Alice\*\* \| \*\*6,420 pts\*\* \|/);
+  assert.match(midday, /\| 🥈 #2 \| \*\*u\/Bob\*\* \| \*\*5,910 pts\*\* \|/);
 
   const eod = buildDailyLeaderboardCommentText({
     phase: 'eod',
@@ -689,5 +690,13 @@ void test('pinned midday & end-of-day daily leaderboard comment formats cleanly'
     ],
   });
   assert.match(eod, /FINAL DAILY LEADERBOARD \(2026-12-06\)/);
+  assert.match(eod, /\| 🥇 #1 \| \*\*u\/Bob\*\* \| \*\*7,100 pts\*\* \|/);
   assert.match(eod, /\*\*u\/Bob\*\* takes today's crown/);
+
+  const empty = buildDailyLeaderboardCommentText({
+    phase: 'midday',
+    dateKey: '2026-12-06',
+    leaders: [],
+  });
+  assert.match(empty, /\| 🥇 #1 \| \*Open Throne — Dive In!\* \| — \|/);
 });

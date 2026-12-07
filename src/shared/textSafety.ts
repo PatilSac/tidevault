@@ -47,26 +47,27 @@ export function buildDailyLeaderboardCommentText(params: {
       ? `🏆 **TIDEVAULT · MIDDAY LEADERBOARD (${dateKey})** 🌊`
       : `👑 **TIDEVAULT · FINAL DAILY LEADERBOARD (${dateKey})** 🌊`;
 
+  const tableHeader = ['| Rank | Diver | Score |', '| :---: | :--- | ---: |'].join('\n');
+
   if (leaders.length === 0) {
-    const emptyLine =
-      phase === 'midday'
-        ? `🌊 The reef board is wide open — first diver to find & re-hide both relics claims **#1**!`
-        : `🌊 Quiet tides today — tomorrow's throne is wide open for whoever dives in first!`;
+    const emptyTable = `${tableHeader}\n| 🥇 #1 | *Open Throne — Dive In!* | — |`;
     const footer =
       phase === 'midday'
         ? `*Pinned for the day — updates tonight with final winners. Drop your banter below!*`
         : `*Final daily board locked — dive back in above to claim tomorrow's top spot!*`;
-    return `${heading}\n\n${emptyLine}\n\n> *"${baitLine}"*\n\n${footer}`;
+    return `${heading}\n\n${emptyTable}\n\n> *"${baitLine}"*\n\n${footer}`;
   }
 
   const medals = ['🥇', '🥈', '🥉', '4️⃣'];
-  const boardLines = leaders
+  const tableRows = leaders
     .slice(0, 4)
-    .map(
-      (e, idx) =>
-        `${medals[idx] ?? '🏅'} **u/${e.username}** — ${Math.round(e.score).toLocaleString()} pts`
-    )
+    .map((e, idx) => {
+      const rankCell = `${medals[idx] ?? '🏅'} #${idx + 1}`;
+      const scoreCell = `${Math.round(e.score).toLocaleString('en-US')} pts`;
+      return `| ${rankCell} | **u/${e.username}** | **${scoreCell}** |`;
+    })
     .join('\n');
+  const boardTable = `${tableHeader}\n${tableRows}`;
 
   const topName = leaders[0]!.username;
   const ctaLine =
@@ -74,7 +75,7 @@ export function buildDailyLeaderboardCommentText(params: {
       ? `Still half a day left — can anyone knock **u/${topName}** off #1 before tonight's final update?`
       : `**u/${topName}** takes today's crown! Reply below with banter or dive back in to beat them tomorrow.`;
 
-  return `${heading}\n\n${boardLines}\n\n> *"${baitLine}"*\n\n${ctaLine}`;
+  return `${heading}\n\n${boardTable}\n\n> *"${baitLine}"*\n\n${ctaLine}`;
 }
 
 export type TextSafetyResult = {

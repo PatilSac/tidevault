@@ -8,6 +8,7 @@ import {
   reddit,
   redis,
 } from '@devvit/web/server';
+import { ACTIVE_POST_ID_KEY } from '../core/post';
 import {
   ARTIFACT_CATALOG,
   ARTIFACT_SLOTS,
@@ -201,6 +202,7 @@ type StoredBanterRecord = RelicBanterThread & {
   finderUserKey: string;
   newHidePlacement: ArtifactPlacement | null;
   newHideRelicId: string | null;
+  commentPostId?: string | null;
 };
 
 type TrenchPoolHideRecord = {
@@ -5666,9 +5668,22 @@ async function postThreadedBanterComment(params: {
   return { commentId: postedId, rootCommentId: finalRootId, isReply };
 }
 
+async function resolveLatestActivePostId(
+  fallbackPostId: string | undefined
+): Promise<`t3_${string}` | null> {
+  try {
+    const active = await redis.get(ACTIVE_POST_ID_KEY);
+    if (isRedditPostId(active ?? undefined)) return active as `t3_${string}`;
+  } catch {
+    // Fallback cleanly to the request postId
+  }
+  return isRedditPostId(fallbackPostId) ? fallbackPostId : null;
+}
+
 api.post('/share-comment', async (c) => {
   const { postId, userId } = context;
-  if (!isRedditPostId(postId)) {
+  const targetPostId = await resolveLatestActivePostId(postId);
+  if (!targetPostId) {
     return c.json<ShareCommentResponse>(
       { type: 'share-comment', ok: false, message: 'Missing postId' },
       400
@@ -5738,7 +5753,7 @@ api.post('/share-comment', async (c) => {
       }
     }
 
-    const threadKey = validThreadGroupId ? `tv:grpcmt:${postId}:${validThreadGroupId}` : null;
+    const threadKey = validThreadGroupId ? `tv:grpcmt:${targetPostId}:${validThreadGroupId}` : null;
     const existingAnchor = threadKey
       ? parseGroupThreadAnchor(await redis.get(threadKey))
       : null;
@@ -5767,7 +5782,7 @@ api.post('/share-comment', async (c) => {
         // Fallback cleanly if original commenter deleted or removed their root comment
         console.warn('Group root comment unavailable; creating new thread root:', replyError);
         const submitted = await submitGroupComment({
-          parentId: postId,
+          parentId: targetPostId,
           commentText,
           mediaDataUrl: body.mediaDataUrl,
           mediaKind: body.mediaKind,
@@ -5786,7 +5801,7 @@ api.post('/share-comment', async (c) => {
       }
     } else {
       const submitted = await submitGroupComment({
-        parentId: postId,
+        parentId: targetPostId,
         commentText,
         mediaDataUrl: body.mediaDataUrl,
         mediaKind: body.mediaKind,
@@ -5817,10 +5832,10 @@ api.post('/share-comment', async (c) => {
 
     const cacheDeletes: Promise<unknown>[] = [
       redis.set(`tv:ucomment:${requestedTrenchId}:${userKey}`, '1'),
-      redis.del(`tv:comments:${postId}`),
+      redis.del(`tv:comments:${targetPostId}`),
     ];
     if (validThreadGroupId) {
-      cacheDeletes.push(redis.del(`tv:gcomments:${postId}:${validThreadGroupId}`));
+      cacheDeletes.push(redis.del(`tv:gcomments:${targetPostId}:${validThreadGroupId}`));
     }
     await Promise.all(cacheDeletes);
 
@@ -6616,9 +6631,11 @@ api.post('/banter/taunt', async (c) => {
     const rehiddenList = Object.values(mySeat?.rehiddenPlacements ?? {});
     const primaryNewHide = rehiddenList[0] ?? (mySeat?.placementIsHuman ? mySeat.placement : null);
 
-    // ALWAYS post the ragebait comment to today's Reddit thread (subject to the 5/day banter cap!),
-    // whether cracking another player's relic OR laying down a fresh challenge for scrolling Redditors!
-    if (isRedditPostId(postId) && body.postToReddit !== false) {
+    // ALWAYS post the ragebait comment onto the LATEST active post of the day (Asia Morning or EST Morning thread,
+    // falling back to context.postId if needed), subject to the 5/day banter cap!
+    const targetPostId = await resolveLatestActivePostId(postId);
+    let postedOnPostId: `t3_${string}` | null = targetPostId;
+    if (targetPostId && body.postToReddit !== false) {
       const quota = await consumeDailyBanterPingQuota(trench.dateKey, userKey);
       dailyBanterRemaining = quota.remaining;
       if (quota.allowed) {
@@ -6633,20 +6650,34 @@ api.post('/banter/taunt', async (c) => {
           ).join(', ');
           const firstRec = matchedThreads[0]!;
           const art = ARTIFACT_CATALOG[firstRec.relicKind];
-          const banterRoot = matchedThreads.find((t) => isRedditCommentId(t.commentId))?.commentId;
-          existingRoot = isRedditCommentId(banterRoot) ? banterRoot : null;
+          const samePostRoot = matchedThreads.find(
+            (t) =>
+              isRedditCommentId(t.commentId) &&
+              (!t.commentPostId || t.commentPostId === targetPostId)
+          )?.commentId;
+          existingRoot = isRedditCommentId(samePostRoot) ? samePostRoot : null;
           commentBody = `😈 u/${username} cleared ${hiderMentions}'s ${art.emoji}${timeTag} & re-hid it — "${tauntText}"`;
         } else {
           commentBody = `😈 u/${username} cleared both relics${timeTag} & hid 2 fresh traps — "${tauntText}"`;
         }
 
-        const posted = await postThreadedBanterComment({
-          postId,
+        let posted = await postThreadedBanterComment({
+          postId: targetPostId,
           groupId: group?.groupId ?? `daily-${trench.dateKey}`,
           authorUsername: username,
           preferredRootCommentId: existingRoot,
           commentText: commentBody,
         });
+        if (!posted && isRedditPostId(postId) && postId !== targetPostId) {
+          postedOnPostId = postId;
+          posted = await postThreadedBanterComment({
+            postId,
+            groupId: group?.groupId ?? `daily-${trench.dateKey}`,
+            authorUsername: username,
+            preferredRootCommentId: null,
+            commentText: commentBody,
+          });
+        }
         if (posted) {
           postedCommentId = posted.commentId;
           postedRootId = posted.rootCommentId;
@@ -6662,8 +6693,9 @@ api.post('/banter/taunt', async (c) => {
         mySeat?.rehiddenPlacements?.[String(rec.seatIndex)] ?? primaryNewHide;
       const art = ARTIFACT_CATALOG[rec.relicKind];
       rec.finderTaunt = tauntText;
-      if (postedRootId && !rec.commentId) {
+      if (postedRootId && (!rec.commentId || rec.commentPostId !== postedOnPostId)) {
         rec.commentId = postedRootId;
+        rec.commentPostId = postedOnPostId;
       }
       if (postedRootId && rec.newHideRelicId) {
         void updateVaultRelicMeta(rec.relicKind, rec.newHideRelicId, {
@@ -6704,16 +6736,18 @@ api.post('/banter/taunt', async (c) => {
         rec.originalHiderUserKey !== userKey
       ) {
         notifiedUsers.push(rec.originalHider);
-        if (isRedditPostId(postId)) {
+        const notifyPostId = postedOnPostId ?? (isRedditPostId(postId) ? postId : null);
+        if (notifyPostId) {
           void maybeNotifyHider({
-            postId,
+            postId: notifyPostId,
             groupId: group.groupId,
             targetUserKey: rec.originalHiderUserKey,
             senderUsername: username,
             kindTag: `taunt_${rec.banterId}`,
             title: `😈 u/${username} ragebaited your ${art.emoji}!`,
             body: `u/${username} → u/${rec.originalHider}: "${tauntText}"`,
-            explicitLinkId: postedCommentId ?? (isRedditCommentId(rec.commentId) ? rec.commentId : postId),
+            explicitLinkId:
+              postedCommentId ?? (isRedditCommentId(rec.commentId) ? rec.commentId : notifyPostId),
           });
         }
       }
@@ -6835,24 +6869,42 @@ api.post('/banter/reply', async (c) => {
     let replyCommentId: `t1_${string}` | null = null;
     let dailyQuotaHit = false;
     let dailyBanterRemaining: number | undefined;
-    if (isRedditPostId(postId) && body.postToReddit !== false) {
+    const targetPostId = await resolveLatestActivePostId(postId);
+    let postedOnPostId: `t3_${string}` | null = targetPostId;
+    if (targetPostId && body.postToReddit !== false) {
       const quota = await consumeDailyBanterPingQuota(trench.dateKey, userKey);
       dailyBanterRemaining = quota.remaining;
       if (quota.allowed) {
         const art = ARTIFACT_CATALOG[rec.relicKind];
         const redditBody = `💬 u/${username} → u/${otherUsername} (${art.emoji}): "${replyText}"`;
-        const posted = await postThreadedBanterComment({
-          postId,
+        const preferredRoot =
+          isRedditCommentId(rec.commentId) &&
+          (!rec.commentPostId || rec.commentPostId === targetPostId)
+            ? rec.commentId
+            : null;
+        let posted = await postThreadedBanterComment({
+          postId: targetPostId,
           groupId: rec.groupId,
           authorUsername: username,
-          preferredRootCommentId: rec.commentId,
+          preferredRootCommentId: preferredRoot,
           commentText: redditBody,
         });
+        if (!posted && isRedditPostId(postId) && postId !== targetPostId) {
+          postedOnPostId = postId;
+          posted = await postThreadedBanterComment({
+            postId,
+            groupId: rec.groupId,
+            authorUsername: username,
+            preferredRootCommentId: null,
+            commentText: redditBody,
+          });
+        }
         if (posted) {
           replyCommentId = posted.commentId;
           commentPosted = true;
-          if (!rec.commentId) {
+          if (!rec.commentId || rec.commentPostId !== postedOnPostId) {
             rec.commentId = posted.rootCommentId;
+            rec.commentPostId = postedOnPostId;
           }
           if (rec.newHideRelicId) {
             void updateVaultRelicMeta(rec.relicKind, rec.newHideRelicId, {
@@ -6893,16 +6945,18 @@ api.post('/banter/reply', async (c) => {
       banterId: rec.banterId,
     });
 
-    if (!dailyQuotaHit && isRedditPostId(postId) && otherUserKey && otherUserKey !== userKey) {
+    const notifyPostId = postedOnPostId ?? (isRedditPostId(postId) ? postId : null);
+    if (!dailyQuotaHit && notifyPostId && otherUserKey && otherUserKey !== userKey) {
       void maybeNotifyHider({
-        postId,
+        postId: notifyPostId,
         groupId: rec.groupId,
         targetUserKey: otherUserKey,
         senderUsername: username,
         kindTag: `reply_${rec.banterId}`,
         title: `💬 u/${username} replied to your ${art.emoji} banter!`,
         body: `u/${username} → u/${otherUsername}: "${replyText}"`,
-        explicitLinkId: replyCommentId ?? (isRedditCommentId(rec.commentId) ? rec.commentId : postId),
+        explicitLinkId:
+          replyCommentId ?? (isRedditCommentId(rec.commentId) ? rec.commentId : notifyPostId),
       });
     }
 

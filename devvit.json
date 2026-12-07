@@ -43,9 +43,17 @@
   },
   "scheduler": {
     "tasks": {
+      "asia-morning-post": {
+        "endpoint": "/internal/scheduler/asia-morning-post",
+        "cron": "0 3 * * *"
+      },
       "morning-leaderboard": {
         "endpoint": "/internal/scheduler/morning-leaderboard",
         "cron": "0 8 * * *"
+      },
+      "est-morning-post": {
+        "endpoint": "/internal/scheduler/est-morning-post",
+        "cron": "0 13 * * *"
       },
       "midday-leaderboard": {
         "endpoint": "/internal/scheduler/midday-leaderboard",

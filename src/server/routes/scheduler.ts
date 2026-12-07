@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { notifications, reddit, redis } from '@devvit/web/server';
-import { ACTIVE_POST_ID_KEY } from '../core/post';
+import { ACTIVE_POST_ID_KEY, createPost } from '../core/post';
 import { buildDailyLeaderboardCommentText } from '../../shared/textSafety';
 
 export const scheduler = new Hono();
@@ -38,6 +38,59 @@ async function unpinPreviousLeaderboardComment(exceptCommentId?: string): Promis
   }
 }
 
+async function findCurrentOrPrevChampion(nowMs = Date.now()): Promise<{
+  username: string;
+  score: number;
+} | null> {
+  const todayKey = getUtcDateKey(nowMs);
+  const yesterdayKey = getUtcDateKey(nowMs - 24 * 60 * 60 * 1000);
+  for (const key of [todayKey, yesterdayKey]) {
+    const topRaw = await redis
+      .zRange(`tv:cumul_lb:${key}`, 0, 0, { by: 'rank', reverse: true })
+      .catch(() => [] as Array<{ member: string; score: number }>);
+    const leader = topRaw[0];
+    if (leader && leader.member && leader.member !== 'diver') {
+      return { username: leader.member, score: Math.round(leader.score) };
+    }
+  }
+  return null;
+}
+
+async function createScheduledEditionPost(edition: 'asia_morning' | 'est_morning'): Promise<{
+  ok: boolean;
+  action: 'created' | 'already_created';
+  edition: 'asia_morning' | 'est_morning';
+  postId?: string;
+}> {
+  const nowMs = Date.now();
+  const dateKey = getUtcDateKey(nowMs);
+  const lockKey = `tv:sched_post:${dateKey}:${edition}`;
+  const acquired = await redis.set(lockKey, '1', {
+    nx: true,
+    expiration: new Date(nowMs + 48 * 60 * 60 * 1000),
+  });
+  if (acquired !== 'OK') {
+    const activePostId = await redis.get(ACTIVE_POST_ID_KEY);
+    return {
+      ok: true,
+      action: 'already_created',
+      edition,
+      ...(isRedditPostId(activePostId) ? { postId: activePostId } : {}),
+    };
+  }
+
+  try {
+    const prevChampion = await findCurrentOrPrevChampion(nowMs);
+    const editionLabel = edition === 'asia_morning' ? 'Asia Morning Dive' : 'EST Morning Dive';
+    const post = await createPost(prevChampion, editionLabel);
+    return { ok: true, action: 'created', edition, postId: post.id };
+  } catch (err) {
+    // Release lock on failure so a retry can still publish the scheduled thread
+    await redis.del(lockKey).catch(() => {});
+    throw err;
+  }
+}
+
 async function upsertDailyLeaderboardComment(phase: 'morning' | 'midday' | 'eod'): Promise<{
   ok: boolean;
   action: 'pinned_new' | 'edited_existing' | 'skipped_no_post';
@@ -59,7 +112,7 @@ async function upsertDailyLeaderboardComment(phase: 'morning' | 'midday' | 'eod'
     .map((e) => ({ username: e.member, score: Math.round(e.score) }));
 
   const commentText = buildDailyLeaderboardCommentText({ phase, dateKey, leaders });
-  const dayCommentKey = `tv:daily_lb_cmt:${dateKey}`;
+  const dayCommentKey = `tv:daily_lb_cmt:${dateKey}:${activePostId}`;
   const existingCommentId = await redis.get(dayCommentKey);
 
   let activeCommentId: `t1_${string}` | null = null;
@@ -147,6 +200,26 @@ async function upsertDailyLeaderboardComment(phase: 'morning' | 'midday' | 'eod'
     ...(activeCommentId ? { commentId: activeCommentId } : {}),
   };
 }
+
+scheduler.post('/asia-morning-post', async (c) => {
+  try {
+    const result = await createScheduledEditionPost('asia_morning');
+    return c.json({ status: 'ok', ...result }, 200);
+  } catch (error) {
+    console.error('Scheduler /asia-morning-post error:', error);
+    return c.json({ status: 'error', message: 'Failed to create Asia Morning Tidevault post' }, 500);
+  }
+});
+
+scheduler.post('/est-morning-post', async (c) => {
+  try {
+    const result = await createScheduledEditionPost('est_morning');
+    return c.json({ status: 'ok', ...result }, 200);
+  } catch (error) {
+    console.error('Scheduler /est-morning-post error:', error);
+    return c.json({ status: 'error', message: 'Failed to create EST Morning Tidevault post' }, 500);
+  }
+});
 
 scheduler.post('/morning-leaderboard', async (c) => {
   try {

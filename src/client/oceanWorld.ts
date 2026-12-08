@@ -1,0 +1,3404 @@
+import * as THREE from 'three';
+import {
+  SURFACE_Y,
+  WORLD_HALF_X,
+  WORLD_HALF_Z,
+  createRng,
+  getArtifactForSeat,
+  getChannelCenterX,
+  getChannelHalfWidth,
+  getSandMask,
+  type ArtifactKind,
+  type ArtifactPlacement,
+  type CamoSurfaceType,
+  type DailyDiveSpec,
+  type DiveLandmark,
+  type TrenchModifierId,
+} from '../shared/dailyDive';
+import type { BottleMessage, GhostTrailRecord } from '../shared/api';
+import {
+  buildAmphoraBodyGeometry,
+  buildAnchorAndChainGeometry,
+  buildBarrelSpongeGeometry,
+  buildBiolumeShrimpGeometry,
+  buildCoralBranchGeometry,
+  buildCoralCathedralGeometry,
+  buildDolphinGeometry,
+  buildErodedRockGeometry,
+  buildFishGeometry,
+  buildFlashlightGeometry,
+  buildKelpStripGeometry,
+  buildMantaRayGeometry,
+  buildMessageBottleGeometry,
+  buildPebbleGeometry,
+  buildRibbedConchShellGeometry,
+  buildSeaUrchinGeometry,
+  buildSeabedShellGeometry,
+  buildShipwreckGeometry,
+  buildStoneArchMonumentGeometry,
+  buildSubmarineGeometry,
+  buildTubeSpongeGeometry,
+  buildWoodenBoatHullGeometry,
+  buildWoodenBoatSailGeometry,
+} from './oceanGeometry';
+import {
+  OCEAN_PALETTES,
+  createBubbleMaterial,
+  createCamoArtifactMaterial,
+  createCausticsGenerator,
+  createDolphinMaterial,
+  createFishMaterial,
+  createHidePreviewMaterial,
+  createKelpAndFloraMaterial,
+  createMantaMaterial,
+  createMarineSnowMaterial,
+  createOceanBackdropMaterial,
+  createShrimpMaterial,
+  createOceanPostProcessor,
+  createSharedOceanUniforms,
+  createSporeGlintMaterial,
+  createTerrainHeightMap,
+  createWaterSurfaceMaterial,
+  createWorldMaterial,
+  generateDetailTexture,
+  isMobileViewport,
+  type OceanPalette,
+  type SharedOceanUniforms,
+} from './oceanShaders';
+import { buildCanyonSurfaceNets } from './surfaceNets';
+
+export type TargetArtifactVisual = {
+  seatIndex: number;
+  kind: ArtifactKind;
+  placement: ArtifactPlacement;
+  collected: boolean;
+  group: THREE.Group;
+  material: THREE.ShaderMaterial;
+};
+
+export type HideSurfaceHit = {
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+  surfaceType: CamoSurfaceType;
+  distance: number;
+  surfaceClear: boolean;
+};
+
+export type TargetHit = {
+  seatIndex: number;
+  kind: ArtifactKind;
+  distance: number;
+};
+
+type SparkBurst = {
+  points: THREE.Points;
+  velocities: Float32Array;
+  age: number;
+  maxAge: number;
+};
+
+type SurfaceSample = {
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  sandMask: number;
+};
+
+type SphereCollider = {
+  kind: 'sphere';
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+  outerR?: number;
+  surfaceTag?: CamoSurfaceType;
+};
+
+type CapsuleCollider = {
+  kind: 'capsule';
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  r: number;
+};
+
+type SolidCollider = SphereCollider | CapsuleCollider;
+
+type PickInstItem = {
+  inst: THREE.InstancedMesh;
+  instanceId: number;
+  x: number;
+  y: number;
+  z: number;
+  boundR: number;
+  surface: CamoSurfaceType;
+  rayStamp: number;
+};
+
+type DynamicCreatureOrbit = {
+  cx: number;
+  cy: number;
+  cz: number;
+  radius: number;
+  phase: number;
+  speed: number;
+  scale: number;
+  seed: number;
+  yBobAmp: number;
+  zSquash: number;
+  bodyRadius: number;
+};
+
+export type OceanLightPhase = 'sunlit' | 'shadows' | 'dusk' | 'night';
+
+export type BuiltOceanWorld = {
+  scene: THREE.Scene;
+  palette: OceanPalette;
+  uniforms: SharedOceanUniforms;
+  targets: TargetArtifactVisual[];
+  sampleSDF: (x: number, y: number, z: number) => number;
+  sampleFloorY: (x: number, z: number) => number;
+  collideDiver: (pos: THREE.Vector3, vel: THREE.Vector3, elapsed: number) => void;
+  spawnPickupSpark: (pos: THREE.Vector3, colorHex: number, count?: number) => void;
+  triggerSonarVisual: (origin: THREE.Vector3) => void;
+  hasFlashlight: () => boolean;
+  isTorchOn: () => boolean;
+  setTorchEnabled: (enabled: boolean) => void;
+  collectFlashlight: () => boolean;
+  resetFlashlightPickup: () => void;
+  getLightPhase: () => OceanLightPhase;
+  getFlashlightWorldPos: () => { x: number; y: number; z: number };
+  tryCollectFlashlightNear: (pos: THREE.Vector3, maxDist?: number) => boolean;
+  raycastFlashlight: (origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number) => boolean;
+  raycastHideSurface: (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ) => HideSurfaceHit | null;
+  setHidePreview: (
+    kind: ArtifactKind | null,
+    pos: THREE.Vector3 | null,
+    normal: THREE.Vector3 | null,
+    yaw: number,
+    valid: boolean
+  ) => void;
+  setMyPlacedArtifact: (placement: ArtifactPlacement) => void;
+  syncTargetArtifacts: (
+    targets: ReadonlyArray<ArtifactPlacement>,
+    foundSeatIndices: ReadonlyArray<number>
+  ) => void;
+  syncMessageBottles: (bottles: ReadonlyArray<BottleMessage>) => void;
+  syncGhostTrails: (trails: ReadonlyArray<GhostTrailRecord>) => void;
+  readonly bottles: ReadonlyArray<{ data: BottleMessage; mesh: THREE.Mesh }>;
+  markTargetCollected: (seatIndex: number) => void;
+  raycastTargetArtifact: (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ) => TargetHit | null;
+  update: (
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    camera: THREE.PerspectiveCamera
+  ) => void;
+  renderFrame: (camera: THREE.PerspectiveCamera) => void;
+  resize: (width: number, height: number) => void;
+  dispose: () => void;
+};
+
+function ensureAoAttribute(geo: THREE.BufferGeometry, aoValue = 1.0): THREE.BufferGeometry {
+  if (!geo.attributes.aAo) {
+    const count = geo.attributes.position?.count ?? 0;
+    const ao = new Float32Array(count).fill(aoValue);
+    geo.setAttribute('aAo', new THREE.BufferAttribute(ao, 1));
+  }
+  return geo;
+}
+
+export function alignGroupToNormal(
+  group: THREE.Group,
+  nx: number,
+  ny: number,
+  nz: number,
+  yaw: number
+): void {
+  const up = new THREE.Vector3(0, 1, 0);
+  const targetN = new THREE.Vector3(nx, ny, nz);
+  if (targetN.lengthSq() < 1e-4) targetN.set(0, 1, 0);
+  targetN.normalize();
+  const alignQ = new THREE.Quaternion().setFromUnitVectors(up, targetN);
+  const spinQ = new THREE.Quaternion().setFromAxisAngle(up, yaw);
+  group.quaternion.copy(alignQ).multiply(spinQ);
+}
+
+function colorizeGeo(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const count = geo.attributes.position?.count ?? 0;
+  const col = new THREE.Color(hex);
+  const colors = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+  }
+  geo.setAttribute('aPartColor', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+function disposeGroupGeometries(group: THREE.Group): void {
+  group.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      child.geometry.dispose();
+    }
+  });
+}
+
+/**
+ * 4 sculpted multi-tone underwater hide-and-seek artifacts anchored strictly at local y >= 0:
+ * Terracotta Amphora Flower Pot, Ribbed Spiral Conch Seashell, Crowned Sea-King Statue, Wooden Sailboat.
+ */
+export function buildArtifactMesh(kind: ArtifactKind, mat: THREE.Material): THREE.Group {
+  const root = new THREE.Group();
+
+  if (kind === 'flower_pot') {
+    // Turned Greco-Mediterranean terracotta amphora with arched side handles & sea-lily blossom
+    const body = new THREE.Mesh(colorizeGeo(buildAmphoraBodyGeometry(), 0xc46b42), mat);
+    const rimBand = new THREE.Mesh(colorizeGeo(new THREE.TorusGeometry(0.31, 0.036, 8, 22), 0xde915c), mat);
+    rimBand.rotation.x = Math.PI * 0.5;
+    rimBand.position.y = 0.895;
+
+    const bellyBand = new THREE.Mesh(colorizeGeo(new THREE.TorusGeometry(0.392, 0.022, 6, 22), 0xe6ad79), mat);
+    bellyBand.rotation.x = Math.PI * 0.5;
+    bellyBand.position.y = 0.49;
+
+    for (const side of [-1, 1] as const) {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.21, 0.77, 0),
+        new THREE.Vector3(side * 0.37, 0.76, 0),
+        new THREE.Vector3(side * 0.44, 0.62, 0),
+        new THREE.Vector3(side * 0.35, 0.49, 0),
+      ]);
+      const handle = new THREE.Mesh(
+        colorizeGeo(new THREE.TubeGeometry(curve, 12, 0.036, 8, false), 0xd88550),
+        mat
+      );
+      root.add(handle);
+    }
+
+    const soil = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.24, 12, 8), 0x4b3828), mat);
+    soil.scale.set(1, 0.32, 1);
+    soil.position.y = 0.82;
+
+    for (let i = 0; i < 5; i++) {
+      const ang = (i / 5) * Math.PI * 2 + 0.3;
+      const leaf = new THREE.Mesh(colorizeGeo(new THREE.ConeGeometry(0.085, 0.34, 5), 0x4ea878), mat);
+      leaf.scale.set(1.0, 1.0, 0.38);
+      leaf.position.set(Math.cos(ang) * 0.14, 0.99, Math.sin(ang) * 0.14);
+      leaf.rotation.order = 'YXZ';
+      leaf.rotation.y = -ang + Math.PI * 0.5;
+      leaf.rotation.x = 0.68;
+      root.add(leaf);
+    }
+
+    const stem = new THREE.Mesh(colorizeGeo(new THREE.CylinderGeometry(0.022, 0.028, 0.36, 8), 0x3f8f65), mat);
+    stem.position.y = 1.05;
+
+    for (let p = 0; p < 6; p++) {
+      const ang = (p / 6) * Math.PI * 2;
+      const petal = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.105, 10, 8), 0xf07a6c), mat);
+      petal.scale.set(0.66, 0.32, 1.38);
+      petal.position.set(Math.cos(ang) * 0.125, 1.23, Math.sin(ang) * 0.125);
+      petal.rotation.order = 'YXZ';
+      petal.rotation.y = -ang + Math.PI * 0.5;
+      petal.rotation.x = -0.22;
+      root.add(petal);
+    }
+
+    const flowerCore = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.072, 10, 8), 0xf6cb55), mat);
+    flowerCore.position.y = 1.25;
+
+    root.add(body, rimBand, bellyBand, soil, stem, flowerCore);
+  } else if (kind === 'seashell') {
+    // Sculpted continuous ribbed giant spiral conch with coral shoulder crown, rosy aperture & pearl
+    const conch = new THREE.Mesh(colorizeGeo(buildRibbedConchShellGeometry(), 0xe7d7c1), mat);
+    root.add(conch);
+
+    const knobSpecs: ReadonlyArray<readonly [number, number, number, number, number]> = [
+      [-0.26, 0.62, 0.04, 0.16, 0.18],
+      [-0.08, 0.58, -0.06, 0.14, 0.24],
+      [0.10, 0.50, 0.05, 0.12, 0.28],
+      [0.27, 0.41, -0.04, 0.10, 0.32],
+      [0.42, 0.32, 0.03, 0.085, 0.36],
+    ];
+    for (const [kx, ky, kz, kh, tilt] of knobSpecs) {
+      const knob = new THREE.Mesh(colorizeGeo(new THREE.ConeGeometry(kh * 0.38, kh, 7), 0xd48e6c), mat);
+      knob.position.set(kx, ky, kz);
+      knob.rotation.z = tilt;
+      root.add(knob);
+    }
+
+    const innerLip = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.25, 12, 10), 0xe69aa6), mat);
+    innerLip.scale.set(0.95, 1.06, 0.32);
+    innerLip.position.set(-0.34, 0.33, 0.31);
+    innerLip.rotation.y = -0.35;
+
+    const pearl = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.095, 12, 10), 0xfcf7eb), mat);
+    pearl.position.set(-0.31, 0.29, 0.43);
+
+    root.add(innerLip, pearl);
+  } else if (kind === 'statue') {
+    // Sculpted Sunken Reef King Bust: stepped slate plinth, sea-marble bust, carved face & 5-point antique gold crown
+    const plinthLower = new THREE.Mesh(
+      colorizeGeo(new THREE.CylinderGeometry(0.38, 0.44, 0.14, 8), 0x4b5e6d),
+      mat
+    );
+    plinthLower.position.y = 0.07;
+
+    const plinthUpper = new THREE.Mesh(
+      colorizeGeo(new THREE.CylinderGeometry(0.30, 0.35, 0.10, 8), 0x708d9c),
+      mat
+    );
+    plinthUpper.position.y = 0.19;
+
+    const pedestalStem = new THREE.Mesh(
+      colorizeGeo(new THREE.CylinderGeometry(0.20, 0.25, 0.16, 12), 0x8aaab6),
+      mat
+    );
+    pedestalStem.position.y = 0.32;
+
+    const torso = new THREE.Mesh(
+      colorizeGeo(new THREE.CylinderGeometry(0.28, 0.21, 0.46, 14), 0xa5c4ce),
+      mat
+    );
+    torso.position.y = 0.61;
+
+    const shoulders = new THREE.Mesh(
+      colorizeGeo(new THREE.SphereGeometry(0.32, 14, 10), 0xa5c4ce),
+      mat
+    );
+    shoulders.scale.set(1.36, 0.56, 0.72);
+    shoulders.position.y = 0.80;
+
+    const togaSash = new THREE.Mesh(
+      colorizeGeo(new THREE.TorusGeometry(0.28, 0.044, 7, 18), 0x7c9faa),
+      mat
+    );
+    togaSash.position.set(0, 0.72, 0.02);
+    togaSash.rotation.set(0.45, 0, 0.55);
+
+    const medallion = new THREE.Mesh(
+      colorizeGeo(new THREE.CylinderGeometry(0.082, 0.082, 0.04, 12), 0xdcb34e),
+      mat
+    );
+    medallion.rotation.x = Math.PI * 0.5;
+    medallion.position.set(0, 0.75, 0.24);
+
+    const neck = new THREE.Mesh(
+      colorizeGeo(new THREE.CylinderGeometry(0.11, 0.135, 0.14, 12), 0x9fbec9),
+      mat
+    );
+    neck.position.y = 0.96;
+
+    const head = new THREE.Mesh(
+      colorizeGeo(new THREE.SphereGeometry(0.20, 16, 14), 0xb4d1da),
+      mat
+    );
+    head.scale.set(0.88, 1.12, 0.96);
+    head.position.y = 1.14;
+
+    const brow = new THREE.Mesh(colorizeGeo(new THREE.BoxGeometry(0.24, 0.045, 0.08), 0x99b8c2), mat);
+    brow.position.set(0, 1.19, 0.15);
+
+    const nose = new THREE.Mesh(colorizeGeo(new THREE.ConeGeometry(0.038, 0.12, 4), 0xb9d6df), mat);
+    nose.position.set(0, 1.13, 0.19);
+    nose.rotation.x = 0.28;
+
+    const beard = new THREE.Mesh(colorizeGeo(new THREE.ConeGeometry(0.14, 0.20, 8), 0x8eaeb8), mat);
+    beard.rotation.x = Math.PI;
+    beard.position.set(0, 0.99, 0.11);
+
+    const eyeL = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.028, 8, 6), 0x263744), mat);
+    eyeL.position.set(-0.068, 1.155, 0.175);
+    const eyeR = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.028, 8, 6), 0x263744), mat);
+    eyeR.position.set(0.068, 1.155, 0.175);
+
+    const crownBand = new THREE.Mesh(
+      colorizeGeo(new THREE.CylinderGeometry(0.19, 0.175, 0.085, 16), 0xdcb14a),
+      mat
+    );
+    crownBand.position.y = 1.29;
+
+    for (let k = 0; k < 5; k++) {
+      const ang = (k / 5) * Math.PI * 2 + Math.PI * 0.1;
+      const sx = Math.cos(ang) * 0.165;
+      const sz = Math.sin(ang) * 0.165;
+      const spike = new THREE.Mesh(colorizeGeo(new THREE.ConeGeometry(0.042, 0.20, 6), 0xeac35c), mat);
+      spike.position.set(sx, 1.40, sz);
+      spike.rotation.set(Math.sin(ang) * 0.22, 0, -Math.cos(ang) * 0.22);
+      const finial = new THREE.Mesh(colorizeGeo(new THREE.SphereGeometry(0.028, 8, 6), 0xf6d877), mat);
+      finial.position.set(sx * 1.14, 1.50, sz * 1.14);
+      root.add(spike, finial);
+    }
+
+    root.add(
+      plinthLower,
+      plinthUpper,
+      pedestalStem,
+      torso,
+      shoulders,
+      togaSash,
+      medallion,
+      neck,
+      head,
+      brow,
+      nose,
+      beard,
+      eyeL,
+      eyeR,
+      crownBand
+    );
+  } else {
+    // wooden_boat: Handcrafted miniature wooden sailboat / clinker dinghy with planks, benches, oars, rudder & billowing sail
+    const hull = new THREE.Mesh(colorizeGeo(buildWoodenBoatHullGeometry(), 0x9e5f2e), mat);
+    root.add(hull);
+
+    // Dark cedar gunwale rub-rails sweeping along port and starboard rims to the pointed bow
+    for (const side of [-1, 1] as const) {
+      const railCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.26, 0.425, 0.72),
+        new THREE.Vector3(side * 0.39, 0.375, 0.36),
+        new THREE.Vector3(side * 0.415, 0.368, 0.02),
+        new THREE.Vector3(side * 0.31, 0.405, -0.40),
+        new THREE.Vector3(side * 0.02, 0.505, -0.82),
+      ]);
+      const rail = new THREE.Mesh(
+        colorizeGeo(new THREE.TubeGeometry(railCurve, 14, 0.026, 6, false), 0x5c3317),
+        mat
+      );
+      root.add(rail);
+    }
+
+    // Recessed wooden deck floorboards
+    const deckFloor = new THREE.Mesh(colorizeGeo(new THREE.BoxGeometry(0.46, 0.036, 1.04), 0xb8814c), mat);
+    deckFloor.position.set(0, 0.145, 0.08);
+
+    // 3 horizontal wooden rowing benches (thwarts)
+    const benchFore = new THREE.Mesh(colorizeGeo(new THREE.BoxGeometry(0.50, 0.04, 0.13), 0xc79158), mat);
+    benchFore.position.set(0, 0.315, -0.36);
+    const benchMid = new THREE.Mesh(colorizeGeo(new THREE.BoxGeometry(0.72, 0.045, 0.15), 0xc79158), mat);
+    benchMid.position.set(0, 0.315, -0.04);
+    const benchStern = new THREE.Mesh(colorizeGeo(new THREE.BoxGeometry(0.52, 0.04, 0.17), 0xc79158), mat);
+    benchStern.position.set(0, 0.325, 0.51);
+
+    // Carved wooden stern rudder & angled tiller handle
+    const rudder = new THREE.Mesh(colorizeGeo(new THREE.BoxGeometry(0.045, 0.28, 0.16), 0x6f3e1d), mat);
+    rudder.position.set(0, 0.23, 0.78);
+    const tiller = new THREE.Mesh(colorizeGeo(new THREE.CylinderGeometry(0.016, 0.022, 0.34, 6), 0xb77f48), mat);
+    tiller.rotation.x = Math.PI * 0.5 - 0.18;
+    tiller.position.set(0, 0.42, 0.64);
+
+    // Paired carved wooden oars resting along port and starboard benches
+    for (const side of [-1, 1] as const) {
+      const oarGroup = new THREE.Group();
+      const shaft = new THREE.Mesh(colorizeGeo(new THREE.CylinderGeometry(0.015, 0.017, 1.08, 7), 0xd39e66), mat);
+      shaft.rotation.x = Math.PI * 0.5;
+      const blade = new THREE.Mesh(colorizeGeo(new THREE.BoxGeometry(0.022, 0.095, 0.28), 0xc28a52), mat);
+      blade.position.set(0, 0, 0.46);
+      oarGroup.add(shaft, blade);
+      oarGroup.position.set(side * 0.30, 0.375, 0.08);
+      oarGroup.rotation.y = side * -0.09;
+      oarGroup.rotation.z = side * 0.18;
+      root.add(oarGroup);
+    }
+
+    // Tapered wooden mast, horizontal boom, bowsprit & billowing linen canvas sails
+    const mast = new THREE.Mesh(colorizeGeo(new THREE.CylinderGeometry(0.024, 0.044, 1.32, 10), 0x7c4922), mat);
+    mast.position.set(0, 0.78, -0.06);
+
+    const boom = new THREE.Mesh(colorizeGeo(new THREE.CylinderGeometry(0.017, 0.022, 0.68, 8), 0x8e552a), mat);
+    boom.rotation.x = Math.PI * 0.5;
+    boom.position.set(0, 0.54, 0.26);
+
+    const bowsprit = new THREE.Mesh(colorizeGeo(new THREE.CylinderGeometry(0.015, 0.028, 0.36, 8), 0x7c4922), mat);
+    bowsprit.rotation.x = Math.PI * 0.5 + 0.24;
+    bowsprit.position.set(0, 0.49, -0.84);
+
+    const sails = new THREE.Mesh(colorizeGeo(buildWoodenBoatSailGeometry(), 0xe9dfc8), mat);
+
+    const pennant = new THREE.Mesh(colorizeGeo(new THREE.ConeGeometry(0.032, 0.18, 4), 0xcf5646), mat);
+    pennant.rotation.x = Math.PI * 0.5;
+    pennant.position.set(0, 1.42, 0.02);
+
+    root.add(deckFloor, benchFore, benchMid, benchStern, rudder, tiller, mast, boom, bowsprit, sails, pennant);
+  }
+
+  return root;
+}
+
+function addLandmark(
+  scene: THREE.Scene,
+  landmark: DiveLandmark,
+  palette: OceanPalette,
+  materials: {
+    stoneMat: THREE.ShaderMaterial;
+    woodMat: THREE.ShaderMaterial;
+    rockMat: THREE.ShaderMaterial;
+    coralMat: THREE.ShaderMaterial;
+  },
+  registerCollider: (col: SolidCollider) => void,
+  registerPickMesh: (obj: THREE.Object3D, surface: CamoSurfaceType) => void,
+  disposables: Array<{ dispose: () => void }>
+): void {
+  const group = new THREE.Group();
+  group.position.set(landmark.x, landmark.y, landmark.z);
+  group.rotation.y = landmark.yaw;
+  group.updateMatrixWorld(true);
+
+  const localToWorld = (lx: number, ly: number, lz: number): [number, number, number] => {
+    const v = new THREE.Vector3(lx, ly, lz).applyMatrix4(group.matrixWorld);
+    return [v.x, v.y, v.z];
+  };
+
+  if (landmark.kind === 'shipwreck') {
+    const shipGeo = ensureAoAttribute(buildShipwreckGeometry(), 0.92);
+    const shipMesh = new THREE.Mesh(shipGeo, materials.woodMat);
+    shipMesh.position.y = 1.4;
+    shipMesh.rotation.z = 0.28;
+    shipMesh.rotation.x = -0.14;
+    shipMesh.updateMatrixWorld(true);
+    group.add(shipMesh);
+    scene.add(group);
+    registerPickMesh(shipMesh, 'wood');
+    disposables.push(shipGeo);
+
+    const wPt = (lx: number, ly: number, lz: number): [number, number, number] => {
+      const v = new THREE.Vector3(lx, ly, lz).applyMatrix4(shipMesh.matrixWorld);
+      return [v.x, v.y, v.z];
+    };
+    // Solid hull keel & bow/stern frames leaving deck & upper breach holes passable
+    const keelA = wPt(-14, -4.2, 0);
+    const keelB = wPt(14, -3.5, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: keelA[0],
+      ay: keelA[1],
+      az: keelA[2],
+      bx: keelB[0],
+      by: keelB[1],
+      bz: keelB[2],
+      r: 2.3,
+    });
+    for (const side of [-1, 1] as const) {
+      const fA = wPt(3.5, -0.5, side * 4.2);
+      const fB = wPt(13.5, 1.5, side * 2.5);
+      registerCollider({
+        kind: 'capsule',
+        ax: fA[0],
+        ay: fA[1],
+        az: fA[2],
+        bx: fB[0],
+        by: fB[1],
+        bz: fB[2],
+        r: 1.4,
+      });
+    }
+    // Masts & bowsprit solid collision
+    const m1a = wPt(6, -3, 0);
+    const m1b = wPt(6.8, 13.8, 0.8);
+    registerCollider({
+      kind: 'capsule',
+      ax: m1a[0],
+      ay: m1a[1],
+      az: m1a[2],
+      bx: m1b[0],
+      by: m1b[1],
+      bz: m1b[2],
+      r: 0.7,
+    });
+    const m2a = wPt(-3, -3, 0);
+    const m2b = wPt(-5.1, 9.0, 2.4);
+    registerCollider({
+      kind: 'capsule',
+      ax: m2a[0],
+      ay: m2a[1],
+      az: m2a[2],
+      bx: m2b[0],
+      by: m2b[1],
+      bz: m2b[2],
+      r: 0.75,
+    });
+    return;
+  }
+
+  if (landmark.kind === 'ruins') {
+    const offsets = [
+      [-6.5, -4],
+      [6.5, -4],
+      [-6.5, 5],
+      [6.5, 5],
+    ] as const;
+    offsets.forEach(([ox, oz], idx) => {
+      const h = idx === 2 ? 7.5 : 11.4;
+      const colGeo = ensureAoAttribute(new THREE.CylinderGeometry(0.84, 1.05, h, 14), 0.92);
+      const col = new THREE.Mesh(colGeo, materials.stoneMat);
+      col.position.set(ox, h * 0.5 - 0.8, oz);
+      if (idx === 2) col.rotation.z = 0.18;
+      group.add(col);
+      disposables.push(colGeo);
+
+      const pA = localToWorld(ox, -0.8, oz);
+      const pB = localToWorld(ox, h - 0.8, oz);
+      registerCollider({
+        kind: 'capsule',
+        ax: pA[0],
+        ay: pA[1],
+        az: pA[2],
+        bx: pB[0],
+        by: pB[1],
+        bz: pB[2],
+        r: 1.05,
+      });
+    });
+    const lintelGeo = ensureAoAttribute(new THREE.BoxGeometry(15.6, 1.4, 2.2), 0.95);
+    const lintel = new THREE.Mesh(lintelGeo, materials.stoneMat);
+    lintel.position.set(0, 10.7, -4);
+    const lA = localToWorld(-7.4, 10.7, -4);
+    const lB = localToWorld(7.4, 10.7, -4);
+    registerCollider({
+      kind: 'capsule',
+      ax: lA[0],
+      ay: lA[1],
+      az: lA[2],
+      bx: lB[0],
+      by: lB[1],
+      bz: lB[2],
+      r: 1.15,
+    });
+
+    const fallenGeo = ensureAoAttribute(new THREE.CylinderGeometry(0.84, 0.9, 6.4, 14), 0.85);
+    const fallen = new THREE.Mesh(fallenGeo, materials.stoneMat);
+    fallen.rotation.z = Math.PI * 0.5;
+    fallen.rotation.y = 0.45;
+    fallen.position.set(-1.5, 0.4, 7.8);
+    const fA = localToWorld(-4.4, 0.4, 9.1);
+    const fB = localToWorld(1.4, 0.4, 6.5);
+    registerCollider({
+      kind: 'capsule',
+      ax: fA[0],
+      ay: fA[1],
+      az: fA[2],
+      bx: fB[0],
+      by: fB[1],
+      bz: fB[2],
+      r: 0.95,
+    });
+
+    group.add(lintel, fallen);
+    scene.add(group);
+    registerPickMesh(group, 'rock');
+    disposables.push(lintelGeo, fallenGeo);
+    return;
+  }
+
+  if (landmark.kind === 'grotto') {
+    const archGeo = ensureAoAttribute(new THREE.TorusGeometry(8.5, 2.3, 10, 20, Math.PI), 0.85);
+    const caveArch = new THREE.Mesh(archGeo, materials.rockMat);
+    caveArch.position.set(0, 1.2, 0);
+    group.add(caveArch);
+    disposables.push(archGeo);
+
+    for (let k = 0; k < 5; k++) {
+      const a0 = (k / 5) * Math.PI;
+      const a1 = ((k + 1) / 5) * Math.PI;
+      const pA = localToWorld(Math.cos(a0) * 8.5, 1.2 + Math.sin(a0) * 8.5, 0);
+      const pB = localToWorld(Math.cos(a1) * 8.5, 1.2 + Math.sin(a1) * 8.5, 0);
+      registerCollider({
+        kind: 'capsule',
+        ax: pA[0],
+        ay: pA[1],
+        az: pA[2],
+        bx: pB[0],
+        by: pB[1],
+        bz: pB[2],
+        r: 2.3,
+      });
+    }
+
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color: palette.grottoGlow,
+      emissive: palette.grottoGlow,
+      emissiveIntensity: 1.5,
+      roughness: 0.15,
+      metalness: 0.25,
+    });
+    disposables.push(crystalMat);
+
+    const clusterPts = [
+      [-3.2, 0.5, -2.5, 4.4, 0.3],
+      [2.8, 0.4, 2.1, 3.8, -0.25],
+      [-0.8, 0.3, 3.2, 5.1, 0.15],
+      [4.2, 0.6, -2.2, 3.2, -0.4],
+      [-4.6, 0.8, 1.5, 2.9, 0.42],
+    ] as const;
+    for (const [cx, cy, cz, ch, tilt] of clusterPts) {
+      const spireGeo = new THREE.ConeGeometry(0.85, ch, 6);
+      const spire = new THREE.Mesh(spireGeo, crystalMat);
+      spire.position.set(cx, cy + ch * 0.42, cz);
+      spire.rotation.z = tilt;
+      group.add(spire);
+      disposables.push(spireGeo);
+      const spP = localToWorld(cx, cy + ch * 0.42, cz);
+      registerCollider({ kind: 'sphere', x: spP[0], y: spP[1], z: spP[2], r: 1.15 });
+    }
+
+    const grottoLight = new THREE.PointLight(palette.grottoGlow, 2.8, 42, 1.5);
+    grottoLight.position.set(0, 5.5, 0);
+    group.add(grottoLight);
+    scene.add(group);
+    registerPickMesh(group, 'coral');
+    return;
+  }
+
+  // monolith: Sculpted Stone Sanctuary & Giant Arched Ribs (open swim-through middle!)
+  const monoGeo = ensureAoAttribute(buildStoneArchMonumentGeometry(), 0.94);
+  const monoMesh = new THREE.Mesh(monoGeo, materials.stoneMat);
+  group.add(monoMesh);
+
+  for (const side of [-1, 1] as const) {
+    const sA = localToWorld(0, 0, 0);
+    const sB = localToWorld(side * 6.5, 13.8, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: sA[0],
+      ay: sA[1],
+      az: sA[2],
+      bx: sB[0],
+      by: sB[1],
+      bz: sB[2],
+      r: 1.5,
+    });
+  }
+
+  const ringGeo = new THREE.TorusGeometry(6.8, 0.22, 8, 32);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.55,
+  });
+  const runeRing = new THREE.Mesh(ringGeo, ringMat);
+  runeRing.rotation.x = Math.PI * 0.5;
+  runeRing.position.y = 0.6;
+  group.add(runeRing);
+  scene.add(group);
+  registerPickMesh(monoMesh, 'rock');
+  disposables.push(monoGeo, ringGeo, ringMat);
+}
+
+function syncBillboardBasis(
+  mat: THREE.ShaderMaterial,
+  right: THREE.Vector3,
+  up: THREE.Vector3
+): void {
+  const ur = mat.uniforms.uCamRight;
+  const uu = mat.uniforms.uCamUp;
+  if (ur?.value instanceof THREE.Vector3) ur.value.copy(right);
+  if (uu?.value instanceof THREE.Vector3) uu.value.copy(up);
+}
+
+function pickRandomSample(list: SurfaceSample[], rng: () => number): SurfaceSample | null {
+  if (list.length === 0) return null;
+  const idx = Math.floor(rng() * list.length);
+  return list[idx] ?? null;
+}
+
+const SOLAR_CYCLE_SEC = 210; // ~3.5 minute cycle: sunlit -> shifting shadows -> dusk -> night -> dawn
+
+function smoother01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(edge1 - edge0, 1e-5)));
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+function computeSolarCycle(
+  elapsed: number,
+  baseSunCol: readonly [number, number, number],
+  modifierId: TrenchModifierId = 'standard'
+): {
+  sunDir: THREE.Vector3;
+  sunCol: [number, number, number];
+  nightMix: number;
+  sunStrengthMul: number;
+  phase: OceanLightPhase;
+} {
+  const p = (((elapsed % SOLAR_CYCLE_SEC) + SOLAR_CYCLE_SEC) % SOLAR_CYCLE_SEC) / SOLAR_CYCLE_SEC;
+
+  // Strictly 2*PI-periodic orbit so midnight->dawn->day wraps with zero direction snap
+  const orbitAngle = p * Math.PI * 2 - 0.35;
+  const sunX = Math.sin(orbitAngle) * 0.42;
+  const sunZ = -0.28 - 0.16 * Math.cos(orbitAngle);
+
+  const tiltElev = 0.96 - 0.52 * smoother01(0.22, 0.68, p) + 0.52 * smoother01(0.84, 0.985, p);
+
+  // Quintic easing into night and slow ~28s dawn ease-out back to calm morning
+  let nightMix: number;
+  if (modifierId === 'night_shift') {
+    // Extended Abyssal Night Shift: gentle twilight & long nocturnal biolume exploration
+    nightMix =
+      p < 0.12
+        ? 0.25
+        : p < 0.44
+          ? 0.25 + 0.75 * smoother01(0.14, 0.44, p)
+          : p < 0.86
+            ? 1
+            : p < 0.985
+              ? 1 - 0.75 * smoother01(0.86, 0.985, p)
+              : 0.25;
+  } else {
+    nightMix =
+      p < 0.32
+        ? 0
+        : p < 0.73
+          ? smoother01(0.34, 0.73, p)
+          : p < 0.85
+            ? 1
+            : p < 0.985
+              ? 1 - smoother01(0.85, 0.985, p)
+              : 0;
+  }
+
+  const shadowDip = 1 - 0.34 * smoother01(0.24, 0.42, p) * (1 - smoother01(0.54, 0.72, p));
+
+  // Periodic dusk + dawn warm glow that smoothly settles back to 0 before p = 1.0
+  const duskWarm = smoother01(0.46, 0.62, p) * (1 - smoother01(0.66, 0.80, p));
+  const dawnWarm = smoother01(0.85, 0.92, p) * (1 - smoother01(0.92, 0.985, p));
+  const horizonWarm = Math.max(duskWarm, dawnWarm);
+
+  const goldenMul = modifierId === 'golden_tide' ? 1.1 : 1.0;
+  const dayR = baseSunCol[0] * (1 + 0.14 * horizonWarm) * goldenMul;
+  const dayG = baseSunCol[1] * (1 - 0.14 * horizonWarm) * (modifierId === 'golden_tide' ? 1.05 : 1.0);
+  const dayB = baseSunCol[2] * (1 - 0.22 * horizonWarm);
+  const moonR = 0.28;
+  const moonG = 0.44;
+  const moonB = 0.72;
+
+  const r = (dayR * (1 - nightMix) + moonR * nightMix) * shadowDip;
+  const g = (dayG * (1 - nightMix) + moonG * nightMix) * shadowDip;
+  const b = (dayB * (1 - nightMix) + moonB * nightMix) * shadowDip;
+
+  const sunY = THREE.MathUtils.lerp(Math.max(0.40, tiltElev), 0.78, nightMix);
+  const sunDir = new THREE.Vector3(sunX, sunY, sunZ).normalize();
+
+  let phase: OceanLightPhase = 'sunlit';
+  if (nightMix >= 0.72) {
+    phase = 'night';
+  } else if (nightMix >= 0.30) {
+    phase = 'dusk';
+  } else if (p >= 0.24 && p < 0.56) {
+    phase = 'shadows';
+  }
+
+  return {
+    sunDir,
+    sunCol: [r, g, b],
+    nightMix,
+    sunStrengthMul: (1 - nightMix * 0.35) * shadowDip * (modifierId === 'golden_tide' ? 1.12 : 1.0),
+    phase,
+  };
+}
+
+export function buildOceanWorld(
+  renderer: THREE.WebGLRenderer,
+  dive: DailyDiveSpec
+): BuiltOceanWorld {
+  const scene = new THREE.Scene();
+  const palette = OCEAN_PALETTES[dive.biome];
+  scene.background = new THREE.Color(palette.deepFog);
+  const mobile = isMobileViewport();
+
+  const grottoLm = dive.landmarks.find((l) => l.kind === 'grotto');
+  const grottoVec = grottoLm
+    ? new THREE.Vector3(grottoLm.x, grottoLm.y + 4, grottoLm.z)
+    : new THREE.Vector3(0, -34, 0);
+
+  // 1. Adaptive 3D Surface Nets Gorge + 5 Arches + 7 Spurs + Non-Flat Sculpted Knolls
+  const terrain = buildCanyonSurfaceNets(dive, mobile);
+  const detailRT = generateDetailTexture(renderer);
+  const causticsGen = createCausticsGenerator(renderer);
+  causticsGen.update(0);
+  const heightMapTex = createTerrainHeightMap(dive, terrain.sampleRoofY);
+
+  const sharedUniforms = createSharedOceanUniforms(
+    palette,
+    detailRT.texture,
+    causticsGen.target.texture,
+    heightMapTex,
+    grottoVec
+  );
+  sharedUniforms.uPlayerPos.value.set(dive.spawn.x, dive.spawn.y, dive.spawn.z);
+
+  const postProcessor = createOceanPostProcessor(renderer);
+  const rng = createRng(dive.seed ^ 0x9e3779b9);
+
+  const hemiLight = new THREE.HemisphereLight(palette.surfaceSky, palette.deepFog, 1.2);
+  scene.add(hemiLight);
+  const sunLight = new THREE.DirectionalLight(0xe0fbfc, 1.75);
+  sunLight.position.set(27, 100, -24);
+  scene.add(sunLight);
+
+  const disposables: Array<{ dispose: () => void }> = [
+    detailRT,
+    heightMapTex,
+    terrain.geometry,
+  ];
+
+  // Shared custom PBR-style underwater shader materials
+  const terrainMat = createWorldMaterial(palette, sharedUniforms, 0);
+  const rockMat = createWorldMaterial(palette, sharedUniforms, 1);
+  const stoneMat = createWorldMaterial(palette, sharedUniforms, 2);
+  const woodMat = createWorldMaterial(palette, sharedUniforms, 3);
+  const spongeMat = createWorldMaterial(palette, sharedUniforms, 4);
+  const coralMat = createWorldMaterial(palette, sharedUniforms, 5);
+  const urchinMat = createWorldMaterial(palette, sharedUniforms, 6);
+  const shellMat = createWorldMaterial(palette, sharedUniforms, 7);
+  disposables.push(terrainMat, rockMat, stoneMat, woodMat, spongeMat, coralMat, urchinMat, shellMat);
+
+  // Spatial Hash Grid (16m x 16m XZ buckets) for fast O(1) solid object collision & exact triangle picking
+  const GRID_CELL = 16;
+  const GRID_NX = Math.ceil((WORLD_HALF_X * 2) / GRID_CELL) + 1;
+  const GRID_NZ = Math.ceil((WORLD_HALF_Z * 2) / GRID_CELL) + 1;
+  const colliderBuckets: SolidCollider[][] = Array.from(
+    { length: GRID_NX * GRID_NZ },
+    () => []
+  );
+  const pickInstBuckets: PickInstItem[][] = Array.from(
+    { length: GRID_NX * GRID_NZ },
+    () => []
+  );
+  const pickCenterTmp = new THREE.Vector3();
+
+  const registerCollider = (col: SolidCollider): void => {
+    let minX: number;
+    let maxX: number;
+    let minZ: number;
+    let maxZ: number;
+    if (col.kind === 'sphere') {
+      const cRad = col.outerR ?? col.r;
+      minX = col.x - cRad;
+      maxX = col.x + cRad;
+      minZ = col.z - cRad;
+      maxZ = col.z + cRad;
+    } else {
+      minX = Math.min(col.ax, col.bx) - col.r;
+      maxX = Math.max(col.ax, col.bx) + col.r;
+      minZ = Math.min(col.az, col.bz) - col.r;
+      maxZ = Math.max(col.az, col.bz) + col.r;
+    }
+    const ix0 = Math.max(0, Math.min(GRID_NX - 1, Math.floor((minX + WORLD_HALF_X) / GRID_CELL)));
+    const ix1 = Math.max(0, Math.min(GRID_NX - 1, Math.floor((maxX + WORLD_HALF_X) / GRID_CELL)));
+    const iz0 = Math.max(0, Math.min(GRID_NZ - 1, Math.floor((minZ + WORLD_HALF_Z) / GRID_CELL)));
+    const iz1 = Math.max(0, Math.min(GRID_NZ - 1, Math.floor((maxZ + WORLD_HALF_Z) / GRID_CELL)));
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        colliderBuckets[iz * GRID_NX + ix]!.push(col);
+      }
+    }
+  };
+
+  const registerPickInstance = (
+    inst: THREE.InstancedMesh,
+    instanceId: number,
+    localMat: THREE.Matrix4,
+    maxScale: number,
+    surface: CamoSurfaceType
+  ): void => {
+    if (!inst.geometry.boundingSphere) {
+      inst.geometry.computeBoundingSphere();
+    }
+    const bs = inst.geometry.boundingSphere;
+    if (!bs) return;
+    pickCenterTmp.copy(bs.center).applyMatrix4(localMat);
+    const boundR = Math.max(0.25, bs.radius * maxScale * 1.06);
+    const item: PickInstItem = {
+      inst,
+      instanceId,
+      x: pickCenterTmp.x,
+      y: pickCenterTmp.y,
+      z: pickCenterTmp.z,
+      boundR,
+      surface,
+      rayStamp: 0,
+    };
+    const ix0 = Math.max(0, Math.min(GRID_NX - 1, Math.floor((item.x - boundR + WORLD_HALF_X) / GRID_CELL)));
+    const ix1 = Math.max(0, Math.min(GRID_NX - 1, Math.floor((item.x + boundR + WORLD_HALF_X) / GRID_CELL)));
+    const iz0 = Math.max(0, Math.min(GRID_NZ - 1, Math.floor((item.z - boundR + WORLD_HALF_Z) / GRID_CELL)));
+    const iz1 = Math.max(0, Math.min(GRID_NZ - 1, Math.floor((item.z + boundR + WORLD_HALF_Z) / GRID_CELL)));
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        pickInstBuckets[iz * GRID_NX + ix]!.push(item);
+      }
+    }
+  };
+
+  // 2. Underwater Atmospheric Scattering Backdrop Dome
+  const skyGeo = new THREE.SphereGeometry(520, 28, 18);
+  const skyMat = createOceanBackdropMaterial(sharedUniforms);
+  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.frustumCulled = false;
+  skyMesh.renderOrder = -10;
+  scene.add(skyMesh);
+  disposables.push(skyGeo, skyMat);
+
+  const terrainMesh = new THREE.Mesh(terrain.geometry, terrainMat);
+  terrainMesh.frustumCulled = false;
+  scene.add(terrainMesh);
+
+  // 3. Rippling Overhead Water Surface Canopy (Snell's window + TIR reflection)
+  const waterGeo = new THREE.PlaneGeometry(WORLD_HALF_X * 3.4, WORLD_HALF_Z * 3.4, 64, 80);
+  waterGeo.rotateX(Math.PI * 0.5);
+  const waterMat = createWaterSurfaceMaterial(sharedUniforms);
+  const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+  waterMesh.position.y = SURFACE_Y;
+  waterMesh.frustumCulled = false;
+  scene.add(waterMesh);
+  disposables.push(waterGeo, waterMat);
+
+  // Clear-zone guard so boulders/corals/kelp never swallow player spawn
+  const isClearSpot = (x: number, _y: number, z: number, extraPad = 0): boolean => {
+    const dxS = x - dive.spawn.x;
+    const dzS = z - dive.spawn.z;
+    if (dxS * dxS + dzS * dzS < Math.pow(7.2 + extraPad, 2)) return false;
+    return true;
+  };
+
+  const pickMeshes: Array<{ obj: THREE.Object3D; surface: CamoSurfaceType }> = [];
+  const registerPickMesh = (obj: THREE.Object3D, surface: CamoSurfaceType): void => {
+    pickMeshes.push({ obj, surface });
+  };
+
+  // Harvest Surface Nets mesh anchor buckets
+  const sandEdgeVerts: SurfaceSample[] = [];
+  const flatSandVerts: SurfaceSample[] = [];
+  const rockShelfVerts: SurfaceSample[] = [];
+  const cliffWallVerts: SurfaceSample[] = [];
+  const wallCornerVerts: SurfaceSample[] = [];
+  const endWallVerts: SurfaceSample[] = [];
+  const overhangVerts: SurfaceSample[] = [];
+  const highCliffVerts: SurfaceSample[] = [];
+  const sightlineShelfVerts: SurfaceSample[] = [];
+  const sightlineFloorVerts: SurfaceSample[] = [];
+
+  for (let i = 0; i < terrain.vertexCount; i++) {
+    const x = terrain.positions[i * 3]!;
+    const y = terrain.positions[i * 3 + 1]!;
+    const z = terrain.positions[i * 3 + 2]!;
+    const nx = terrain.normals[i * 3]!;
+    const ny = terrain.normals[i * 3 + 1]!;
+    const nz = terrain.normals[i * 3 + 2]!;
+    const sandMask = terrain.sandMasks[i]!;
+
+    if (y > SURFACE_Y - 1.4 || Math.abs(x) > WORLD_HALF_X - 4 || Math.abs(z) > WORLD_HALF_Z - 4) {
+      continue;
+    }
+
+    const s: SurfaceSample = { x, y, z, nx, ny, nz, sandMask };
+    const cx = getChannelCenterX(z, dive);
+    const halfW = getChannelHalfWidth(z, dive);
+    const inSightline = z > 40 && z < 180 && Math.abs(x - cx) < 38;
+    const isCornerOrWallBand = Math.abs(x - cx) >= halfW * 0.62 || Math.abs(z) >= 122;
+
+    if (ny < -0.14 && y > -46) {
+      overhangVerts.push(s);
+    } else if (sandMask < 0.45 && ny > 0.25) {
+      rockShelfVerts.push(s);
+      if (inSightline) sightlineShelfVerts.push(s);
+      if (y > -24 && y < -4) highCliffVerts.push(s);
+    } else if (sandMask < 0.42 && ny >= -0.14 && ny <= 0.25) {
+      cliffWallVerts.push(s);
+    }
+
+    if (isCornerOrWallBand && ny > -0.25 && ny < 0.68 && y < SURFACE_Y - 2.6) {
+      wallCornerVerts.push(s);
+    }
+
+    if (Math.abs(z) >= 174 && Math.abs(x - cx) < halfW + 26 && y < SURFACE_Y - 1.8 && ny > -0.3) {
+      endWallVerts.push(s);
+    }
+
+    if (sandMask >= 0.2 && sandMask <= 0.85 && ny > 0.48) {
+      sandEdgeVerts.push(s);
+      if (inSightline) sightlineFloorVerts.push(s);
+    } else if (sandMask > 0.65 && ny > 0.65) {
+      flatSandVerts.push(s);
+    }
+  }
+
+  const pickRockSurface = (): SurfaceSample => {
+    const picked =
+      sightlineShelfVerts.length > 0 && rng() < 0.22
+        ? pickRandomSample(sightlineShelfVerts, rng)
+        : pickRandomSample(rockShelfVerts, rng) ?? pickRandomSample(cliffWallVerts, rng);
+    if (picked) return picked;
+    const z = (rng() - 0.5) * (WORLD_HALF_Z * 1.65);
+    const x =
+      getChannelCenterX(z, dive) + (rng() < 0.5 ? -1 : 1) * (getChannelHalfWidth(z, dive) + 2);
+    const y = terrain.sampleFloorY(x, z);
+    return { x, y, z, nx: 0, ny: 1, nz: 0, sandMask: 0.1 };
+  };
+
+  // 4. Sculpted Gorge Boulders, Cliff Crags & Carpeting Sea Pebbles (~2,200 total, boulders solid-collided!)
+  const dummy = new THREE.Object3D();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const normVec = new THREE.Vector3();
+  const alignQuat = new THREE.Quaternion();
+  const spinQuat = new THREE.Quaternion();
+
+  const cragAnchorVerts: Array<{ x: number; y: number; z: number }> = [];
+
+  // 4a. Eroded Reef Boulders + Cantilevered High Wall Crags
+  for (let vIdx = 0; vIdx < 3; vIdx++) {
+    const rGeo = ensureAoAttribute(buildErodedRockGeometry(dive.seed + vIdx * 31, 2), 0.9);
+    const count = mobile ? 140 : 220;
+    const rInst = new THREE.InstancedMesh(rGeo, rockMat, count);
+    rInst.frustumCulled = false;
+
+    for (let i = 0; i < count; i++) {
+      let rx = 0;
+      let ry = -32;
+      let rz = 0;
+      let isHighCrag = false;
+
+      if (i < 16 && endWallVerts.length > 0) {
+        // Sculpted rocky buttresses & craggy ledges breaking up both canyon end walls
+        const ep = pickRandomSample(endWallVerts, rng)!;
+        const inwardZ = ep.z > 0 ? -1 : 1;
+        rx = ep.x + (rng() - 0.5) * 3.0;
+        ry = ep.y + (rng() - 0.35) * 2.4;
+        rz = ep.z + inwardZ * (0.7 + rng() * 2.4);
+        isHighCrag = true;
+      } else if (i < 58 && highCliffVerts.length > 0) {
+        const hp = pickRandomSample(highCliffVerts, rng)!;
+        const cx = getChannelCenterX(hp.z, dive);
+        const inward = Math.sign(cx - hp.x) || 1;
+        rx = hp.x + inward * (0.8 + rng() * 2.8);
+        ry = hp.y + (rng() - 0.3) * 2.2;
+        rz = hp.z + (rng() - 0.5) * 3.0;
+        isHighCrag = true;
+      } else {
+        for (let tries = 0; tries < 6; tries++) {
+          const sample =
+            rng() < 0.22 && sightlineFloorVerts.length > 0
+              ? pickRandomSample(sightlineFloorVerts, rng)
+              : rng() < 0.72
+                ? pickRandomSample(sandEdgeVerts, rng) ?? pickRandomSample(rockShelfVerts, rng)
+                : pickRandomSample(flatSandVerts, rng);
+          if (sample) {
+            rx = sample.x + (rng() - 0.5) * 2.6;
+            rz = sample.z + (rng() - 0.5) * 2.6;
+            ry = terrain.sampleFloorY(rx, rz);
+          } else {
+            rz = (rng() - 0.5) * (WORLD_HALF_Z * 1.72);
+            const hw = getChannelHalfWidth(rz, dive);
+            rx = getChannelCenterX(rz, dive) + (rng() < 0.5 ? -1 : 1) * (hw - 2 + rng() * 14);
+            ry = terrain.sampleFloorY(rx, rz);
+          }
+          if (isClearSpot(rx, ry, rz, 1.5)) break;
+        }
+      }
+
+      const sx = isHighCrag ? 2.4 + rng() * 3.8 : 1.1 + rng() * 3.4;
+      const sy = isHighCrag ? 1.8 + rng() * 3.1 : 0.9 + rng() * 2.7;
+      const sz = isHighCrag ? 2.2 + rng() * 3.6 : 1.1 + rng() * 3.2;
+      const py = ry + sy * 0.16;
+      dummy.position.set(rx, py, rz);
+      dummy.rotation.set(rng() * 0.6, rng() * Math.PI * 2, rng() * 0.6);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      rInst.setMatrixAt(i, dummy.matrix);
+
+      const maxAxis = Math.max(sx, sy, sz);
+      const rockGeoR = rGeo.boundingSphere?.radius ?? 1.25;
+      registerPickInstance(rInst, i, dummy.matrix, maxAxis, 'rock');
+
+      // Register solid boulder collider (tight r for diver swim, outerR for zero-burial artifact placement)
+      registerCollider({
+        kind: 'sphere',
+        x: rx,
+        y: py,
+        z: rz,
+        r: ((sx + sy + sz) / 3) * 0.78,
+        outerR: maxAxis * rockGeoR * 1.04,
+        surfaceTag: 'rock',
+      });
+
+      if (!isHighCrag && cragAnchorVerts.length < 360 && rng() < 0.45) {
+        cragAnchorVerts.push({ x: rx, y: py + sy * 0.45, z: rz });
+      }
+    }
+    rInst.instanceMatrix.needsUpdate = true;
+    rInst.computeBoundingSphere();
+    scene.add(rInst);
+    disposables.push(rGeo);
+  }
+
+  // 4b. Carpeting Sea Pebbles along sand margins and rock skirts
+  for (let pIdx = 0; pIdx < 2; pIdx++) {
+    const pGeo = ensureAoAttribute(buildPebbleGeometry(dive.seed + pIdx * 53 + 17), 0.92);
+    const count = mobile ? 260 : 420;
+    const pInst = new THREE.InstancedMesh(pGeo, rockMat, count);
+    pInst.frustumCulled = false;
+
+    for (let i = 0; i < count; i++) {
+      const sample =
+        (rng() < 0.7 ? pickRandomSample(sandEdgeVerts, rng) : pickRandomSample(flatSandVerts, rng)) ??
+        pickRockSurface();
+      const px = sample.x + (rng() - 0.5) * 4.2;
+      const pz = sample.z + (rng() - 0.5) * 4.2;
+      const py = terrain.sampleFloorY(px, pz);
+      const sc = 0.22 + rng() * 0.55;
+      const psx = sc * (0.85 + rng() * 0.5);
+      const psy = sc * (0.45 + rng() * 0.35);
+      const psz = sc * (0.85 + rng() * 0.5);
+
+      dummy.position.set(px, py + sc * 0.08, pz);
+      dummy.rotation.set((rng() - 0.5) * 0.3, rng() * Math.PI * 2, (rng() - 0.5) * 0.3);
+      dummy.scale.set(psx, psy, psz);
+      dummy.updateMatrix();
+      pInst.setMatrixAt(i, dummy.matrix);
+      registerPickInstance(pInst, i, dummy.matrix, Math.max(psx, psy, psz), 'rock');
+    }
+    pInst.instanceMatrix.needsUpdate = true;
+    pInst.computeBoundingSphere();
+    scene.add(pInst);
+    disposables.push(pGeo);
+  }
+
+  // 5. Dense Clustered Corals, Gorgonian Sea Fans & Sponges
+  const cScale = mobile ? 0.45 : 0.72;
+  const coralBatches = [
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 101, false), 0.96), count: Math.round(1000 * cScale), fan: false },
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 202, true), 0.96), count: Math.round(950 * cScale), fan: true },
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 307, false), 0.96), count: Math.round(800 * cScale), fan: false },
+    { geo: ensureAoAttribute(buildCoralBranchGeometry(dive.seed + 419, true), 0.96), count: Math.round(800 * cScale), fan: true },
+  ] as const;
+
+  const placeReefClustered = (
+    count: number,
+    inst: THREE.InstancedMesh,
+    preferWalls: boolean,
+    minScale: number,
+    maxScale: number
+  ): void => {
+    let clusterCenter: SurfaceSample = pickRockSurface();
+    for (let i = 0; i < count; i++) {
+      if (i % 5 === 0) {
+        if (i < Math.floor(count * 0.16) && endWallVerts.length > 0) {
+          clusterCenter = pickRandomSample(endWallVerts, rng) ?? pickRockSurface();
+        } else if (preferWalls && cliffWallVerts.length > 0 && rng() < 0.48) {
+          clusterCenter = pickRandomSample(cliffWallVerts, rng) ?? pickRockSurface();
+        } else if (rng() < 0.32 && sightlineShelfVerts.length > 0) {
+          clusterCenter = pickRandomSample(sightlineShelfVerts, rng) ?? pickRockSurface();
+        } else if (rng() < 0.3 && sandEdgeVerts.length > 0) {
+          clusterCenter = pickRandomSample(sandEdgeVerts, rng) ?? pickRockSurface();
+        } else {
+          clusterCenter = pickRockSurface();
+        }
+      }
+
+      const jx = clusterCenter.x + (rng() - 0.5) * 3.4;
+      const jz = clusterCenter.z + (rng() - 0.5) * 3.4;
+      const jy = preferWalls
+        ? clusterCenter.y + (rng() - 0.5) * 2.0
+        : terrain.sampleFloorY(jx, jz);
+      let px = preferWalls ? clusterCenter.x + (rng() - 0.5) * 1.4 : jx;
+      let pz = preferWalls ? clusterCenter.z + (rng() - 0.5) * 1.4 : jz;
+      let py = Math.min(SURFACE_Y - 1.8, jy) - 0.1;
+
+      if (!isClearSpot(px, jy, pz)) {
+        px = clusterCenter.x;
+        py = clusterCenter.y - 0.12;
+        pz = clusterCenter.z;
+      }
+
+      normVec.set(clusterCenter.nx, Math.max(-0.15, clusterCenter.ny), clusterCenter.nz);
+      normVec.lerp(upVec, preferWalls ? 0.32 : 0.65).normalize();
+      alignQuat.setFromUnitVectors(upVec, normVec);
+      spinQuat.setFromAxisAngle(upVec, rng() * Math.PI * 2);
+      dummy.position.set(px, py, pz);
+      dummy.quaternion.copy(alignQuat).multiply(spinQuat);
+
+      const sc = minScale + rng() * (maxScale - minScale);
+      const csx = sc * (0.85 + rng() * 0.35);
+      const csy = sc * (0.85 + rng() * 0.45);
+      const csz = sc * (0.85 + rng() * 0.35);
+      dummy.scale.set(csx, csy, csz);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      registerPickInstance(inst, i, dummy.matrix, Math.max(csx, csy, csz), 'coral');
+
+      // Register solid collision on reef corals & sponges
+      if (sc >= 0.9 && isClearSpot(px, py + sc * 0.5, pz, 0.2)) {
+        const geoR = inst.geometry.boundingSphere?.radius ?? 0.9;
+        registerCollider({
+          kind: 'sphere',
+          x: px + normVec.x * sc * 0.45,
+          y: py + normVec.y * sc * 0.45,
+          z: pz + normVec.z * sc * 0.45,
+          r: sc * 0.46,
+          outerR: Math.max(csx, csy, csz) * geoR * 0.85,
+          surfaceTag: 'coral',
+        });
+      }
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+  };
+
+  for (const batch of coralBatches) {
+    const cInst = new THREE.InstancedMesh(batch.geo, coralMat, batch.count);
+    cInst.frustumCulled = false;
+    placeReefClustered(batch.count, cInst, batch.fan, 0.85, 2.55);
+    scene.add(cInst);
+    disposables.push(batch.geo);
+  }
+
+  const spongeBatches = [
+    { geo: ensureAoAttribute(buildTubeSpongeGeometry(dive.seed + 303), 0.94), count: mobile ? 360 : 560 },
+    { geo: ensureAoAttribute(buildBarrelSpongeGeometry(dive.seed + 404), 0.94), count: mobile ? 290 : 460 },
+  ] as const;
+
+  for (const batch of spongeBatches) {
+    const sInst = new THREE.InstancedMesh(batch.geo, spongeMat, batch.count);
+    sInst.frustumCulled = false;
+    placeReefClustered(batch.count, sInst, false, 0.9, 2.4);
+    scene.add(sInst);
+    disposables.push(batch.geo);
+  }
+
+  // 6. Lush Dense Oceanic Vegetation (~54,000 fronds in 1 fast InstancedMesh draw call!)
+  const kelpGeo = buildKelpStripGeometry(5);
+  const kelpMat = createKelpAndFloraMaterial(palette, sharedUniforms);
+  disposables.push(kelpGeo, kelpMat);
+
+  const curveList: number[] = [];
+  const propsList: number[] = [];
+  const matrices: THREE.Matrix4[] = [];
+  const mTmp = new THREE.Matrix4();
+  const qTmp = new THREE.Quaternion();
+  const sTmp = new THREE.Vector3();
+  const pTmp = new THREE.Vector3();
+
+  const glintAnchors: Array<{ x: number; y: number; z: number; baseH: number; hueBias: number }> = [];
+
+  const pushFlora = (
+    x: number,
+    y: number,
+    z: number,
+    len: number,
+    yaw: number,
+    tilt: number,
+    width: number,
+    baseH: number,
+    typeId: number,
+    archK: number
+  ): void => {
+    pTmp.set(x, y, z);
+    sTmp.set(1, len, 1);
+    mTmp.compose(pTmp, qTmp, sTmp);
+    matrices.push(mTmp.clone());
+    curveList.push(yaw, tilt, width, baseH);
+    propsList.push(typeId, rng(), rng(), archK);
+  };
+
+  // Multi-strand kelp tower generator (~420-700 cascading leaves per tower)
+  const spawnKelpTower = (
+    kx: number,
+    ky: number,
+    kz: number,
+    useIridescent: boolean,
+    minRoom = 9
+  ): void => {
+    const room = SURFACE_Y - 1.4 - ky;
+    if (room < minRoom) return;
+
+    const towerH = Math.min(room - 0.5, (minRoom < 7 ? 7 : 18) + rng() * 17);
+    const strands = 2 + (rng() < 0.7 ? 1 : 0) + (rng() < 0.35 ? 1 : 0);
+    const baseAngle = rng() * Math.PI * 2;
+    const twistRate = 0.1 + rng() * 0.18;
+    const spreadRad = 0.22 + rng() * 0.35;
+    const heightMul = 0.8 + rng() * 0.45;
+    const driftAngle = rng() * Math.PI * 2;
+    const driftCurve = rng() * 0.11;
+
+    const strandPos = (sIdx: number, h: number): [number, number, number] => {
+      const a = baseAngle + (sIdx * Math.PI * 2) / strands + h * twistRate;
+      const rad = spreadRad * (1 - (0.58 * h) / towerH);
+      const lean = (driftCurve * h * h) / towerH;
+      return [
+        kx + Math.cos(a) * rad + Math.cos(driftAngle) * lean,
+        kz + Math.sin(a) * rad + Math.sin(driftAngle) * lean,
+        a,
+      ];
+    };
+
+    for (let sIdx = 0; sIdx < strands; sIdx++) {
+      for (let h = 0; h < towerH - 1; h += 1.8) {
+        const [sx, sz, sa] = strandPos(sIdx, h);
+        pushFlora(sx, ky + h - 0.15, sz, 2.25, sa + Math.PI * 0.5, 0.09, 0.18, h, 1, 0.3);
+      }
+    }
+
+    const leafCount = Math.floor(
+      towerH * (mobile ? (useIridescent ? 15 : 13) : useIridescent ? 20 : 17)
+    );
+    for (let i = 0; i < leafCount; i++) {
+      const f = Math.pow(rng(), 0.9);
+      const h = f * towerH;
+      const sIdx = Math.floor(rng() * strands);
+      const [lx, lz] = strandPos(sIdx, h);
+      const leafLen =
+        ((0.68 + 0.84 * Math.pow(rng(), 0.7)) * (1 - 0.45 * f * f) * heightMul + 0.35) *
+        (useIridescent ? 1.32 : 1.18);
+      const taperW = (1 - 0.5 * f) * (0.45 + rng() * 0.55);
+      const ty = useIridescent
+        ? rng() < 0.78
+          ? 3
+          : 4
+        : rng() < 0.18
+          ? 4
+          : 0;
+      const width = leafLen * (ty === 3 ? 0.14 + rng() * 0.06 : 0.17 + rng() * 0.08) + 0.04;
+      pushFlora(
+        lx,
+        ky + h,
+        lz,
+        leafLen,
+        rng() * Math.PI * 2,
+        taperW,
+        width,
+        h,
+        ty,
+        0.38 + rng() * 0.56
+      );
+    }
+
+    const gCount = Math.floor(towerH * 2.5);
+    for (let i = 0; i < gCount; i++) {
+      const h = rng() * towerH;
+      const a = rng() * Math.PI * 2;
+      const r = (0.2 + rng() * 0.75) * (1 - (0.45 * h) / towerH);
+      glintAnchors.push({
+        x: kx + Math.cos(a) * r,
+        y: ky + h,
+        z: kz + Math.sin(a) * r,
+        baseH: h,
+        hueBias: useIridescent ? rng() : rng() * 0.75,
+      });
+    }
+  };
+
+  // 6a. Dense Vertical Kelp Cathedrals across every canyon zone (including bare outer zones)
+  const sightlineTowerSpots: Array<[number, number, boolean]> = [
+    [182, -14, true],
+    [174, -12, true],
+    [170, 12.5, true],
+    [160, 15, false],
+    [156, -14, false],
+    [152, 11.5, true],
+    [140, 14.5, true],
+    [134, -12.5, false],
+    [118, 12, true],
+    [102, -13.5, false],
+    [86, 13.5, true],
+    [72, -12, true],
+    [54, 14.5, true],
+    [38, 16, false],
+    [32, -13, false],
+    [12, 13, true],
+    [-4, 15.5, false],
+    [-16, -13, false],
+    [-28, -16, true],
+    [-42, 14, true],
+    [-56, 15, false],
+    [-70, -13, true],
+    [-84, -15.5, false],
+    [-98, 13, false],
+    [-112, 15, true],
+    [-124, -12, true],
+    [-142, 13.5, true],
+    [-158, -13.5, false],
+    [-172, 12, true],
+  ];
+  for (const [tz, sideOff, irid] of sightlineTowerSpots) {
+    const tx = getChannelCenterX(tz, dive) + sideOff;
+    const ty = terrain.sampleFloorY(tx, tz);
+    if (isClearSpot(tx, ty, tz, 1.0)) {
+      spawnKelpTower(tx, ty, tz, irid);
+    }
+  }
+
+  for (let c = 0; c < (mobile ? 64 : 96); c++) {
+    const sample =
+      c < 16
+        ? pickRandomSample(sightlineFloorVerts, rng)
+        : rng() < 0.45
+          ? pickRandomSample(sandEdgeVerts, rng)
+          : rng() < 0.78
+            ? pickRandomSample(rockShelfVerts, rng)
+            : pickRandomSample(flatSandVerts, rng);
+    if (!sample) continue;
+    const kx = sample.x + (rng() - 0.5) * 5.2;
+    const kz = sample.z + (rng() - 0.5) * 5.2;
+    const ky = terrain.sampleFloorY(kx, kz);
+    if (!isClearSpot(kx, ky, kz, 1.4)) continue;
+    const inCove = Math.abs(kz - dive.kelpCoveZ) < 42;
+    spawnKelpTower(kx, ky, kz, inCove || rng() < 0.46);
+  }
+
+  // Wall & canyon-corner kelp columns climbing steep shelves, outer alcoves & both canyon end walls
+  for (let c = 0; c < (mobile ? 74 : 112); c++) {
+    const sample =
+      (c < (mobile ? 22 : 34) && endWallVerts.length > 0
+        ? pickRandomSample(endWallVerts, rng)
+        : rng() < 0.68
+          ? pickRandomSample(wallCornerVerts, rng)
+          : pickRandomSample(cliffWallVerts, rng)) ?? pickRandomSample(rockShelfVerts, rng);
+    if (!sample) continue;
+    const kx = sample.x + sample.nx * 0.65 + (rng() - 0.5) * 2.2;
+    const kz = sample.z + sample.nz * 0.65 + (rng() - 0.5) * 2.2;
+    const ky = Math.min(SURFACE_Y - 6.8, sample.y - 0.35);
+    if (!isClearSpot(kx, ky, kz, 1.2)) continue;
+    spawnKelpTower(kx, ky, kz, rng() < 0.55, 5.0);
+  }
+
+  // 6b. Cliff Wall & End-Wall Kelp Drapes, Sea Fans, Ribbon Seaweeds & Corner Bushy Flora
+  const wallFloraCount = mobile ? 3300 : 5400;
+  for (let i = 0; i < wallFloraCount; i++) {
+    const sample =
+      (i % 4 === 0 && endWallVerts.length > 0
+        ? pickRandomSample(endWallVerts, rng)
+        : i % 2 === 0 && wallCornerVerts.length > 0
+          ? pickRandomSample(wallCornerVerts, rng)
+          : rng() < 0.62
+            ? pickRandomSample(cliffWallVerts, rng)
+            : pickRandomSample(rockShelfVerts, rng)) ?? pickRockSurface();
+    const wx = sample.x + sample.nx * 0.14 + (rng() - 0.5) * 1.6;
+    const wz = sample.z + sample.nz * 0.14 + (rng() - 0.5) * 1.6;
+    const wy = Math.min(SURFACE_Y - 1.6, sample.y + (rng() - 0.5) * 1.1);
+    const faceYaw = Math.atan2(sample.nz, sample.nx) + (rng() - 0.5) * 1.45;
+    const isWallKelpDrape = rng() < 0.36;
+    const ty = isWallKelpDrape ? (rng() < 0.5 ? 0 : 2) : rng() < 0.42 ? 2 : rng() < 0.74 ? 4 : 3;
+    const bladeLen = isWallKelpDrape ? 1.25 + rng() * 1.85 : 0.62 + rng() * 1.4;
+    pushFlora(
+      wx,
+      wy,
+      wz,
+      bladeLen,
+      faceYaw,
+      isWallKelpDrape ? 0.25 + rng() * 0.48 : 0.35 + rng() * 0.75,
+      isWallKelpDrape ? 0.12 + rng() * 0.18 : 0.08 + rng() * 0.14,
+      0,
+      ty,
+      0.24 + rng() * 0.44
+    );
+  }
+
+  // 6c. Hanging Crimson Cliff Kelp from arches & cliff overhangs
+  const hangingCount = mobile ? 1300 : 2250;
+  if (overhangVerts.length > 0) {
+    for (let i = 0; i < hangingCount; i++) {
+      const ov = pickRandomSample(overhangVerts, rng);
+      if (!ov) break;
+      pushFlora(
+        ov.x + (rng() - 0.5) * 1.4,
+        Math.min(SURFACE_Y - 1.2, ov.y + 0.15),
+        ov.z + (rng() - 0.5) * 1.4,
+        1.1 + rng() * 2.8,
+        rng() * Math.PI * 2,
+        Math.PI - rng() * 0.44,
+        0.09 + rng() * 0.12,
+        0,
+        6,
+        0.28 + rng() * 0.36
+      );
+    }
+  }
+
+  // 6d. Dense Glowing Magenta/Violet Reef Carpet Moss, Rose Fans & Sparse-Sand Seagrass Meadows
+  const carpetSamples = [...sightlineShelfVerts, ...rockShelfVerts, ...sandEdgeVerts, ...flatSandVerts];
+  const carpetCount = mobile ? 1850 : 3200;
+  for (let i = 0; i < carpetCount; i++) {
+    const sample =
+      (i < 950 && sightlineFloorVerts.length > 0
+        ? pickRandomSample(sightlineFloorVerts, rng)
+        : i % 4 === 0 && flatSandVerts.length > 0
+          ? pickRandomSample(flatSandVerts, rng)
+          : pickRandomSample(carpetSamples, rng)) ?? pickRockSurface();
+    if (sample.y > SURFACE_Y - 2.0) continue;
+
+    const isFlatSand = sample.sandMask >= 0.65;
+    const isMoss = !isFlatSand && rng() < 0.62;
+    const blades = isMoss ? 3 + Math.floor(rng() * 4) : 3 + Math.floor(rng() * 3);
+    const baseYaw = rng() * Math.PI * 2;
+    const typeId = isMoss ? 5 : rng() < 0.22 ? 4 : rng() < 0.42 ? 2 : 7;
+    for (let b = 0; b < blades; b++) {
+      pushFlora(
+        sample.x + (rng() - 0.5) * 0.55,
+        sample.y - 0.04,
+        sample.z + (rng() - 0.5) * 0.55,
+        isMoss ? 0.16 + rng() * 0.36 : 0.42 + rng() * 0.78,
+        baseYaw + (b * Math.PI * 2) / blades + (rng() - 0.5) * 0.5,
+        isMoss ? 0.14 + rng() * 0.65 : 0.1 + rng() * 0.55,
+        isMoss ? 0.048 + rng() * 0.048 : 0.042 + rng() * 0.062,
+        0,
+        typeId,
+        0.3 + rng() * 0.45
+      );
+    }
+    if (isMoss && glintAnchors.length < 5900 && rng() < 0.45) {
+      glintAnchors.push({
+        x: sample.x,
+        y: sample.y + 0.15 + rng() * 0.25,
+        z: sample.z,
+        baseH: 0,
+        hueBias: 0.72 + rng() * 0.28,
+      });
+    }
+  }
+
+  const totalFlora = matrices.length;
+  kelpGeo.setAttribute(
+    'aCurve',
+    new THREE.InstancedBufferAttribute(new Float32Array(curveList), 4)
+  );
+  kelpGeo.setAttribute(
+    'aProps',
+    new THREE.InstancedBufferAttribute(new Float32Array(propsList), 4)
+  );
+  const kelpInst = new THREE.InstancedMesh(kelpGeo, kelpMat, totalFlora);
+  for (let i = 0; i < totalFlora; i++) {
+    kelpInst.setMatrixAt(i, matrices[i]!);
+  }
+  kelpInst.instanceMatrix.needsUpdate = true;
+  kelpInst.frustumCulled = false;
+  scene.add(kelpInst);
+
+  // 6e. Seabed Fan Scallop Shells scattered across sand flats & reef beds
+  const shellGeo = buildSeabedShellGeometry(dive.seed + 511);
+  const shellCount = mobile ? 380 : 680;
+  const shellInst = new THREE.InstancedMesh(shellGeo, shellMat, shellCount);
+  shellInst.frustumCulled = false;
+  let shellPlaced = 0;
+  for (let i = 0; i < shellCount * 2 && shellPlaced < shellCount; i++) {
+    const sample =
+      (rng() < 0.52
+        ? pickRandomSample(flatSandVerts, rng)
+        : rng() < 0.85
+          ? pickRandomSample(sandEdgeVerts, rng)
+          : pickRandomSample(rockShelfVerts, rng)) ?? pickRockSurface();
+    const sx = sample.x + (rng() - 0.5) * 3.4;
+    const sz = sample.z + (rng() - 0.5) * 3.4;
+    const sy = terrain.sampleFloorY(sx, sz);
+    if (sy > SURFACE_Y - 1.8 || !isClearSpot(sx, sy, sz, 0.7)) continue;
+
+    normVec.set(sample.nx, Math.max(0.2, sample.ny), sample.nz).normalize();
+    alignQuat.setFromUnitVectors(upVec, normVec);
+    spinQuat.setFromAxisAngle(upVec, rng() * Math.PI * 2);
+    dummy.position.set(sx, sy + 0.025, sz);
+    dummy.quaternion.copy(alignQuat).multiply(spinQuat);
+    const sc = 0.45 + rng() * 0.48;
+    dummy.scale.set(sc, sc * (0.85 + rng() * 0.35), sc);
+    dummy.updateMatrix();
+    shellInst.setMatrixAt(shellPlaced++, dummy.matrix);
+  }
+  shellInst.count = shellPlaced;
+  shellInst.instanceMatrix.needsUpdate = true;
+  scene.add(shellInst);
+  disposables.push(shellGeo);
+
+  // 6f. Clustered Spiky Sea Urchins across rocky shelves, cliff ledges & reef boulders
+  const urchinGeo = buildSeaUrchinGeometry(dive.seed + 617);
+  const urchinCount = mobile ? 420 : 760;
+  const urchinInst = new THREE.InstancedMesh(urchinGeo, urchinMat, urchinCount);
+  urchinInst.frustumCulled = false;
+  let urchinCluster: SurfaceSample = pickRockSurface();
+  let urchinPlaced = 0;
+  for (let i = 0; i < urchinCount * 2 && urchinPlaced < urchinCount; i++) {
+    if (i % 5 === 0) {
+      urchinCluster =
+        (rng() < 0.48
+          ? pickRandomSample(rockShelfVerts, rng)
+          : rng() < 0.78
+            ? pickRandomSample(cliffWallVerts, rng)
+            : pickRandomSample(sandEdgeVerts, rng)) ?? pickRockSurface();
+    }
+    const ux = urchinCluster.x + (rng() - 0.5) * 2.2;
+    const uz = urchinCluster.z + (rng() - 0.5) * 2.2;
+    const isWall = urchinCluster.ny < 0.35;
+    const uy = isWall ? urchinCluster.y + (rng() - 0.5) * 1.4 : terrain.sampleFloorY(ux, uz);
+    if (uy > SURFACE_Y - 1.8 || !isClearSpot(ux, uy, uz, 0.5)) continue;
+
+    normVec.set(urchinCluster.nx, Math.max(-0.15, urchinCluster.ny), urchinCluster.nz).normalize();
+    alignQuat.setFromUnitVectors(upVec, normVec);
+    spinQuat.setFromAxisAngle(upVec, rng() * Math.PI * 2);
+    dummy.position.set(ux, uy - 0.02, uz);
+    dummy.quaternion.copy(alignQuat).multiply(spinQuat);
+    const sc = 0.38 + rng() * 0.44;
+    dummy.scale.set(sc, sc * (0.9 + rng() * 0.3), sc);
+    dummy.updateMatrix();
+    urchinInst.setMatrixAt(urchinPlaced++, dummy.matrix);
+  }
+  urchinInst.count = urchinPlaced;
+  urchinInst.instanceMatrix.needsUpdate = true;
+  scene.add(urchinInst);
+  disposables.push(urchinGeo);
+
+  // 7. Subtle Luminous Kelp Pearls & Polyp Spore Motes
+  const SPORE_COUNT = mobile ? 460 : 900;
+  const sporeGeo = new THREE.PlaneGeometry(2, 2);
+  const sporeOrigin = new Float32Array(SPORE_COUNT * 4);
+  const sporeMeta = new Float32Array(SPORE_COUNT * 4);
+  for (let i = 0; i < SPORE_COUNT; i++) {
+    const a =
+      glintAnchors.length > 0 && rng() < 0.88
+        ? glintAnchors[Math.floor(rng() * glintAnchors.length)]!
+        : (() => {
+            const p =
+              cragAnchorVerts.length > 0 && rng() < 0.5
+                ? cragAnchorVerts[Math.floor(rng() * cragAnchorVerts.length)]!
+                : pickRockSurface();
+            return { x: p.x, y: p.y + 0.5, z: p.z, baseH: 0.5, hueBias: rng() };
+          })();
+
+    const sx = a.x + (rng() - 0.5) * 2.4;
+    const sy = Math.min(SURFACE_Y - 1.0, a.y + (rng() - 0.5) * 1.4);
+    const sz = a.z + (rng() - 0.5) * 2.4;
+
+    sporeOrigin[i * 4] = sx;
+    sporeOrigin[i * 4 + 1] = sy;
+    sporeOrigin[i * 4 + 2] = sz;
+    sporeOrigin[i * 4 + 3] = a.baseH;
+
+    sporeMeta[i * 4] = rng() * 100;
+    sporeMeta[i * 4 + 1] = a.hueBias;
+    sporeMeta[i * 4 + 2] = 0.020 + rng() * 0.036;
+    sporeMeta[i * 4 + 3] = 0;
+  }
+  sporeGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(sporeOrigin, 4));
+  sporeGeo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(sporeMeta, 4));
+  const sporeMat = createSporeGlintMaterial(sharedUniforms);
+  const sporeInst = new THREE.InstancedMesh(sporeGeo, sporeMat, SPORE_COUNT);
+  for (let i = 0; i < SPORE_COUNT; i++) {
+    sporeInst.setMatrixAt(i, new THREE.Matrix4());
+  }
+  sporeInst.frustumCulled = false;
+  scene.add(sporeInst);
+  disposables.push(sporeGeo, sporeMat);
+
+  // 8. Primary Landmarks + Pass-Through Ocean Wrecks (Breached Submarine, Anchor & Coral Cathedral)
+  for (const lm of dive.landmarks) {
+    addLandmark(
+      scene,
+      lm,
+      palette,
+      { stoneMat, woodMat, rockMat, coralMat },
+      registerCollider,
+      registerPickMesh,
+      disposables
+    );
+  }
+
+  // 8b. Breached Sunken Submarine (pass through central open flooded engine section!)
+  {
+    const subZ = 70;
+    const subX = getChannelCenterX(subZ, dive) + 6.5;
+    const subY = terrain.sampleFloorY(subX, subZ) + 2.8;
+    const subYaw = -0.35;
+    const subGeo = ensureAoAttribute(buildSubmarineGeometry(), 0.88);
+    const subMesh = new THREE.Mesh(subGeo, woodMat);
+    subMesh.position.set(subX, subY, subZ);
+    subMesh.rotation.set(0.08, subYaw, -0.14);
+    subMesh.updateMatrixWorld(true);
+    scene.add(subMesh);
+    registerPickMesh(subMesh, 'wood');
+    disposables.push(subGeo);
+
+    const sWorld = (lx: number, ly: number, lz: number): [number, number, number] => {
+      const v = new THREE.Vector3(lx, ly, lz).applyMatrix4(subMesh.matrixWorld);
+      return [v.x, v.y, v.z];
+    };
+    // Bow solid steel pressure hull (+4.8 .. +15.0, keeping center [-3.8..+4.2] passable!)
+    const bowA = sWorld(5.0, 0, 0);
+    const bowB = sWorld(15.0, 0, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: bowA[0],
+      ay: bowA[1],
+      az: bowA[2],
+      bx: bowB[0],
+      by: bowB[1],
+      bz: bowB[2],
+      r: 3.0,
+    });
+    // Stern solid steel hull (-15.2 .. -4.8)
+    const sternA = sWorld(-15.2, 0, 0);
+    const sternB = sWorld(-5.0, 0, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: sternA[0],
+      ay: sternA[1],
+      az: sternA[2],
+      bx: sternB[0],
+      by: sternB[1],
+      bz: sternB[2],
+      r: 3.0,
+    });
+    // Lower keel plate underneath swim-through section
+    const subKeelA = sWorld(-4.6, -2.9, 0);
+    const subKeelB = sWorld(4.6, -2.9, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: subKeelA[0],
+      ay: subKeelA[1],
+      az: subKeelA[2],
+      bx: subKeelB[0],
+      by: subKeelB[1],
+      bz: subKeelB[2],
+      r: 1.0,
+    });
+    // Conning tower sail solid collision
+    const ctA = sWorld(6.6, 3.0, 0);
+    const ctB = sWorld(7.6, 5.7, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: ctA[0],
+      ay: ctA[1],
+      az: ctA[2],
+      bx: ctB[0],
+      by: ctB[1],
+      bz: ctB[2],
+      r: 1.4,
+    });
+  }
+
+  // 8c. Colossal Admiralty Anchor & Giant Open Chain Links (pass through open chain loops!)
+  {
+    const ancZ = -26;
+    const ancX = getChannelCenterX(ancZ, dive) - 7.5;
+    const ancY = terrain.sampleFloorY(ancX, ancZ) - 0.3;
+    const ancGeo = ensureAoAttribute(buildAnchorAndChainGeometry(), 0.9);
+    const ancMesh = new THREE.Mesh(ancGeo, stoneMat);
+    ancMesh.position.set(ancX, ancY, ancZ);
+    ancMesh.rotation.set(0.12, 0.55, -0.18);
+    ancMesh.updateMatrixWorld(true);
+    scene.add(ancMesh);
+    registerPickMesh(ancMesh, 'rock');
+    disposables.push(ancGeo);
+
+    const aWorld = (lx: number, ly: number, lz: number): [number, number, number] => {
+      const v = new THREE.Vector3(lx, ly, lz).applyMatrix4(ancMesh.matrixWorld);
+      return [v.x, v.y, v.z];
+    };
+    const shA = aWorld(0, 0.5, 0);
+    const shB = aWorld(0, 8.2, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: shA[0],
+      ay: shA[1],
+      az: shA[2],
+      bx: shB[0],
+      by: shB[1],
+      bz: shB[2],
+      r: 0.72,
+    });
+    const stA = aWorld(-3.1, 7.1, 0);
+    const stB = aWorld(3.1, 7.1, 0);
+    registerCollider({
+      kind: 'capsule',
+      ax: stA[0],
+      ay: stA[1],
+      az: stA[2],
+      bx: stB[0],
+      by: stB[1],
+      bz: stB[2],
+      r: 0.55,
+    });
+  }
+
+  // 8d. Sunken Coral Cathedral Pavilion (swim cleanly beneath hollow coral arches!)
+  {
+    const ccZ = -90;
+    const ccX = getChannelCenterX(ccZ, dive) + 4.5;
+    const ccY = terrain.sampleFloorY(ccX, ccZ) - 0.2;
+    const ccGeo = ensureAoAttribute(buildCoralCathedralGeometry(), 0.94);
+    const ccMesh = new THREE.Mesh(ccGeo, coralMat);
+    ccMesh.position.set(ccX, ccY, ccZ);
+    ccMesh.rotation.y = 0.28;
+    ccMesh.updateMatrixWorld(true);
+    scene.add(ccMesh);
+    registerPickMesh(ccMesh, 'coral');
+    disposables.push(ccGeo);
+
+    const cWorld = (lx: number, ly: number, lz: number): [number, number, number] => {
+      const v = new THREE.Vector3(lx, ly, lz).applyMatrix4(ccMesh.matrixWorld);
+      return [v.x, v.y, v.z];
+    };
+    for (const [px, pz] of [
+      [-5.2, -3.5],
+      [5.2, -3.5],
+      [-5.2, 3.8],
+      [5.2, 3.8],
+    ] as const) {
+      const pA = cWorld(px, -0.5, pz);
+      const pB = cWorld(px * 0.72, 9.6, pz * 0.8);
+      registerCollider({
+        kind: 'capsule',
+        ax: pA[0],
+        ay: pA[1],
+        az: pA[2],
+        bx: pB[0],
+        by: pB[1],
+        bz: pB[2],
+        r: 1.35,
+      });
+    }
+  }
+
+  // Track dynamic creature orbits for solid Manta Ray & Dolphin collision avoidance
+  const creatureOrbits: DynamicCreatureOrbit[] = [];
+
+  // 9. Anatomical Undulating Manta Rays (6 majestic gliders)
+  const mantaGeo = buildMantaRayGeometry();
+  if (!mantaGeo.attributes.aSpan) {
+    const cnt = mantaGeo.attributes.position?.count ?? 0;
+    mantaGeo.setAttribute('aSpan', new THREE.BufferAttribute(new Float32Array(cnt), 1));
+  }
+  const MANTA_COUNT = 6;
+  const mantaOrbit = new Float32Array(MANTA_COUNT * 4);
+  const mantaParam = new Float32Array(MANTA_COUNT * 4);
+  for (let i = 0; i < MANTA_COUNT; i++) {
+    const cz = 148 - i * 56;
+    const cx = getChannelCenterX(cz, dive);
+    const cy = -10.5 - rng() * 7.0;
+    const rad = 16 + rng() * 11;
+    const phase = rng() * Math.PI * 2;
+    const spd = (rng() < 0.5 ? 1 : -1) * (0.16 + rng() * 0.1);
+    const sz = 3.2 + rng() * 1.6;
+    const sd = rng() * 10;
+
+    mantaOrbit[i * 4] = cx;
+    mantaOrbit[i * 4 + 1] = cy;
+    mantaOrbit[i * 4 + 2] = cz;
+    mantaOrbit[i * 4 + 3] = rad;
+
+    mantaParam[i * 4] = phase;
+    mantaParam[i * 4 + 1] = spd;
+    mantaParam[i * 4 + 2] = sz;
+    mantaParam[i * 4 + 3] = sd;
+
+    creatureOrbits.push({
+      cx,
+      cy,
+      cz,
+      radius: rad,
+      phase,
+      speed: spd,
+      scale: sz,
+      seed: sd,
+      yBobAmp: 2.4,
+      zSquash: 0.72,
+      bodyRadius: sz * 0.52,
+    });
+  }
+  mantaGeo.setAttribute('aOrbit', new THREE.InstancedBufferAttribute(mantaOrbit, 4));
+  mantaGeo.setAttribute('aParam', new THREE.InstancedBufferAttribute(mantaParam, 4));
+
+  const mantaMat = createMantaMaterial(sharedUniforms);
+  const mantaInst = new THREE.InstancedMesh(mantaGeo, mantaMat, MANTA_COUNT);
+  for (let i = 0; i < MANTA_COUNT; i++) {
+    mantaInst.setMatrixAt(i, new THREE.Matrix4());
+  }
+  mantaInst.frustumCulled = false;
+  scene.add(mantaInst);
+  disposables.push(mantaGeo, mantaMat);
+
+  // 9b. Playful Porpoising Dolphins (8 undulating dolphins gliding through the canyon!)
+  const dolphinGeo = buildDolphinGeometry();
+  const DOLPHIN_COUNT = 8;
+  const dOrbit = new Float32Array(DOLPHIN_COUNT * 4);
+  const dParam = new Float32Array(DOLPHIN_COUNT * 4);
+  for (let i = 0; i < DOLPHIN_COUNT; i++) {
+    const cz = 158 - i * 42;
+    const cx = getChannelCenterX(cz, dive) + (i % 2 === 0 ? -3.5 : 3.5);
+    const cy = -9.5 - (i % 3) * 4.5;
+    const rad = 14 + rng() * 10;
+    const phase = rng() * Math.PI * 2;
+    const spd = (i % 2 === 0 ? 1 : -1) * (0.28 + rng() * 0.14);
+    const sz = 2.4 + rng() * 0.9;
+    const sd = rng() * 10;
+
+    dOrbit[i * 4] = cx;
+    dOrbit[i * 4 + 1] = cy;
+    dOrbit[i * 4 + 2] = cz;
+    dOrbit[i * 4 + 3] = rad;
+
+    dParam[i * 4] = phase;
+    dParam[i * 4 + 1] = spd;
+    dParam[i * 4 + 2] = sz;
+    dParam[i * 4 + 3] = sd;
+
+    creatureOrbits.push({
+      cx,
+      cy,
+      cz,
+      radius: rad,
+      phase,
+      speed: spd,
+      scale: sz,
+      seed: sd,
+      yBobAmp: 3.4,
+      zSquash: 0.68,
+      bodyRadius: sz * 0.42,
+    });
+  }
+  dolphinGeo.setAttribute('aOrbit', new THREE.InstancedBufferAttribute(dOrbit, 4));
+  dolphinGeo.setAttribute('aParam', new THREE.InstancedBufferAttribute(dParam, 4));
+
+  const dolphinMat = createDolphinMaterial(sharedUniforms);
+  const dolphinInst = new THREE.InstancedMesh(dolphinGeo, dolphinMat, DOLPHIN_COUNT);
+  for (let i = 0; i < DOLPHIN_COUNT; i++) {
+    dolphinInst.setMatrixAt(i, new THREE.Matrix4());
+  }
+  dolphinInst.frustumCulled = false;
+  scene.add(dolphinInst);
+  disposables.push(dolphinGeo, dolphinMat);
+
+  // 10. Vibrant Schooling Fish with Double-Sided Tail, Dorsal & Pectoral Fins + GPU Diver Scattering
+  const fishGeo = buildFishGeometry();
+  const SCHOOL_COUNT = mobile ? 12 : 16;
+  const FISH_PER_SCHOOL = mobile ? 95 : 165;
+  const TOTAL_FISH = SCHOOL_COUNT * FISH_PER_SCHOOL;
+  const fishOrbit = new Float32Array(TOTAL_FISH * 4);
+  const fishParam = new Float32Array(TOTAL_FISH * 4);
+
+  for (let s = 0; s < SCHOOL_COUNT; s++) {
+    const bz = 176 - s * (348 / Math.max(1, SCHOOL_COUNT - 1)) + (rng() - 0.5) * 5;
+    const cx = getChannelCenterX(bz, dive);
+    const bx = cx + (rng() - 0.5) * 11;
+    const floorHere = terrain.sampleFloorY(bx, bz);
+    const by = Math.min(SURFACE_Y - 6.0, Math.max(floorHere + 4.5, -20.0 - (s % 4) * 3.8));
+    const rad = 8 + rng() * 10;
+    const spd = (s % 2 === 0 ? 1 : -1) * (0.26 + rng() * 0.14);
+    const phase = rng() * Math.PI * 2;
+
+    for (let f = 0; f < FISH_PER_SCHOOL; f++) {
+      const idx = s * FISH_PER_SCHOOL + f;
+      fishOrbit[idx * 4] = bx;
+      fishOrbit[idx * 4 + 1] = by;
+      fishOrbit[idx * 4 + 2] = bz;
+      fishOrbit[idx * 4 + 3] = rad * (0.55 + rng() * 0.65);
+
+      fishParam[idx * 4] = idx * 0.87 + rng() * 0.9;
+      fishParam[idx * 4 + 1] = spd * (0.85 + rng() * 0.3);
+      fishParam[idx * 4 + 2] = 0.54 + rng() * 0.52;
+      fishParam[idx * 4 + 3] = phase + s * 0.75;
+    }
+  }
+  fishGeo.setAttribute('aOrbit', new THREE.InstancedBufferAttribute(fishOrbit, 4));
+  fishGeo.setAttribute('aParam', new THREE.InstancedBufferAttribute(fishParam, 4));
+  const fishMat = createFishMaterial(sharedUniforms);
+  const fishInst = new THREE.InstancedMesh(fishGeo, fishMat, TOTAL_FISH);
+  for (let i = 0; i < TOTAL_FISH; i++) {
+    fishInst.setMatrixAt(i, new THREE.Matrix4());
+  }
+  fishInst.frustumCulled = false;
+  scene.add(fishInst);
+  disposables.push(fishGeo, fishMat);
+
+  // 10b. Bioluminescent Reef Shrimp Swarms around kelp forests, crevices & shadowed ledges
+  const SHRIMP_CLUSTERS = mobile ? 22 : 34;
+  const SHRIMP_PER_CLUSTER = mobile ? 8 : 10;
+  const TOTAL_SHRIMP = SHRIMP_CLUSTERS * SHRIMP_PER_CLUSTER;
+  const shrimpGeo = buildBiolumeShrimpGeometry();
+  const shrimpOrbit = new Float32Array(TOTAL_SHRIMP * 4);
+  const shrimpParam = new Float32Array(TOTAL_SHRIMP * 4);
+
+  for (let cl = 0; cl < SHRIMP_CLUSTERS; cl++) {
+    let ax: number;
+    let ay: number;
+    let az: number;
+    if (cl < glintAnchors.length && rng() < 0.55) {
+      const ga = glintAnchors[Math.floor(rng() * glintAnchors.length)]!;
+      ax = ga.x;
+      ay = ga.y + 0.6;
+      az = ga.z;
+    } else {
+      const anchor =
+        (rng() < 0.45
+          ? pickRandomSample(wallCornerVerts, rng)
+          : rng() < 0.72
+            ? pickRandomSample(overhangVerts, rng)
+            : pickRandomSample(rockShelfVerts, rng)) ?? pickRockSurface();
+      ax = anchor.x + anchor.nx * 1.4;
+      ay = Math.min(SURFACE_Y - 3.0, anchor.y + 1.1);
+      az = anchor.z + anchor.nz * 1.4;
+    }
+    const radius = 1.6 + rng() * 2.4;
+    const speed = (rng() < 0.5 ? 1 : -1) * (0.48 + rng() * 0.65);
+    const phase = rng() * Math.PI * 2;
+    for (let s = 0; s < SHRIMP_PER_CLUSTER; s++) {
+      const idx = cl * SHRIMP_PER_CLUSTER + s;
+      shrimpOrbit[idx * 4] = ax;
+      shrimpOrbit[idx * 4 + 1] = ay;
+      shrimpOrbit[idx * 4 + 2] = az;
+      shrimpOrbit[idx * 4 + 3] = radius;
+      shrimpParam[idx * 4] = rng();
+      shrimpParam[idx * 4 + 1] = speed * (0.85 + rng() * 0.3);
+      shrimpParam[idx * 4 + 2] = 0.48 + rng() * 0.36;
+      shrimpParam[idx * 4 + 3] = phase + s * 0.65;
+    }
+  }
+  shrimpGeo.setAttribute('aOrbit', new THREE.InstancedBufferAttribute(shrimpOrbit, 4));
+  shrimpGeo.setAttribute('aParam', new THREE.InstancedBufferAttribute(shrimpParam, 4));
+  const shrimpMat = createShrimpMaterial(sharedUniforms);
+  const shrimpInst = new THREE.InstancedMesh(shrimpGeo, shrimpMat, TOTAL_SHRIMP);
+  for (let i = 0; i < TOTAL_SHRIMP; i++) {
+    shrimpInst.setMatrixAt(i, new THREE.Matrix4());
+  }
+  shrimpInst.frustumCulled = false;
+  scene.add(shrimpInst);
+  disposables.push(shrimpGeo, shrimpMat);
+
+  // 11. Drifting Marine Snow / Suspended Plankton Motes
+  const SNOW_COUNT = mobile ? 900 : 1800;
+  const snowQuadGeo = new THREE.PlaneGeometry(2, 2);
+  const snowSeeds = new Float32Array(SNOW_COUNT * 4);
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    snowSeeds[i * 4] = rng();
+    snowSeeds[i * 4 + 1] = rng();
+    snowSeeds[i * 4 + 2] = rng();
+    snowSeeds[i * 4 + 3] = rng();
+  }
+  snowQuadGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(snowSeeds, 4));
+  const snowMat = createMarineSnowMaterial(sharedUniforms);
+  const snowInst = new THREE.InstancedMesh(snowQuadGeo, snowMat, SNOW_COUNT);
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    snowInst.setMatrixAt(i, new THREE.Matrix4());
+  }
+  snowInst.frustumCulled = false;
+  scene.add(snowInst);
+  disposables.push(snowQuadGeo, snowMat);
+
+  // 12. Rising Ambient Seabed Bubble Streams (36 natural floor plumes)
+  const bubbleStreams: Array<{
+    x: number;
+    y: number;
+    z: number;
+    count: number;
+    speed: number;
+    height: number;
+    spread: number;
+  }> = [];
+
+  for (let f = 0; f < (mobile ? 18 : 28); f++) {
+    const fz = 178 - f * 10 + (rng() - 0.5) * 4;
+    const fx = getChannelCenterX(fz, dive) + (rng() - 0.5) * (getChannelHalfWidth(fz, dive) * 1.15);
+    const fy = terrain.sampleFloorY(fx, fz);
+    bubbleStreams.push({
+      x: fx,
+      y: fy + 0.15,
+      z: fz,
+      count: 54,
+      speed: 1.5 + rng() * 1.1,
+      height: Math.min(30, SURFACE_Y - 1.0 - fy),
+      spread: 0.35 + rng() * 0.35,
+    });
+  }
+
+  let totalBubbles = 0;
+  for (const s of bubbleStreams) totalBubbles += s.count;
+
+  const bubbleGeo = new THREE.PlaneGeometry(2, 2);
+  const bubbleVentPos = new Float32Array(totalBubbles * 4);
+  const bubbleVentMeta = new Float32Array(totalBubbles * 4);
+  let bCursor = 0;
+  for (const stream of bubbleStreams) {
+    for (let k = 0; k < stream.count; k++) {
+      const size = rng() < 0.25 ? 0.1 + rng() * 0.16 : 0.03 + rng() * 0.065;
+      bubbleVentPos[bCursor * 4] = stream.x + (rng() - 0.5) * stream.spread;
+      bubbleVentPos[bCursor * 4 + 1] = stream.y;
+      bubbleVentPos[bCursor * 4 + 2] = stream.z + (rng() - 0.5) * stream.spread;
+      bubbleVentPos[bCursor * 4 + 3] = size;
+
+      bubbleVentMeta[bCursor * 4] = rng();
+      bubbleVentMeta[bCursor * 4 + 1] = stream.speed * (0.8 + rng() * 0.45);
+      bubbleVentMeta[bCursor * 4 + 2] = Math.max(4, stream.height * (0.8 + rng() * 0.3));
+      bubbleVentMeta[bCursor * 4 + 3] = 0.08 + rng() * 0.14;
+      bCursor++;
+    }
+  }
+  bubbleGeo.setAttribute('aVentPos', new THREE.InstancedBufferAttribute(bubbleVentPos, 4));
+  bubbleGeo.setAttribute('aVentMeta', new THREE.InstancedBufferAttribute(bubbleVentMeta, 4));
+  const bubbleMat = createBubbleMaterial(sharedUniforms);
+  const bubbleInst = new THREE.InstancedMesh(bubbleGeo, bubbleMat, totalBubbles);
+  for (let i = 0; i < totalBubbles; i++) {
+    bubbleInst.setMatrixAt(i, new THREE.Matrix4());
+  }
+  bubbleInst.frustumCulled = false;
+  scene.add(bubbleInst);
+  disposables.push(bubbleGeo, bubbleMat);
+
+  // 13. Exact Solid-World Triangle Raycaster + Hide Preview Ghost + Zero-Burial Guarantee
+  const ARTIFACT_WORLD_SCALE = 1.85;
+  const SURFACE_SEAT_OFFSET = 0.08;
+  const previewMat = createHidePreviewMaterial(sharedUniforms);
+  disposables.push(previewMat);
+  let previewKind: ArtifactKind | null = null;
+  let previewGroup: THREE.Group | null = null;
+
+  const hideRaycaster = new THREE.Raycaster();
+  const targetRaycaster = new THREE.Raycaster();
+  const tmpNormalMatrix = new THREE.Matrix3();
+  const tmpInstMat = new THREE.Matrix4();
+  const pickScratchMesh = new THREE.Mesh();
+  pickScratchMesh.matrixAutoUpdate = false;
+  const tmpInstHits: THREE.Intersection[] = [];
+  let rayStampSeq = 1;
+
+  type SolidSurfaceHit = {
+    point: THREE.Vector3;
+    normal: THREE.Vector3;
+    surfaceType: CamoSurfaceType;
+    distance: number;
+  };
+
+  /**
+   * Exact rendered-triangle raycaster across ALL 3D world geometry:
+   * 1) Hero Landmarks (Shipwreck, Submarine, Ruins, Grotto, Coral Cathedral, Anchor, Monolith)
+   * 2) Surface Nets Canyon Stone Walls & Seabed (microsecond 10m XZ spatial triangle grid)
+   * 3) Instanced 3D Eroded Rock Boulders, Pebbles, Corals & Sponges (exact instance triangles!)
+   * Always returns an outward-facing world normal oriented toward the ray origin.
+   */
+  const raycastAllSolid = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    minDist: number,
+    maxDist: number
+  ): SolidSurfaceHit | null => {
+    let bestDist = maxDist + 0.001;
+    let bestHit: SolidSurfaceHit | null = null;
+
+    // 1. Hero Landmarks (exact mesh triangles)
+    hideRaycaster.set(origin, dir);
+    hideRaycaster.near = minDist;
+    hideRaycaster.far = maxDist;
+    for (const pm of pickMeshes) {
+      const hits = hideRaycaster.intersectObject(pm.obj, true);
+      for (const h of hits) {
+        if (h.distance >= minDist && h.distance < bestDist && h.face) {
+          bestDist = h.distance;
+          tmpNormalMatrix.getNormalMatrix(h.object.matrixWorld);
+          const worldN = h.face.normal.clone().applyMatrix3(tmpNormalMatrix).normalize();
+          if (worldN.dot(dir) > 0) worldN.negate();
+          bestHit = {
+            point: h.point.clone(),
+            normal: worldN,
+            surfaceType: pm.surface,
+            distance: h.distance,
+          };
+          break;
+        }
+      }
+    }
+
+    // 2. Surface Nets Terrain Mesh (exact rendered triangles — zero voxel/SDF discrepancy!)
+    const terrainHit = terrain.raycastMesh(
+      origin.x,
+      origin.y,
+      origin.z,
+      dir.x,
+      dir.y,
+      dir.z,
+      minDist,
+      Math.min(maxDist, bestDist)
+    );
+    if (terrainHit && terrainHit.distance < bestDist) {
+      const hitNormal = new THREE.Vector3(terrainHit.nx, terrainHit.ny, terrainHit.nz);
+      if (hitNormal.lengthSq() < 1e-4) hitNormal.set(0, 1, 0);
+      else hitNormal.normalize();
+      if (hitNormal.dot(dir) > 0) hitNormal.negate();
+      const sand = getSandMask(terrainHit.x, terrainHit.z, dive);
+      const surfaceType: CamoSurfaceType =
+        sand > 0.48 && hitNormal.y > 0.52 ? 'sand' : 'rock';
+      bestDist = terrainHit.distance;
+      bestHit = {
+        point: new THREE.Vector3(terrainHit.x, terrainHit.y, terrainHit.z),
+        normal: hitNormal,
+        surfaceType,
+        distance: terrainHit.distance,
+      };
+    }
+
+    // 3. Instanced 3D Rock Boulders, Pebbles, Corals & Sponges (spatial-hashed exact triangles)
+    const startX = origin.x + dir.x * minDist;
+    const startZ = origin.z + dir.z * minDist;
+    const endX = origin.x + dir.x * Math.min(maxDist, bestDist);
+    const endZ = origin.z + dir.z * Math.min(maxDist, bestDist);
+    const gMinX = Math.max(0, Math.floor((Math.min(startX, endX) - 6 + WORLD_HALF_X) / GRID_CELL));
+    const gMaxX = Math.min(GRID_NX - 1, Math.floor((Math.max(startX, endX) + 6 + WORLD_HALF_X) / GRID_CELL));
+    const gMinZ = Math.max(0, Math.floor((Math.min(startZ, endZ) - 6 + WORLD_HALF_Z) / GRID_CELL));
+    const gMaxZ = Math.min(GRID_NZ - 1, Math.floor((Math.max(startZ, endZ) + 6 + WORLD_HALF_Z) / GRID_CELL));
+
+    const stamp = ++rayStampSeq;
+    hideRaycaster.set(origin, dir);
+    hideRaycaster.near = minDist;
+    let instChecks = 0;
+
+    for (let gz = gMinZ; gz <= gMaxZ; gz++) {
+      const rowOff = gz * GRID_NX;
+      for (let gx = gMinX; gx <= gMaxX; gx++) {
+        const bucket = pickInstBuckets[rowOff + gx]!;
+        for (const item of bucket) {
+          if (item.rayStamp === stamp) continue;
+          item.rayStamp = stamp;
+
+          const ocx = origin.x - item.x;
+          const ocy = origin.y - item.y;
+          const ocz = origin.z - item.z;
+          const b = ocx * dir.x + ocy * dir.y + ocz * dir.z;
+          const cVal = ocx * ocx + ocy * ocy + ocz * ocz - item.boundR * item.boundR;
+          const disc = b * b - cVal;
+          if (disc < 0) continue;
+          const sq = Math.sqrt(disc);
+          const tNear = -b - sq;
+          const tFar = -b + sq;
+          if (tFar < minDist || tNear > bestDist) continue;
+          if (++instChecks > 10) continue;
+
+          item.inst.getMatrixAt(item.instanceId, tmpInstMat);
+          pickScratchMesh.geometry = item.inst.geometry;
+          pickScratchMesh.material = item.inst.material;
+          pickScratchMesh.matrixWorld.multiplyMatrices(item.inst.matrixWorld, tmpInstMat);
+          hideRaycaster.far = bestDist;
+          tmpInstHits.length = 0;
+          pickScratchMesh.raycast(hideRaycaster, tmpInstHits);
+
+          for (const h of tmpInstHits) {
+            if (h.distance >= minDist && h.distance < bestDist && h.face) {
+              bestDist = h.distance;
+              tmpNormalMatrix.getNormalMatrix(pickScratchMesh.matrixWorld);
+              const worldN = h.face.normal.clone().applyMatrix3(tmpNormalMatrix).normalize();
+              if (worldN.dot(dir) > 0) worldN.negate();
+              bestHit = {
+                point: h.point.clone(),
+                normal: worldN,
+                surfaceType: item.surface,
+                distance: h.distance,
+              };
+            }
+          }
+        }
+      }
+    }
+
+    return bestHit;
+  };
+
+  const closestPointOnSegment = (
+    px: number,
+    py: number,
+    pz: number,
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number
+  ): [number, number, number] => {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const abz = bz - az;
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    const t =
+      lenSq > 1e-6
+        ? Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq))
+        : 0;
+    return [ax + abx * t, ay + aby * t, az + abz * t];
+  };
+
+  const isSpotClearAndVisible = (seat: THREE.Vector3, normal: THREE.Vector3): boolean => {
+    if (seat.y >= SURFACE_Y - 1.35) return false;
+    // Ensure body protruding outward along normal stays in open water (not poking back into rock)
+    const pMid = seat.clone().addScaledVector(normal, 0.55);
+    const pTop = seat.clone().addScaledVector(normal, 1.15);
+    if (terrain.sampleSDF(pMid.x, pMid.y, pMid.z) < 0.08) return false;
+    if (terrain.sampleSDF(pTop.x, pTop.y, pTop.z) < 0.0) return false;
+
+    // Ensure no opposing rock wall/boulder pinches right in front of the artifact
+    const outwardOrigin = seat.clone().addScaledVector(normal, 0.14);
+    const outwardBlock = raycastAllSolid(outwardOrigin, normal, 0.05, 1.18);
+    if (outwardBlock) return false;
+
+    // Ensure clear visibility from 2.2m outside looking straight at the artifact face
+    const outsideOrigin = seat.clone().addScaledVector(normal, 2.2);
+    const inwardDir = normal.clone().negate();
+    const occluder = raycastAllSolid(outsideOrigin, inwardDir, 0.05, 1.92);
+    if (occluder) return false;
+
+    return true;
+  };
+
+  const resolveVisibleArtifactSpot = (
+    rawX: number,
+    rawY: number,
+    rawZ: number,
+    rawNx = 0,
+    rawNy = 1,
+    rawNz = 0
+  ): { x: number; y: number; z: number; nx: number; ny: number; nz: number } => {
+    const rawPt = new THREE.Vector3(rawX, rawY, rawZ);
+    const baseN = new THREE.Vector3(rawNx, rawNy, rawNz);
+    if (baseN.lengthSq() < 1e-4) baseN.set(0, 1, 0);
+    else baseN.normalize();
+
+    // Phase 1: Exact exterior surface re-seat along normal (handles human placements & Desktop<->Mobile mesh diffs!)
+    const probeOut = rawPt.clone().addScaledVector(baseN, 2.6);
+    if (terrain.sampleSDF(probeOut.x, probeOut.y, probeOut.z) > 0.25) {
+      const inwardDir = baseN.clone().negate();
+      const seatHit = raycastAllSolid(probeOut, inwardDir, 0.05, 4.4);
+      if (
+        seatHit &&
+        seatHit.point.distanceTo(rawPt) <= 1.75 &&
+        seatHit.normal.dot(baseN) > 0.35
+      ) {
+        const candSeat = seatHit.point.clone().addScaledVector(seatHit.normal, SURFACE_SEAT_OFFSET);
+        if (isSpotClearAndVisible(candSeat, seatHit.normal)) {
+          return {
+            x: candSeat.x,
+            y: candSeat.y,
+            z: candSeat.z,
+            nx: seatHit.normal.x,
+            ny: seatHit.normal.y,
+            nz: seatHit.normal.z,
+          };
+        }
+      }
+    }
+
+    // Phase 2: Full extrication from Surface Nets rock, 3D boulder outer hulls, corals & wreck/ruin capsules
+    const pt = rawPt.clone();
+    for (let iter = 0; iter < 4; iter++) {
+      // 2a. Extricate from Surface Nets terrain interior
+      for (let pass = 0; pass < 16; pass++) {
+        const sdf = terrain.sampleSDF(pt.x, pt.y, pt.z);
+        if (sdf >= 0.72) break;
+        const eps = 0.48;
+        const gx =
+          terrain.sampleSDF(pt.x + eps, pt.y, pt.z) -
+          terrain.sampleSDF(pt.x - eps, pt.y, pt.z);
+        const gy =
+          terrain.sampleSDF(pt.x, pt.y + eps, pt.z) -
+          terrain.sampleSDF(pt.x, pt.y - eps, pt.z);
+        const gz =
+          terrain.sampleSDF(pt.x, pt.y, pt.z + eps) -
+          terrain.sampleSDF(pt.x, pt.y, pt.z - eps);
+        const gVec = new THREE.Vector3(gx, Math.max(0.2, gy + 0.25), gz);
+        if (gVec.lengthSq() < 1e-4) {
+          const cx = getChannelCenterX(pt.z, dive);
+          gVec.set(Math.sign(cx - pt.x) * 0.6, 0.8, 0).normalize();
+        } else {
+          gVec.normalize();
+        }
+        pt.addScaledVector(gVec, Math.max(0.4, 0.82 - sdf));
+      }
+
+      // 2b. Extricate across full 3x3 spatial neighborhood (BOTH sphere boulders/corals AND capsule wrecks/ruins!)
+      const gx0 = Math.max(0, Math.min(GRID_NX - 1, Math.floor((pt.x + WORLD_HALF_X) / GRID_CELL)));
+      const gz0 = Math.max(0, Math.min(GRID_NZ - 1, Math.floor((pt.z + WORLD_HALF_Z) / GRID_CELL)));
+      const seenCols = new Set<SolidCollider>();
+
+      for (let dz = -1; dz <= 1; dz++) {
+        const gz = gz0 + dz;
+        if (gz < 0 || gz >= GRID_NZ) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const gx = gx0 + dx;
+          if (gx < 0 || gx >= GRID_NX) continue;
+          const bucket = colliderBuckets[gz * GRID_NX + gx]!;
+          for (const col of bucket) {
+            if (seenCols.has(col)) continue;
+            seenCols.add(col);
+            if (col.kind === 'sphere') {
+              const cx = pt.x - col.x;
+              const cy = pt.y - col.y;
+              const cz = pt.z - col.z;
+              const minD = (col.outerR ?? col.r) + 0.95;
+              const dist = Math.hypot(cx, cy, cz);
+              if (dist < minD) {
+                if (dist < 1e-3) {
+                  pt.y = col.y + minD;
+                } else {
+                  const k = (minD - dist) / dist;
+                  pt.x += cx * k;
+                  pt.y += cy * k;
+                  pt.z += cz * k;
+                }
+              }
+            } else {
+              const [qx, qy, qz] = closestPointOnSegment(
+                pt.x,
+                pt.y,
+                pt.z,
+                col.ax,
+                col.ay,
+                col.az,
+                col.bx,
+                col.by,
+                col.bz
+              );
+              const cx = pt.x - qx;
+              const cy = pt.y - qy;
+              const cz = pt.z - qz;
+              const minD = col.r + 0.95;
+              const dist = Math.hypot(cx, cy, cz);
+              if (dist < minD) {
+                if (dist < 1e-3) {
+                  pt.y = qy + minD;
+                } else {
+                  const k = (minD - dist) / dist;
+                  pt.x += cx * k;
+                  pt.y += cy * k;
+                  pt.z += cz * k;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      pt.y = Math.min(SURFACE_Y - 2.2, pt.y);
+    }
+
+    // Phase 3: Re-seat cleanly ON TOP OF the nearest visible exterior 3D surface (never buried, never floating!)
+    const downDir = new THREE.Vector3(0, -1, 0);
+    const channelCx = getChannelCenterX(pt.z, dive);
+    const towardWall = new THREE.Vector3(Math.sign(pt.x - channelCx) || 1, -0.42, 0).normalize();
+    const probeDirs: THREE.Vector3[] = [downDir];
+    if (Math.abs(baseN.y) < 0.88) {
+      probeDirs.push(baseN.clone().negate());
+    }
+    probeDirs.push(towardWall);
+
+    // Elevate slightly before downward raycast so we land on top of boulders/ledges cleanly
+    const elevatedPt = new THREE.Vector3(pt.x, Math.min(SURFACE_Y - 1.8, pt.y + 1.6), pt.z);
+    for (const dir of probeDirs) {
+      const origin = dir === downDir ? elevatedPt : pt;
+      const gHit = raycastAllSolid(origin, dir, 0.12, 18.0);
+      if (gHit && gHit.point.y < SURFACE_Y - 1.55) {
+        const seat = gHit.point.clone().addScaledVector(gHit.normal, SURFACE_SEAT_OFFSET);
+        if (isSpotClearAndVisible(seat, gHit.normal)) {
+          return {
+            x: seat.x,
+            y: seat.y,
+            z: seat.z,
+            nx: gHit.normal.x,
+            ny: gHit.normal.y,
+            nz: gHit.normal.z,
+          };
+        }
+      }
+    }
+
+    // Final open-floor fallback directly onto exact terrain triangles
+    const floorY = terrain.sampleFloorY(pt.x, pt.z);
+    const skyProbe = new THREE.Vector3(pt.x, Math.min(SURFACE_Y - 1.6, Math.max(pt.y, floorY + 7.5)), pt.z);
+    const floorHit = raycastAllSolid(skyProbe, downDir, 0.1, 24.0);
+    if (floorHit) {
+      const seat = floorHit.point.clone().addScaledVector(floorHit.normal, SURFACE_SEAT_OFFSET);
+      return {
+        x: seat.x,
+        y: Math.min(SURFACE_Y - 1.8, seat.y),
+        z: seat.z,
+        nx: floorHit.normal.x,
+        ny: floorHit.normal.y,
+        nz: floorHit.normal.z,
+      };
+    }
+
+    return {
+      x: pt.x,
+      y: Math.min(SURFACE_Y - 1.8, Math.max(floorY + 0.14, pt.y)),
+      z: pt.z,
+      nx: 0,
+      ny: 1,
+      nz: 0,
+    };
+  };
+
+  const setHidePreview = (
+    kind: ArtifactKind | null,
+    pos: THREE.Vector3 | null,
+    normal: THREE.Vector3 | null,
+    yaw: number,
+    valid: boolean
+  ): void => {
+    if (!kind || !pos || !normal) {
+      if (previewGroup) previewGroup.visible = false;
+      return;
+    }
+    if (previewKind !== kind || !previewGroup) {
+      if (previewGroup) {
+        scene.remove(previewGroup);
+        disposeGroupGeometries(previewGroup);
+      }
+      previewKind = kind;
+      previewGroup = buildArtifactMesh(kind, previewMat);
+      previewGroup.scale.setScalar(ARTIFACT_WORLD_SCALE);
+      scene.add(previewGroup);
+    }
+    previewGroup.visible = true;
+    previewGroup.position.copy(pos);
+    alignGroupToNormal(previewGroup, normal.x, normal.y, normal.z, yaw);
+    previewMat.uniforms.uValid!.value = valid ? 1.0 : 0.0;
+  };
+
+  let myPlacedGroup: THREE.Group | null = null;
+  let myPlacedMat: THREE.ShaderMaterial | null = null;
+  const setMyPlacedArtifact = (placement: ArtifactPlacement): void => {
+    if (myPlacedGroup) {
+      scene.remove(myPlacedGroup);
+      disposeGroupGeometries(myPlacedGroup);
+    }
+    if (myPlacedMat) myPlacedMat.dispose();
+    const safeSpot = resolveVisibleArtifactSpot(
+      placement.x,
+      placement.y,
+      placement.z,
+      placement.nx,
+      placement.ny,
+      placement.nz
+    );
+    const seed = safeSpot.x * 0.13 + safeSpot.z * 0.07 + placement.seatIndex * 1.7;
+    myPlacedMat = createCamoArtifactMaterial(
+      palette,
+      sharedUniforms,
+      placement.surfaceType,
+      placement.kind,
+      seed
+    );
+    myPlacedGroup = buildArtifactMesh(placement.kind, myPlacedMat);
+    myPlacedGroup.scale.setScalar(ARTIFACT_WORLD_SCALE);
+    myPlacedGroup.position.set(safeSpot.x, safeSpot.y, safeSpot.z);
+    alignGroupToNormal(myPlacedGroup, safeSpot.nx, safeSpot.ny, safeSpot.nz, placement.yaw);
+    scene.add(myPlacedGroup);
+  };
+
+  const targets: TargetArtifactVisual[] = [];
+  const disposeTargetVisual = (tv: TargetArtifactVisual): void => {
+    scene.remove(tv.group);
+    tv.material.dispose();
+    disposeGroupGeometries(tv.group);
+  };
+
+  const syncTargetArtifacts = (
+    targetPlacements: ReadonlyArray<ArtifactPlacement>,
+    foundSeatIndices: ReadonlyArray<number>
+  ): void => {
+    const foundSet = new Set(foundSeatIndices);
+    for (const nextP of targetPlacements) {
+      const existingIdx = targets.findIndex((t) => t.seatIndex === nextP.seatIndex);
+      const collected = foundSet.has(nextP.seatIndex);
+      if (existingIdx >= 0) {
+        const cur = targets[existingIdx]!;
+        const sameSpot =
+          Math.abs(cur.placement.x - nextP.x) < 0.05 &&
+          Math.abs(cur.placement.y - nextP.y) < 0.05 &&
+          Math.abs(cur.placement.z - nextP.z) < 0.05 &&
+          cur.kind === nextP.kind;
+        if (sameSpot) {
+          cur.collected = cur.collected || collected;
+          cur.group.visible = !cur.collected;
+          continue;
+        }
+        disposeTargetVisual(cur);
+        targets.splice(existingIdx, 1);
+      }
+
+      const safeSpot = resolveVisibleArtifactSpot(
+        nextP.x,
+        nextP.y,
+        nextP.z,
+        nextP.nx,
+        nextP.ny,
+        nextP.nz
+      );
+      const seed = safeSpot.x * 0.13 + safeSpot.z * 0.07 + nextP.seatIndex * 1.7;
+      const mat = createCamoArtifactMaterial(
+        palette,
+        sharedUniforms,
+        nextP.surfaceType,
+        nextP.kind,
+        seed
+      );
+      const group = buildArtifactMesh(nextP.kind, mat);
+      group.scale.setScalar(ARTIFACT_WORLD_SCALE);
+      group.position.set(safeSpot.x, safeSpot.y, safeSpot.z);
+      alignGroupToNormal(group, safeSpot.nx, safeSpot.ny, safeSpot.nz, nextP.yaw);
+      group.userData.seatIndex = nextP.seatIndex;
+      group.visible = !collected;
+      scene.add(group);
+
+      targets.push({
+        seatIndex: nextP.seatIndex,
+        kind: nextP.kind,
+        placement: { ...nextP },
+        collected,
+        group,
+        material: mat,
+      });
+    }
+  };
+
+  const markTargetCollected = (seatIndex: number): void => {
+    const found = targets.find((t) => t.seatIndex === seatIndex);
+    if (found) {
+      found.collected = true;
+      found.group.visible = false;
+    }
+  };
+
+  // Floating 3D Message Bottles left by squadmates
+  const bottleSharedGeo = buildMessageBottleGeometry();
+  const bottleMat = new THREE.MeshStandardMaterial({
+    color: 0x5eead4,
+    emissive: 0x0d9488,
+    emissiveIntensity: 0.75,
+    roughness: 0.18,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.88,
+  });
+  disposables.push(bottleSharedGeo, bottleMat);
+  const bottleEntries: Array<{ data: BottleMessage; mesh: THREE.Mesh }> = [];
+
+  const syncMessageBottles = (incoming: ReadonlyArray<BottleMessage>): void => {
+    for (const entry of bottleEntries) {
+      scene.remove(entry.mesh);
+    }
+    bottleEntries.length = 0;
+
+    for (const b of incoming) {
+      const floorY = terrain.sampleFloorY(b.x, b.z);
+      const yPos = Math.min(SURFACE_Y - 1.8, Math.max(floorY + 1.15, b.y));
+      const mesh = new THREE.Mesh(bottleSharedGeo, bottleMat);
+      mesh.scale.setScalar(1.35);
+      mesh.position.set(b.x, yPos, b.z);
+      mesh.rotation.set(0.18, b.seatIndex * 1.4, 0.24);
+      scene.add(mesh);
+      bottleEntries.push({
+        data: { ...b, y: yPos },
+        mesh,
+      });
+    }
+  };
+
+  // Squadmate Ghost Bubble Trails (faint drifting bioluminescent breadcrumbs from teammates' runs)
+  const ghostTrailMeshes: Array<{ points: THREE.Points; phase: number }> = [];
+  const clearGhostTrails = (): void => {
+    for (const g of ghostTrailMeshes) {
+      scene.remove(g.points);
+      g.points.geometry.dispose();
+      (g.points.material as THREE.Material).dispose();
+    }
+    ghostTrailMeshes.length = 0;
+  };
+  const syncGhostTrails = (trails: ReadonlyArray<GhostTrailRecord>): void => {
+    clearGhostTrails();
+    const trailColors = [0x38bdf8, 0xf472b6, 0x34d399, 0xfacc15] as const;
+    for (const tr of trails) {
+      if (tr.points.length < 2) continue;
+      const samplePts: number[] = [];
+      for (let i = 0; i < tr.points.length - 1; i++) {
+        const a = tr.points[i]!;
+        const b = tr.points[i + 1]!;
+        for (let k = 0; k < 4; k++) {
+          const t = k / 4;
+          samplePts.push(
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t + Math.sin(i * 1.7 + k) * 0.25,
+            a[2] + (b[2] - a[2]) * t
+          );
+        }
+      }
+      const last = tr.points[tr.points.length - 1]!;
+      samplePts.push(last[0], last[1], last[2]);
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(samplePts, 3));
+      const mat = new THREE.PointsMaterial({
+        color: trailColors[tr.seatIndex % trailColors.length] ?? 0x38bdf8,
+        size: 0.48,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const pts = new THREE.Points(geo, mat);
+      pts.frustumCulled = false;
+      scene.add(pts);
+      ghostTrailMeshes.push({ points: pts, phase: tr.seatIndex * 1.9 });
+    }
+  };
+
+  // Hidden Underwater Dive Flashlight Pickup (tucked along a reachable mid-canyon shadowy nook)
+  const flashlightAnchor = (() => {
+    const candidates: Array<{ x: number; y: number; z: number; score: number }> = [];
+    const pool = [...overhangVerts, ...wallCornerVerts, ...rockShelfVerts];
+    for (let k = 0; k < 36 && pool.length > 0; k++) {
+      const sample = pickRandomSample(pool, rng);
+      if (!sample) continue;
+      if (sample.z < -45 || sample.z > 115) continue;
+      const distFromSpawn = Math.hypot(sample.x - dive.spawn.x, sample.z - dive.spawn.z);
+      if (distFromSpawn < 28 || distFromSpawn > 82) continue;
+      const depthDarkScore = -sample.y * 1.1 + (sample.ny < 0.22 ? 16 : 0) - distFromSpawn * 0.15;
+      candidates.push({
+        x: sample.x + sample.nx * 1.5,
+        y: Math.max(-42, Math.min(-16, sample.y + 0.65)),
+        z: sample.z + sample.nz * 1.5,
+        score: depthDarkScore,
+      });
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    const chosen = candidates[0] ?? {
+      x: grottoVec.x + 5.5,
+      y: Math.min(-18, grottoVec.y - 1.5),
+      z: grottoVec.z + 7.0,
+    };
+    const safe = resolveVisibleArtifactSpot(chosen.x, chosen.y, chosen.z);
+    return {
+      x: safe.x + safe.nx * 0.75,
+      y: Math.min(SURFACE_Y - 5.2, safe.y + safe.ny * 0.75 + 0.35),
+      z: safe.z + safe.nz * 0.75,
+    };
+  })();
+
+  const flashlightGroup = new THREE.Group();
+  flashlightGroup.position.set(flashlightAnchor.x, flashlightAnchor.y, flashlightAnchor.z);
+
+  const flashlightGeo = buildFlashlightGeometry();
+  const flashlightBodyMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0x0e7490,
+    emissiveIntensity: 0.42,
+    metalness: 0.52,
+    roughness: 0.28,
+  });
+  const flashlightBody = new THREE.Mesh(flashlightGeo, flashlightBodyMat);
+  flashlightBody.scale.setScalar(1.65);
+  flashlightBody.rotation.z = -1.18;
+  flashlightGroup.add(flashlightBody);
+
+  const torchLensGeo = new THREE.SphereGeometry(0.145, 12, 10);
+  const torchLensMat = new THREE.MeshBasicMaterial({ color: 0xa5f3fc });
+  const torchLensMesh = new THREE.Mesh(torchLensGeo, torchLensMat);
+  torchLensMesh.position.set(0, 0.43, 0);
+  flashlightBody.add(torchLensMesh);
+
+  const torchHaloGeo = new THREE.TorusGeometry(0.68, 0.04, 8, 28);
+  const torchHaloMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const torchHaloRing = new THREE.Mesh(torchHaloGeo, torchHaloMat);
+  flashlightGroup.add(torchHaloRing);
+
+  scene.add(flashlightGroup);
+  disposables.push(
+    flashlightGeo,
+    flashlightBodyMat,
+    torchLensGeo,
+    torchLensMat,
+    torchHaloGeo,
+    torchHaloMat
+  );
+
+  let flashlightCollected = false;
+  let torchEnabled = false;
+  let currentLightPhase: OceanLightPhase = 'sunlit';
+  let currentSunStrengthMul = 1.0;
+
+  const hasFlashlight = (): boolean => flashlightCollected;
+  const isTorchOn = (): boolean => flashlightCollected && torchEnabled;
+  const setTorchEnabled = (enabled: boolean): void => {
+    torchEnabled = flashlightCollected ? enabled : false;
+    sharedUniforms.uTorchOn.value = torchEnabled ? 1 : 0;
+  };
+  const resetFlashlightPickup = (): void => {
+    flashlightCollected = false;
+    torchEnabled = false;
+    sharedUniforms.uTorchOn.value = 0;
+    flashlightGroup.visible = true;
+  };
+  const getLightPhase = (): OceanLightPhase => currentLightPhase;
+  const getFlashlightWorldPos = (): { x: number; y: number; z: number } => ({
+    x: flashlightAnchor.x,
+    y: flashlightAnchor.y,
+    z: flashlightAnchor.z,
+  });
+
+  const collectFlashlightNow = (): boolean => {
+    if (flashlightCollected) return false;
+    flashlightCollected = true;
+    flashlightGroup.visible = false;
+    torchEnabled = true;
+    sharedUniforms.uTorchOn.value = 1;
+    spawnPickupSpark(flashlightGroup.position, 0xfde047, 30);
+    return true;
+  };
+
+  const tryCollectFlashlightNear = (pos: THREE.Vector3, maxDist = 5.4): boolean => {
+    if (flashlightCollected) return false;
+    const dx = flashlightGroup.position.x - pos.x;
+    const dy = flashlightGroup.position.y - pos.y;
+    const dz = flashlightGroup.position.z - pos.z;
+    if (dx * dx + dy * dy + dz * dz <= maxDist * maxDist) {
+      return collectFlashlightNow();
+    }
+    return false;
+  };
+
+  const raycastFlashlight = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): boolean => {
+    if (flashlightCollected) return false;
+    const dx = flashlightGroup.position.x - origin.x;
+    const dy = flashlightGroup.position.y - origin.y;
+    const dz = flashlightGroup.position.z - origin.z;
+    const proj = dx * dir.x + dy * dir.y + dz * dir.z;
+    if (proj < -0.5 || proj > maxDist) return false;
+    const clampedProj = Math.max(0.2, proj);
+    const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - proj * proj);
+    const grabRad = Math.max(2.3, clampedProj * 0.14);
+    if (perpSq > grabRad * grabRad) return false;
+    const midX = origin.x + dir.x * (clampedProj * 0.65);
+    const midY = origin.y + dir.y * (clampedProj * 0.65);
+    const midZ = origin.z + dir.z * (clampedProj * 0.65);
+    return terrain.sampleSDF(midX, midY, midZ) >= -0.25;
+  };
+
+  // Exact 3D surface hide raycaster: seats artifacts cleanly ON rendered stone, boulder, coral & wreck faces
+  const tmpTargetCenter = new THREE.Vector3();
+
+  const raycastHideSurface = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): HideSurfaceHit | null => {
+    // Raycast from near camera (0.25m) so close rock faces are NEVER skipped to hit interiors/backfaces
+    const rawHit = raycastAllSolid(origin, dir, 0.25, maxDist);
+    if (!rawHit || rawHit.distance < 1.1) return null;
+
+    const seatedPoint = rawHit.point.clone().addScaledVector(rawHit.normal, SURFACE_SEAT_OFFSET);
+    const pMid = seatedPoint.clone().addScaledVector(rawHit.normal, 0.55);
+    const pTop = seatedPoint.clone().addScaledVector(rawHit.normal, 1.12);
+    let surfaceClear =
+      seatedPoint.y < SURFACE_Y - 1.35 &&
+      terrain.sampleSDF(pMid.x, pMid.y, pMid.z) >= 0.05 &&
+      terrain.sampleSDF(pTop.x, pTop.y, pTop.z) >= -0.05;
+
+    if (surfaceClear) {
+      // Ensure no opposing rock overhang or nearby boulder pinches right in front of the artifact
+      const outwardOrigin = seatedPoint.clone().addScaledVector(rawHit.normal, 0.14);
+      const pinchHit = raycastAllSolid(outwardOrigin, rawHit.normal, 0.05, 1.15);
+      if (pinchHit) {
+        surfaceClear = false;
+      }
+    }
+
+    return {
+      point: seatedPoint,
+      normal: rawHit.normal,
+      surfaceType: rawHit.surfaceType,
+      distance: rawHit.distance,
+      surfaceClear,
+    };
+  };
+
+  const raycastTargetArtifact = (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): TargetHit | null => {
+    const activeTargets: TargetArtifactVisual[] = [];
+    const activeGroups: THREE.Object3D[] = [];
+    for (const tv of targets) {
+      if (!tv.collected && tv.group.visible) {
+        activeTargets.push(tv);
+        activeGroups.push(tv.group);
+      }
+    }
+    if (activeGroups.length === 0) return null;
+
+    targetRaycaster.set(origin, dir);
+    targetRaycaster.near = 0.25;
+    targetRaycaster.far = maxDist;
+    const hits = targetRaycaster.intersectObjects(activeGroups, true);
+    if (hits.length > 0) {
+      const first = hits[0]!;
+      let cur: THREE.Object3D | null = first.object;
+      while (cur && cur.userData.seatIndex === undefined) {
+        cur = cur.parent;
+      }
+      const seatIdx = cur?.userData.seatIndex;
+      if (typeof seatIdx === 'number') {
+        return {
+          seatIndex: seatIdx,
+          kind: getArtifactForSeat(seatIdx).id,
+          distance: first.distance,
+        };
+      }
+    }
+
+    // Generous proximity cone fallback oriented along each artifact's outward surface normal
+    let bestConeHit: TargetHit | null = null;
+    for (const tv of activeTargets) {
+      tmpTargetCenter.set(0, 0.72, 0).applyQuaternion(tv.group.quaternion).add(tv.group.position);
+      const dx = tmpTargetCenter.x - origin.x;
+      const dy = tmpTargetCenter.y - origin.y;
+      const dz = tmpTargetCenter.z - origin.z;
+      const proj = dx * dir.x + dy * dir.y + dz * dir.z;
+      if (proj < -0.5 || proj > maxDist) continue;
+      const clampedProj = Math.max(0.2, proj);
+      const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - proj * proj);
+      const grabRad = Math.max(2.65, clampedProj * 0.16);
+      if (perpSq > grabRad * grabRad) continue;
+
+      const midX = origin.x + dir.x * (clampedProj * 0.65);
+      const midY = origin.y + dir.y * (clampedProj * 0.65);
+      const midZ = origin.z + dir.z * (clampedProj * 0.65);
+      if (terrain.sampleSDF(midX, midY, midZ) < -0.25) continue;
+
+      const dist = Math.hypot(dx, dy, dz);
+      if (!bestConeHit || dist < bestConeHit.distance) {
+        bestConeHit = {
+          seatIndex: tv.seatIndex,
+          kind: tv.kind,
+          distance: dist,
+        };
+      }
+    }
+
+    return bestConeHit;
+  };
+
+  // Unified Solid Collision Solver (Terrain + Boulders + Corals + Wrecks + Mantas + Dolphins)
+  const diverRadius = 0.85;
+  const pushOutSphere = (
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    sx: number,
+    sy: number,
+    sz: number,
+    rad: number
+  ): void => {
+    const dx = pos.x - sx;
+    const dy = pos.y - sy;
+    const dz = pos.z - sz;
+    const dSq = dx * dx + dy * dy + dz * dz;
+    const minD = rad + diverRadius;
+    if (dSq < minD * minD && dSq > 1e-6) {
+      const dist = Math.sqrt(dSq);
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const nz = dz / dist;
+      const push = minD - dist;
+      pos.x += nx * push;
+      pos.y += ny * push;
+      pos.z += nz * push;
+      const vDot = vel.x * nx + vel.y * ny + vel.z * nz;
+      if (vDot < 0) {
+        vel.x -= nx * vDot;
+        vel.y -= ny * vDot;
+        vel.z -= nz * vDot;
+      }
+    }
+  };
+
+  const collideDiver = (pos: THREE.Vector3, vel: THREE.Vector3, elapsed: number): void => {
+    for (let pass = 0; pass < 2; pass++) {
+      const clearance = 1.6;
+      const sdf = terrain.sampleSDF(pos.x, pos.y, pos.z);
+      if (sdf < clearance) {
+        const eps = 0.45;
+        const nx =
+          terrain.sampleSDF(pos.x + eps, pos.y, pos.z) -
+          terrain.sampleSDF(pos.x - eps, pos.y, pos.z);
+        const ny =
+          terrain.sampleSDF(pos.x, pos.y + eps, pos.z) -
+          terrain.sampleSDF(pos.x, pos.y - eps, pos.z);
+        const nz =
+          terrain.sampleSDF(pos.x, pos.y, pos.z + eps) -
+          terrain.sampleSDF(pos.x, pos.y, pos.z - eps);
+        const len = Math.hypot(nx, ny, nz);
+        if (len > 1e-4) {
+          const inv = 1 / len;
+          const gx = nx * inv;
+          const gy = ny * inv;
+          const gz = nz * inv;
+          const push = clearance - sdf;
+          pos.x += gx * push;
+          pos.y += gy * push;
+          pos.z += gz * push;
+          const vDot = vel.x * gx + vel.y * gy + vel.z * gz;
+          if (vDot < 0) {
+            vel.x -= gx * vDot;
+            vel.y -= gy * vDot;
+            vel.z -= gz * vDot;
+          }
+        } else {
+          pos.y += clearance - sdf;
+          if (vel.y < 0) vel.y = 0;
+        }
+      }
+
+      const gx0 = Math.max(0, Math.min(GRID_NX - 1, Math.floor((pos.x + WORLD_HALF_X) / GRID_CELL)));
+      const gz0 = Math.max(0, Math.min(GRID_NZ - 1, Math.floor((pos.z + WORLD_HALF_Z) / GRID_CELL)));
+      const bucket = colliderBuckets[gz0 * GRID_NX + gx0]!;
+      for (const col of bucket) {
+        if (col.kind === 'sphere') {
+          pushOutSphere(pos, vel, col.x, col.y, col.z, col.r);
+        } else {
+          const abx = col.bx - col.ax;
+          const aby = col.by - col.ay;
+          const abz = col.bz - col.az;
+          const apx = pos.x - col.ax;
+          const apy = pos.y - col.ay;
+          const apz = pos.z - col.az;
+          const abLenSq = abx * abx + aby * aby + abz * abz;
+          const t =
+            abLenSq > 1e-5
+              ? Math.max(0, Math.min(1, (apx * abx + apy * aby + apz * abz) / abLenSq))
+              : 0;
+          pushOutSphere(
+            pos,
+            vel,
+            col.ax + abx * t,
+            col.ay + aby * t,
+            col.az + abz * t,
+            col.r
+          );
+        }
+      }
+    }
+
+    for (const c of creatureOrbits) {
+      const ta = elapsed * c.speed + c.phase;
+      const cx = c.cx + c.radius * Math.cos(ta);
+      const cy = c.cy + c.yBobAmp * Math.sin(2.0 * ta + c.seed);
+      const cz = c.cz + c.radius * c.zSquash * Math.sin(ta);
+      pushOutSphere(pos, vel, cx, cy, cz, c.bodyRadius);
+    }
+  };
+
+  const bursts: SparkBurst[] = [];
+  const spawnPickupSpark = (pos: THREE.Vector3, colorHex: number, count = 24): void => {
+    const arr = new Float32Array(count * 3);
+    const vel = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      arr[i * 3] = pos.x;
+      arr[i * 3 + 1] = pos.y;
+      arr[i * 3 + 2] = pos.z;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI;
+      const spd = 2.5 + Math.random() * 5.5;
+      vel[i * 3] = Math.sin(phi) * Math.cos(theta) * spd;
+      vel[i * 3 + 1] = Math.abs(Math.cos(phi)) * spd + 1.5;
+      vel[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * spd;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    const mat = new THREE.PointsMaterial({
+      color: colorHex,
+      size: 0.42,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    const points = new THREE.Points(geo, mat);
+    scene.add(points);
+    bursts.push({ points, velocities: vel, age: 0, maxAge: 0.9 });
+  };
+
+  let sonarActiveAge = -1;
+  const triggerSonarVisual = (origin: THREE.Vector3): void => {
+    sharedUniforms.uSonarOrigin.value.copy(origin);
+    sharedUniforms.uSonarRadius.value = 1.0;
+    sharedUniforms.uSonarAlpha.value = 1.0;
+    sonarActiveAge = 0;
+  };
+
+  const camRightTmp = new THREE.Vector3();
+  const camUpTmp = new THREE.Vector3();
+
+  const nightBgColor = new THREE.Color(0x081a38);
+  const dayBgColor = new THREE.Color(palette.deepFog);
+  const workingBgColor = new THREE.Color();
+
+  const update = (
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    camera: THREE.PerspectiveCamera
+  ): void => {
+    sharedUniforms.uTime.value = elapsed;
+    sharedUniforms.uPlayerPos.value.copy(playerPos);
+    sharedUniforms.uCamFwd.value
+      .set(0, 0, -1)
+      .applyQuaternion(camera.quaternion)
+      .normalize();
+
+    const solar = computeSolarCycle(elapsed, palette.sunCol, dive.modifier.id);
+    currentLightPhase = solar.phase;
+    currentSunStrengthMul = solar.sunStrengthMul;
+    sharedUniforms.uSunDir.value.copy(solar.sunDir);
+    sharedUniforms.uSunCol.value.set(solar.sunCol[0], solar.sunCol[1], solar.sunCol[2]);
+    sharedUniforms.uNightMix.value = solar.nightMix;
+
+    for (const g of ghostTrailMeshes) {
+      (g.points.material as THREE.PointsMaterial).opacity =
+        0.24 + 0.24 * (0.5 + 0.5 * Math.sin(elapsed * 1.9 + g.phase));
+    }
+
+    sunLight.position.copy(solar.sunDir).multiplyScalar(110);
+    sunLight.intensity = 1.75 * (1 - solar.nightMix * 0.72);
+    hemiLight.intensity = 1.2 * (1 - solar.nightMix * 0.65);
+    workingBgColor.copy(dayBgColor).lerp(nightBgColor, solar.nightMix);
+    if (scene.background instanceof THREE.Color) {
+      scene.background.copy(workingBgColor);
+    }
+
+    if (flashlightGroup.visible) {
+      flashlightGroup.rotation.y += dt * 0.72;
+      flashlightGroup.position.y = flashlightAnchor.y + Math.sin(elapsed * 2.1) * 0.16;
+      torchHaloRing.rotation.x = Math.sin(elapsed * 1.4) * 0.55;
+      torchHaloMat.opacity = 0.42 + 0.35 * (0.5 + 0.5 * Math.sin(elapsed * 3.4));
+    }
+
+    causticsGen.update(elapsed);
+
+    skyMesh.position.copy(playerPos);
+
+    camRightTmp.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    camUpTmp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    syncBillboardBasis(snowMat, camRightTmp, camUpTmp);
+    syncBillboardBasis(sporeMat, camRightTmp, camUpTmp);
+    syncBillboardBasis(bubbleMat, camRightTmp, camUpTmp);
+
+    for (const entry of bottleEntries) {
+      entry.mesh.rotation.y += dt * 0.85;
+      entry.mesh.position.y =
+        entry.data.y + Math.sin(elapsed * 1.8 + entry.data.seatIndex * 1.9) * 0.28;
+    }
+
+    if (sonarActiveAge >= 0) {
+      sonarActiveAge += dt;
+      sharedUniforms.uSonarRadius.value = 2 + sonarActiveAge * 95;
+      sharedUniforms.uSonarAlpha.value = Math.max(0, 1 - sonarActiveAge / 2.3);
+      if (sonarActiveAge >= 2.3) {
+        sonarActiveAge = -1;
+        sharedUniforms.uSonarAlpha.value = 0;
+      }
+    }
+
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const b = bursts[i]!;
+      b.age += dt;
+      if (b.age >= b.maxAge) {
+        scene.remove(b.points);
+        b.points.geometry.dispose();
+        (b.points.material as THREE.Material).dispose();
+        bursts.splice(i, 1);
+        continue;
+      }
+      const pAttr = b.points.geometry.attributes.position as THREE.BufferAttribute;
+      for (let k = 0; k < pAttr.count; k++) {
+        pAttr.setXYZ(
+          k,
+          pAttr.getX(k) + b.velocities[k * 3]! * dt,
+          pAttr.getY(k) + b.velocities[k * 3 + 1]! * dt,
+          pAttr.getZ(k) + b.velocities[k * 3 + 2]! * dt
+        );
+      }
+      pAttr.needsUpdate = true;
+      (b.points.material as THREE.PointsMaterial).opacity = 1 - b.age / b.maxAge;
+    }
+  };
+
+  const renderFrame = (camera: THREE.PerspectiveCamera): void => {
+    postProcessor.render(
+      scene,
+      camera,
+      sharedUniforms,
+      dive.causticStrength * currentSunStrengthMul
+    );
+  };
+
+  const resize = (width: number, height: number): void => {
+    postProcessor.setSize(width, height);
+  };
+
+  const dispose = (): void => {
+    causticsGen.dispose();
+    postProcessor.dispose();
+    clearGhostTrails();
+    for (const d of disposables) d.dispose();
+    if (previewGroup) disposeGroupGeometries(previewGroup);
+    if (myPlacedGroup) disposeGroupGeometries(myPlacedGroup);
+    if (myPlacedMat) myPlacedMat.dispose();
+    for (const tv of targets) disposeTargetVisual(tv);
+    for (const b of bursts) {
+      b.points.geometry.dispose();
+      (b.points.material as THREE.Material).dispose();
+    }
+  };
+
+  return {
+    scene,
+    palette,
+    uniforms: sharedUniforms,
+    targets,
+    bottles: bottleEntries,
+    sampleSDF: terrain.sampleSDF,
+    sampleFloorY: terrain.sampleFloorY,
+    collideDiver,
+    spawnPickupSpark,
+    triggerSonarVisual,
+    hasFlashlight,
+    isTorchOn,
+    setTorchEnabled,
+    collectFlashlight: collectFlashlightNow,
+    resetFlashlightPickup,
+    getLightPhase,
+    getFlashlightWorldPos,
+    tryCollectFlashlightNear,
+    raycastFlashlight,
+    raycastHideSurface,
+    setHidePreview,
+    setMyPlacedArtifact,
+    syncTargetArtifacts,
+    syncMessageBottles,
+    syncGhostTrails,
+    markTargetCollected,
+    raycastTargetArtifact,
+    update,
+    renderFrame,
+    resize,
+    dispose,
+  };
+}

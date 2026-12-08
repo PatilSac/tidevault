@@ -3,5 +3,7 @@ node_modules
 dist
 .env
 .env.*
+.devvit
+media
 *.tsbuildinfo
 src/**/*.js.map

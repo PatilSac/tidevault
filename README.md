@@ -1,25 +1,26 @@
 # Tidevault
 
-**Tidevault** is a 100% procedural 3D underwater Hide-and-Seek multiplayer game built natively for Reddit with **Devvit Web**, **Three.js**, **GLSL Shaders**, **Hono**, and **Redis**.
+**Tidevault** is a procedural 3D underwater Hide-and-Seek multiplayer game built natively for Reddit with **Devvit Web**, **Three.js**, **GLSL Shaders**, **Hono**, and **Redis**.
 
-Dive into a sunlit coral canyon with shifting shadow rays, dynamic dusk & night cycles, bioluminescent kelp & reef shrimp, schooling fish, gliding manta rays, dolphins, sunken shipwrecks, and sculpted underwater arches. Join a 4-player squad in every rotating 4-hour ocean trench: **Step 1 — Hide** your assigned 3D artifact (`🪴 Flower Pot`, `🐚 Seashell`, `🗿 Statue`, or `⛵ Wooden Boat`) camouflaged onto rock, coral, wreck wood, or sand; **Step 2 — Seek** the 3 artifacts hidden by opposing squadmates using **Sonar**, **Hydrophone clicks**, and the hidden **Dive Flashlight** before night falls!
+Dive into a living coral canyon packed with sunken shipwrecks, a breached submarine, a crashed plane reef, cliff alcoves, schooling fish, gliding manta rays, and dynamic daylight-to-bioluminescent-night cycles. Track down **2 deeply hidden relics** (`🪴 Flower Pot` & `⛵ Wooden Boat`) stashed by real Redditors using **Sonar**, **hydrophone clicks**, and a hidden **Dive Torch** — then re-hide them anywhere, including **on gliding Manta Rays or Dolphins** or **behind pulled boulders, coral, and kelp**, before calling out the subreddit with classic Reddit ragebait!
 
 ## Gameplay & Features
 
+- **Scroll-Stopping Inline 3D Feed Tile**:
+  - Live 3D aquarium preview right inside the Reddit feed with an animated Snoovatar scuba diver and a high-contrast **VS Ragebait Card** pitting a rival's real clear time and classic Reddit humblebrag directly against the scrolling viewer's own Snoovatar.
 - **100% Procedural 3D Underwater World & Atmospheric Audio**:
-  - Adaptive 3D Surface Nets coral canyon terrain with curved rocky coves, East/West mid-canyon wings, overhead stone arches, crashed plane reef, shipwrecks, submarine hull, anchor chain, coral cathedral, flowing reef moss, and dense kelp forests.
-  - Custom GLSL underwater lighting: dynamic day → shifting shadow rays → dusk → night cycle, organic fluid wavy water canopy (Snell's window + refraction), animated caustics, volumetric dive flashlight beam, bioluminescent kelp pearls & shrimp, and camouflaged 3D artifact shaders.
-  - Synthesized Web Audio API underwater soundscape (depth-filtered ocean ambience, distant whale calls, gentle bubble pops, sonar echo pings, hydrophone relic clicks, and harmonic chimes) layered with a royalty-free ambient ocean soundtrack, featuring independent Music mute (`B`) plus Master Sound mute (`M`) that silences both audio & music.
-- **4-Hour Rotating Ocean Trenches & Multi-Player Hide & Seek**:
-  - Rotates across 6 deterministic ocean biomes (`Sunlit Coral Canyon`, `Emerald Kelp Cathedral`, `Twilight Sapphire Trench`, `Violet Biolume Grotto`, `Sunken Galleon Shoal`, `Thermal Vent Rift`) with rotating trench modifiers and unsolved spot bounties (`+400` bonus).
-  - **Squads & Leaderboards**: 4-player squads with automatic backfill, **4-Hour Trench**, **Today**, and **Weekly** Redis leaderboards with Reddit Snoovatars, live realtime squad updates, and in-world message bottles.
-- **Seamless Feed-to-Play Experience**:
-  - Live single-pass 3D glass-wall inline preview in the Reddit feed with personalized callouts, Snoovatar scuba diver, explicit Today/Weekly leaderboards, and top mute button.
-  - Biome-matched micro-bubble fade transition into an icon-first **Dive Insights** briefing card that stays readable until you start moving.
-- **Optional Reddit Social Features (Strictly Opt-In)**:
-  - **Postcard Comment Sharing**: Players may optionally share their dive summary and a procedurally rendered high-res Dive Postcard image to the post's comment thread via an explicit button click.
-  - **Equippable Subreddit Flairs**: Players may optionally equip unlocked honor flairs on their own profile via an explicit button click.
-  - **Crown Alerts**: Players may optionally opt into Devvit notifications when another diver beats their score or claims their trench crown.
+  - Adaptive 3D Surface Nets coral canyon terrain across **6 daily rotating ocean biomes** (`Sunlit Coral Canyon`, `Emerald Kelp Cathedral`, `Twilight Sapphire Trench`, `Violet Biolume Grotto`, `Sunken Galleon Shoal`, `Thermal Vent Rift`) with sunken shipwrecks, breached submarine, crashed plane reef, overhead arches, flowing moss, and vertical kelp forests.
+  - Custom GLSL underwater lighting: dynamic Sunlit → Shadows → Dusk → Bioluminescent Night cycle, Snell's window surface refraction, animated caustics, volumetric dive flashlight beam, and camouflaged 3D relic shaders.
+  - Procedural Web Audio API underwater soundscape (ocean ambience, sonar echo pings, directional hydrophone clicks, bubble splashes) paired with royalty-free ambient music and independent Music (`B`) & Master Sound (`M`) toggles.
+- **2 Deeply Hidden Relics, Moving Creatures & Movable Cover**:
+  - **Seek & Re-Hide:** Find both relics across the canyon, then tap the wiggling 2-slot right-hand relic dock anytime to stash them somewhere sneakier.
+  - **Moving Creature Hides:** Attach relics directly to gliding **Manta Rays** or **Dolphins** so they roam the canyon.
+  - **Physical Cover Props:** Pull movable **boulders, large coral, and vertical kelp** (`G` / click) over your hidden relic — seekers receive sonar echoes but must physically move your cover aside before collecting.
+- **Smart Auto-Matchmaker & Native Reddit Community Loop**:
+  - Single **Dive Into the Reef** entry powered by a **Smart Auto-Matchmaker** that pairs players into 3-diver background cohorts and balances continuing lively rival banter against fresh divers using recent-rival cooldowns.
+  - **Found-Spot `?` Bottles & Two-Way Banter:** Leave in-game bottle notes at found spots, exchange two-way threaded banter synced directly between the in-game `💬` Nudges panel and today's latest Reddit thread, and post end-screen ragebait.
+  - **Twice-Daily Threads & 3× Daily Pinned Top-5 Leaderboard:** Automated **Asia Morning (`03:00 UTC`)** and **EST Morning (`13:00 UTC`)** game threads with a single pinned Markdown Top-5 leaderboard comment updated in place 3× daily (`08:00`, `16:00`, and `23:55 UTC`).
+  - **Player Safety Built-In:** Quiet Reef solo mode, one-tap **Block (`🚫`)**, automatic harassment/slur screening, strict daily banter comment cap (5/day), and once-daily unbeaten-relic crack & recap notifications.
 
 ## Controls
 
@@ -30,25 +31,25 @@ Dive into a sunlit coral canyon with shifting shadow rays, dynamic dusk & night 
 | `Space` / `E` | Ascend toward surface |
 | `Q` / `C` | Descend toward seabed |
 | `Shift` | Hydro-Fin boost |
-| `L` | Toggle Dive Flashlight (once found) |
-| `F` | Pulse Sonar (locates hidden Dive Flashlight or squad artifacts) |
-| `Click` / `Enter` | Hide artifact / Collect artifact / Grab Dive Flashlight |
-| `M` | Toggle master audio mute (mutes ocean SFX & music) |
-| `B` | Toggle ocean music independently |
-| Touch (Mobile) | Left swim joystick (wide outer boost ring), right vertical `UP`/`DN` slider, swipe screen to look, compact circular `🔦` / `📡` / `⚡` icons |
+| `L` | Toggle Dive Torch (once found) |
+| `F` | Pulse Sonar (locates Dive Torch & hidden relics) |
+| `G` | Grab / place movable boulder, coral, or kelp cover |
+| `Click` / `Enter` | Collect relic / Hide relic / Open `?` bottle / Grab Torch |
+| `M` / `B` | Toggle Master Sound (`M`) / Ocean Music (`B`) |
+| Touch (Mobile) | Left swim joystick, right vertical `UP`/`DN` slider, 2-slot relic dock, swipe to look, circular `🔦` / `📡` / `⚡` icons |
 
 ## Devvit Permissions, Privacy & Compliance
 
 - **Declared Permissions (`devvit.json`)**:
-  - `media: true` — Used exclusively when a player explicitly clicks to share an optional procedural Dive Postcard image in a squad comment (`media.upload`).
-  - `reddit.asUser: ["SUBMIT_COMMENT"]` — Used strictly upon explicit manual user button click (`runAs: 'USER'`) to post optional squad clues or dive scorecards. Gameplay is never gated behind commenting, flair, or notifications.
-  - `reddit.scope: "moderator"` — Used for moderator-triggered post creation (`/internal/menu/post-create`), scheduled daily trench posts (`/internal/scheduler/daily-dive-post`), and optional user flair assignment when requested by the player.
-- **External HTTP Fetch Domains**: **None.** Tidevault makes zero external third-party HTTP requests; all graphics, geometry, audio, and postcard captures are generated locally in the browser and stored exclusively within Reddit/Devvit's managed Redis & media APIs.
-- **Data Minimization & Retention**: Trench squad and leaderboard keys automatically expire after 72 hours (`TRENCH_KEY_TTL_SEC`), and weekly leaderboard keys automatically expire after 21 days (`WEEKLY_KEY_TTL_SEC`). No user data is exported, shared, sold, or used for AI/ML training.
+  - `media: true` — Optional procedural Dive Postcard image sharing when explicitly requested by a player (`media.upload`).
+  - `reddit.asUser: ["SUBMIT_COMMENT"]` — Used strictly upon explicit player action (`runAs: 'USER'`) to post ragebait or banter replies on the latest daily thread. Gameplay is never gated behind commenting, flair, or notifications.
+  - `reddit.scope: "moderator"` — Used strictly by Reddit-authenticated `/internal/*` endpoints for moderator post creation (`/internal/menu/post-create`), scheduled Asia/EST morning posts & pinned Top-5 leaderboard comments (`/internal/scheduler/*`), and optional player-requested flair updates.
+- **External HTTP Fetch Domains**: **None.** Tidevault makes zero external third-party HTTP calls; all 3D geometry, shaders, audio, and visuals run locally in the browser and store state solely in Devvit's managed Redis & Reddit APIs.
+- **Data Minimization & Retention**: Daily cohort/leaderboard keys automatically expire after 72 hours, recent-match history after 7 days, and weekly leaderboards after 21 days. No user data is exported, sold, or shared.
 
-## Local Development & Git Setup
+## Local Development
 
-Per Devvit repository guidelines, `devvit.json` is tracked in Git while local overrides and secrets belong in `.env` (gitignored):
+Local overrides and credentials stay outside Git (`.env` is gitignored):
 
 ```bash
 # Install dependencies (Node.js >= 24)
@@ -57,7 +58,7 @@ npm install
 # Log in to Reddit Devvit CLI
 npm run login
 
-# Optional: override playtest subreddit locally via .env (ignored by Git)
+# Set your playtest subreddit locally in .env (ignored by Git)
 # DEVVIT_SUBREDDIT=your_test_subreddit
 
 # Run local Devvit playtest
@@ -68,7 +69,7 @@ npm run dev
 
 - `npm run test:types` — TypeScript typecheck (`tsc --build`)
 - `npm run lint` — ESLint check (`eslint "src/**/*.{ts,tsx}"`)
-- `npm run test:unit` — Run unit tests (`src/**/*.test.ts`)
+- `npm run test:unit` — Unit tests (`src/**/*.test.ts`)
 - `npm run build` — Build client (`dist/client`) and server (`dist/server`) bundles
 - `npm run deploy` — Typecheck, lint, and upload to Devvit
 - `npm run launch` — Deploy and publish on Devvit

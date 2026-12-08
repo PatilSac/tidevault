@@ -32,6 +32,7 @@ import {
 } from '../shared/scoring.ts';
 import { evaluateExceptionalHonors } from '../shared/honors.ts';
 import {
+  decideSmartMatchmakingNudge,
   evaluateHuntInviteState,
   findPendingCounterHuntSeats,
   formatUnbeatenDuration,
@@ -714,4 +715,75 @@ void test('pinned 3x-daily leaderboard comment formats top 5 divers as a clean M
     leaders: [],
   });
   assert.match(empty, /\| 🥇 #1 \| \*Open Throne — Dive In!\* \| — \|/);
+});
+
+void test('smart auto-matchmaker balances rival banter continuation against fresh-player variety', () => {
+  const candidates = [
+    {
+      banterId: 'b-active',
+      rivalUsername: 'Alice',
+      volleyCount: 1,
+      hasActiveBanter: true,
+      updatedAtMs: 2_000,
+    },
+    {
+      banterId: 'b-silent',
+      rivalUsername: 'Bob',
+      volleyCount: 1,
+      hasActiveBanter: false,
+      updatedAtMs: 3_000,
+    },
+  ];
+
+  // After a regular fresh dive, lively banter has a healthy ~68% chance to continue, or rotate to fresh players on high roll
+  const pickBanter = decideSmartMatchmakingNudge({
+    candidates,
+    recentDives: [{ rivals: ['Cara'], hadNudge: false, atMs: 1_000 }],
+    roll01: 0.4,
+  });
+  assert.equal(pickBanter.selectedBanterId, 'b-active');
+  assert.equal(pickBanter.reason, 'banter_match');
+
+  const pickFresh = decideSmartMatchmakingNudge({
+    candidates,
+    recentDives: [{ rivals: ['Cara'], hadNudge: false, atMs: 1_000 }],
+    roll01: 0.85,
+  });
+  assert.equal(pickFresh.selectedBanterId, null);
+  assert.equal(pickFresh.reason, 'fresh_variety');
+
+  // If Alice was just matched in the last 2 dives, skip Alice automatically (anti-repetition!)
+  const skipRecentAlice = decideSmartMatchmakingNudge({
+    candidates: [candidates[0]!],
+    recentDives: [{ rivals: ['Alice'], hadNudge: false, atMs: 1_500 }],
+    roll01: 0.01,
+  });
+  assert.equal(skipRecentAlice.selectedBanterId, null);
+  assert.equal(skipRecentAlice.reason, 'cooldown_recent');
+
+  // If previous dive was ALREADY a nudge rematch, strongly cool down back-to-back nudges
+  const coolAfterNudge = decideSmartMatchmakingNudge({
+    candidates,
+    recentDives: [{ rivals: ['Dave'], hadNudge: true, atMs: 1_800 }],
+    roll01: 0.5,
+  });
+  assert.equal(coolAfterNudge.selectedBanterId, null);
+  assert.equal(coolAfterNudge.reason, 'fresh_variety');
+
+  // Long volley (>= 4) cools down naturally so players rotate to new divers
+  const longVolley = decideSmartMatchmakingNudge({
+    candidates: [
+      {
+        banterId: 'b-long',
+        rivalUsername: 'Eve',
+        volleyCount: 5,
+        hasActiveBanter: true,
+        updatedAtMs: 4_000,
+      },
+    ],
+    recentDives: [{ rivals: ['Cara'], hadNudge: false, atMs: 1_000 }],
+    roll01: 0.5,
+  });
+  assert.equal(longVolley.selectedBanterId, null);
+  assert.ok(longVolley.probability <= 0.25);
 });

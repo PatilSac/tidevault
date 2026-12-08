@@ -40,8 +40,6 @@ import {
 import type {
   ActiveGroupSession,
   BottleMessage,
-  CounterHuntOpportunity,
-  DiveMode,
   DiverTrenchStats,
   EquipFlairResponse,
   FeedRagebaitEntry,
@@ -60,7 +58,6 @@ import type {
   SendBanterReplyResponse,
   ShareCommentResponse,
   StartBanterHuntResponse,
-  StartCounterHuntResponse,
   StartNewDiveResponse,
   SubmitHideResponse,
   SyncSeekResponse,
@@ -141,11 +138,6 @@ const insightsStatusRow = document.getElementById('insights-status-row');
 const loadingStage = document.getElementById('loading-stage');
 const insightsArtifacts = document.getElementById('insights-artifacts');
 const insightsCtaRow = document.getElementById('insights-cta-row');
-const rawInsightsHuntPastBtn = document.getElementById('insights-hunt-past-btn');
-const insightsHuntPastBtn =
-  rawInsightsHuntPastBtn instanceof HTMLButtonElement ? rawInsightsHuntPastBtn : null;
-const insightsPastMain = document.getElementById('insights-past-main');
-const insightsPastSub = document.getElementById('insights-past-sub');
 const rawInsightsDiveNewBtn = document.getElementById('insights-dive-new-btn');
 const insightsDiveNewBtn =
   rawInsightsDiveNewBtn instanceof HTMLButtonElement ? rawInsightsDiveNewBtn : null;
@@ -437,7 +429,6 @@ let playerState: DiverTrenchStats = {
 let honorsState: DiverHonorsState = createDefaultHonorsState();
 const displayHonorId: RedditHonorId | null = null;
 let activeGroup: ActiveGroupSession | null = null;
-let counterHunts: CounterHuntOpportunity[] = [];
 let banterThreads: RelicBanterThread[] = [];
 let safetySettings: SafetySettings = { quietMode: false, blockedUsers: [] };
 let msgModalTab: 'reveals' | 'safety' = 'reveals';
@@ -503,7 +494,6 @@ let worldLoaded = false;
 let insightsReady = false;
 let insightsDismissed = false;
 let hasEnteredReefOnce = false;
-let activeDiveMode: DiveMode = 'past';
 let dismissedChallengeGroupId: string | null = null;
 let dismissedBottleId: string | null = null;
 let loadingFadeTimer: number | null = null;
@@ -619,86 +609,48 @@ function showHiderRevealToast(hider: RevealedRelicHider): void {
   }, 8500);
 }
 
-function hasPastHidesOrNudges(): boolean {
-  return Boolean(
-    getActionableBanterNudges().length > 0 ||
-      getActionableCounterHunts().length > 0 ||
-      banterThreads.length > 0 ||
-      playerState.allTimeScore > 0 ||
-      playerState.groupsCompletedToday > 0 ||
-      playerState.groupsCompletedInTrench > 0 ||
-      playerState.trenchBestScore !== null
-  );
-}
-
 function syncInsightsStartButtons(ready: boolean, loadingPct?: number): void {
-  const buttons = [insightsHuntPastBtn, insightsDiveNewBtn];
-  for (const btn of buttons) {
-    if (!btn) continue;
-    btn.disabled = !ready;
-    btn.classList.toggle('loading-pending', !ready);
-  }
+  if (!insightsDiveNewBtn) return;
+  insightsDiveNewBtn.disabled = !ready;
+  insightsDiveNewBtn.classList.toggle('loading-pending', !ready);
+  insightsCtaRow?.classList.add('single-cta');
+  insightsDiveNewBtn.classList.add('is-solo-primary');
+
   if (!ready) {
     const pctText =
       typeof loadingPct === 'number' && loadingPct > 0 && loadingPct < 100
         ? `⏳ LOADING REEF · ${Math.round(loadingPct)}%`
         : '⏳ LOADING REEF…';
-    insightsCtaRow?.classList.add('single-cta');
-    insightsHuntPastBtn?.classList.add('hidden');
-    insightsDiveNewBtn?.classList.add('is-solo-primary');
     if (insightsNewMain) insightsNewMain.textContent = pctText;
     return;
   }
 
-  const showDualModes = hasPastHidesOrNudges();
-  if (!showDualModes) {
-    // Brand-new player with zero past dives or nudges -> 1 clean, unmistakable button!
-    insightsCtaRow?.classList.add('single-cta');
-    insightsHuntPastBtn?.classList.add('hidden');
-    insightsDiveNewBtn?.classList.add('is-solo-primary');
-    if (insightsNewMain) {
-      insightsNewMain.textContent = hasEnteredReefOnce
-        ? '🌊 RESUME DIVE →'
-        : '🌊 DIVE INTO THE REEF →';
-    }
+  const hasAutoBanterMatch = Boolean(
+    !safetySettings.quietMode &&
+      !activeGroup?.isQuietDive &&
+      activeGroup?.challengeHostUsername
+  );
+
+  if (hasEnteredReefOnce) {
+    if (insightsNewMain) insightsNewMain.textContent = '🌊 RESUME DIVE →';
     if (insightsNewSub) {
-      insightsNewSub.textContent = hasEnteredReefOnce
-        ? 'Back to the coral canyon'
-        : 'Find 2 hidden relics & stash yours';
+      insightsNewSub.textContent = hasAutoBanterMatch && activeGroup?.challengeHostUsername
+        ? `Banter matched with u/${activeGroup.challengeHostUsername}`
+        : 'Back to the coral canyon';
     }
     return;
   }
 
-  // Returning diver or diver with active nudges -> show BOTH clear modes side-by-side!
-  insightsCtaRow?.classList.remove('single-cta');
-  insightsHuntPastBtn?.classList.remove('hidden');
-  insightsDiveNewBtn?.classList.remove('is-solo-primary');
-  const pendingNudges = getActionableBanterNudges().length + getActionableCounterHunts().length;
-
-  if (!hasEnteredReefOnce) {
-    if (insightsPastMain) {
-      insightsPastMain.textContent =
-        pendingNudges > 0 ? `😈 HUNT RIVAL NUDGE (${pendingNudges})` : '⚔️ HUNT PAST HIDES';
+  if (hasAutoBanterMatch && activeGroup?.challengeHostUsername) {
+    if (insightsNewMain) insightsNewMain.textContent = '😈 DIVE INTO THE REEF →';
+    if (insightsNewSub) {
+      insightsNewSub.textContent = `Banter from u/${activeGroup.challengeHostUsername} + fresh relic matched!`;
     }
-    if (insightsPastSub) {
-      insightsPastSub.textContent =
-        pendingNudges > 0 ? 'Reply & find their new hide' : 'Past players & nudges';
-    }
-    if (insightsNewMain) insightsNewMain.textContent = '🌊 DIVE NEW CREW';
-    if (insightsNewSub) insightsNewSub.textContent = 'Fresh reef & new divers';
-  } else if (activeDiveMode === 'new') {
-    if (insightsPastMain) {
-      insightsPastMain.textContent =
-        pendingNudges > 0 ? `😈 HUNT RIVAL NUDGE (${pendingNudges})` : '⚔️ HUNT PAST HIDES';
-    }
-    if (insightsPastSub) insightsPastSub.textContent = 'Past players & nudges';
-    if (insightsNewMain) insightsNewMain.textContent = '🌊 RESUME NEW CREW';
-    if (insightsNewSub) insightsNewSub.textContent = 'Keep diving now';
   } else {
-    if (insightsPastMain) insightsPastMain.textContent = '⚔️ RESUME PAST HUNT';
-    if (insightsPastSub) insightsPastSub.textContent = 'Keep hunting now';
-    if (insightsNewMain) insightsNewMain.textContent = '🌊 DIVE NEW CREW';
-    if (insightsNewSub) insightsNewSub.textContent = 'Fresh reef & divers';
+    if (insightsNewMain) insightsNewMain.textContent = '🌊 DIVE INTO THE REEF →';
+    if (insightsNewSub) {
+      insightsNewSub.textContent = 'Find 2 hidden relics & stash yours';
+    }
   }
 }
 
@@ -950,15 +902,6 @@ function stopSplashDiorama(): void {
   }
 }
 
-function getActionableCounterHunts(): CounterHuntOpportunity[] {
-  if (safetySettings.quietMode) return [];
-  return counterHunts.filter(
-    (ch) =>
-      ch.newHiders.length > 0 &&
-      !(activeGroup?.isCounterHunt && activeGroup.groupId === ch.groupId)
-  );
-}
-
 function getActionableBanterNudges(): RelicBanterThread[] {
   if (safetySettings.quietMode) return [];
   return banterThreads.filter(
@@ -1018,7 +961,6 @@ function applyInitResponse(raw: TrenchInitResponse): void {
   playerState = raw.player;
   honorsState = raw.honors;
   activeGroup = raw.activeGroup;
-  counterHunts = raw.counterHunts ?? [];
   banterThreads = raw.banterThreads ?? [];
   safetySettings = raw.safety ?? { quietMode: false, blockedUsers: [] };
   trenchLeaderboard = raw.trenchLeaderboard;
@@ -1196,7 +1138,6 @@ async function refreshLobbyLiveFromServer(manual = false): Promise<void> {
         cachedInit = typed;
         playerState = typed.player;
         honorsState = typed.honors;
-        counterHunts = typed.counterHunts ?? [];
         banterThreads = typed.banterThreads ?? banterThreads;
         if (typed.feedBaits) feedBaits = typed.feedBaits;
         if (typed.safety) safetySettings = typed.safety;
@@ -1323,9 +1264,6 @@ function syncSquadHeaderUI(): void {
       hudSquadPill.title = 'Tap to open Nudges & Banter';
     } else if (activeGroup.isCounterHunt) {
       hudSquadPill.textContent = '⚔️ COUNTER-HUNT';
-      hudSquadPill.title = 'Tap to open Nudges & Banter';
-    } else if (activeDiveMode === 'new') {
-      hudSquadPill.textContent = '🌊 NEW CREW';
       hudSquadPill.title = 'Tap to open Nudges & Banter';
     } else {
       hudSquadPill.textContent = '🌊 REEF HUNT';
@@ -1556,15 +1494,11 @@ function renderLobbyOverlay(skipRefresh = false): void {
   syncTopHudActiveState();
 }
 
-async function handleStartNewDive(
-  forceQuiet = false,
-  diveMode: DiveMode = 'past'
-): Promise<ActiveGroupSession | null> {
+async function handleStartNewDive(forceQuiet = false): Promise<ActiveGroupSession | null> {
   audio.unlockFromGesture();
   if (document.pointerLockElement === canvas) {
     document.exitPointerLock?.();
   }
-  activeDiveMode = diveMode;
   dismissedChallengeGroupId = null;
   dismissedBottleId = null;
 
@@ -1573,21 +1507,20 @@ async function handleStartNewDive(
       const res = await fetch('/api/dive/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ forceQuiet, diveMode }),
+        body: JSON.stringify({ forceQuiet }),
       });
       const raw: unknown = await res.json();
       if (isRecordObj(raw) && raw.type === 'start-new-dive') {
         const data = raw as StartNewDiveResponse;
         if (data.ok && data.activeGroup) {
           activeGroup = data.activeGroup;
-          counterHunts = data.counterHunts;
           syncIncomingInviteBadge();
           startMatchFromActiveGroup(true);
           return activeGroup;
         }
       }
     } catch {
-      // Fall through to local offline Seek-4 reef
+      // Fall through to local offline Seek-2 reef
     }
   }
 
@@ -1674,7 +1607,6 @@ async function handleFinishDive(): Promise<void> {
           trenchLeaderboard = data.trenchLeaderboard;
           cumulativeLeaderboard = data.cumulativeLeaderboard;
           if (data.weeklyLeaderboard) weeklyLeaderboard = data.weeklyLeaderboard;
-          counterHunts = data.counterHunts;
           if (data.banterThreads) banterThreads = data.banterThreads;
           sim?.markMatchCompleted();
           const crackedNames = data.crackedHiders.map((h) => h.username);
@@ -2165,11 +2097,6 @@ async function handleUpdateSafety(params: {
           !blockedLower.has(t.originalHider.toLowerCase()) &&
           !blockedLower.has(t.finderUsername.toLowerCase())
       );
-  counterHunts = safetySettings.quietMode
-    ? []
-    : counterHunts.filter(
-        (ch) => !ch.newHiders.every((nh) => blockedLower.has(nh.username.toLowerCase()))
-      );
 
   if (safetySettings.quietMode) {
     hiderRevealToast?.classList.add('hidden');
@@ -2296,8 +2223,8 @@ async function resumeLiveNudgesFromRoam(): Promise<void> {
     await handleUpdateSafety({ action: 'set_quiet', quietMode: false });
   }
   if (!activeGroup || activeGroup.isQuietDive) {
-    showToast('🔔 Nudges resumed — jumping back into past hides & banter!');
-    await handleStartNewDive(false, 'past');
+    showToast('🔔 Nudges & live matching resumed!');
+    await handleStartNewDive(false);
   } else {
     syncSquadHeaderUI();
     showToast('🔔 Nudges & banter are back on!');
@@ -2482,41 +2409,6 @@ function renderDebriefBanterPresets(): void {
     });
     debriefBanterPresets.appendChild(chip);
   }
-}
-
-async function handleStartCounterHunt(groupId: string): Promise<void> {
-  audio.unlockFromGesture();
-  if (document.pointerLockElement === canvas) {
-    document.exitPointerLock?.();
-  }
-
-  if (!offlineMode) {
-    try {
-      const res = await fetch('/api/counter-hunt/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trenchId: activeDive.trenchId, groupId }),
-      });
-      const raw: unknown = await res.json();
-      if (isRecordObj(raw) && raw.type === 'start-counter-hunt') {
-        const data = raw as StartCounterHuntResponse;
-        counterHunts = data.counterHunts;
-        showToast(data.message);
-        if (data.ok && data.activeGroup) {
-          activeGroup = data.activeGroup;
-          syncIncomingInviteBadge();
-          startMatchFromActiveGroup(true);
-          return;
-        }
-        syncIncomingInviteBadge();
-        return;
-      }
-    } catch {
-      showToast('Could not start Counter-Hunt online right now.');
-    }
-    return;
-  }
-  showToast('Counter-Hunt requires live online trench sync.');
 }
 
 function triggerMissionFlash(durationMs = 5600): void {
@@ -2729,8 +2621,8 @@ function openDiveGuideOverlay(): void {
     insightsStatusRow.classList.remove('hidden');
   }
   if (loadingStage) {
-    loadingStage.textContent = hasPastHidesOrNudges()
-      ? 'Choose your reef — Hunt Past Hides or Dive New Crew!'
+    loadingStage.textContent = hasEnteredReefOnce
+      ? 'We auto-match fresh divers & banter — tap Resume Dive to swim!'
       : 'Reef ready — tap Dive Into the Reef to swim!';
   }
   syncInsightsStartButtons(true);
@@ -2904,7 +2796,6 @@ async function handleHidePlaced(submission: PendingHideSubmission): Promise<void
           cumulativeLeaderboard = data.cumulativeLeaderboard;
           if (data.weeklyLeaderboard) weeklyLeaderboard = data.weeklyLeaderboard;
           if (data.honors) honorsState = data.honors;
-          if (data.counterHunts) counterHunts = data.counterHunts;
           if (data.banterThreads) banterThreads = data.banterThreads;
           sim?.syncMessageBottles(activeGroup.bottles ?? []);
           syncIncomingInviteBadge();
@@ -3245,7 +3136,6 @@ async function handleTargetCollected(ev: {
           trenchLeaderboard = data.trenchLeaderboard;
           cumulativeLeaderboard = data.cumulativeLeaderboard;
           if (data.weeklyLeaderboard) weeklyLeaderboard = data.weeklyLeaderboard;
-          if (data.counterHunts) counterHunts = data.counterHunts;
           if (data.banterThreads) banterThreads = data.banterThreads;
           // Immediately place the lingering '?' Found-Spot Bottle right where the relic was collected!
           sim?.syncMessageBottles(activeGroup.bottles ?? []);
@@ -4659,7 +4549,7 @@ challengeSkipBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   audio.unlockFromGesture();
   showCallout('🧘 Roaming free! Tap 🧘 RESUME (top bar) anytime to rejoin nudges.', 4500);
-  void handleStartNewDive(true, 'new');
+  void handleStartNewDive(true);
 });
 
 challengeBannerCloseBtn?.addEventListener('click', (e) => {
@@ -4863,31 +4753,10 @@ squadOverlay?.addEventListener('click', (e) => {
   }
 });
 
-insightsHuntPastBtn?.addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (!insightsReady) return;
-  const needsResumeQuiet = safetySettings.quietMode;
-  const shouldSwitchToPast =
-    activeDiveMode !== 'past' || Boolean(activeGroup?.isQuietDive);
-  dismissDiveInsights();
-  if (needsResumeQuiet) {
-    void resumeLiveNudgesFromRoam();
-  } else if (shouldSwitchToPast) {
-    showToast('⚔️ Jumping in with past hides & open nudges!');
-    void handleStartNewDive(false, 'past');
-  }
-});
-
 insightsDiveNewBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   if (!insightsReady) return;
-  const dualModeVisible = hasPastHidesOrNudges();
-  const shouldSwitchToNew = dualModeVisible && (!hasEnteredReefOnce || activeDiveMode !== 'new');
   dismissDiveInsights();
-  if (shouldSwitchToNew) {
-    showToast('🌊 Diving into a fresh reef with new players!');
-    void handleStartNewDive(false, 'new');
-  }
 });
 
 lobbyTabCumul?.addEventListener('click', () => {
@@ -4937,8 +4806,8 @@ debriefBaitShuffleBtn?.addEventListener('click', (e) => {
 
 nextGroupBtn?.addEventListener('click', () => {
   audio.unlockFromGesture();
-  // Jump right back in: checks if any rival found & re-hid your relic first, else matches random players' hides / reef defaults!
-  void handleStartNewDive(false, 'past');
+  // Smart Auto-Matchmaker seamlessly balances fresh players & ongoing banter!
+  void handleStartNewDive(false);
 });
 
 bindQuipInput(debriefQuipInput);
@@ -5098,16 +4967,8 @@ async function buildWorldSim(
   } else if (safetySettings.quietMode) {
     await handleStartNewDive(true);
   } else {
-    const topBanterNudge = getActionableBanterNudges()[0];
-    const topCounterHunt = getActionableCounterHunts()[0];
-    if (topBanterNudge) {
-      await handleStartBanterHunt(topBanterNudge.banterId);
-    } else if (topCounterHunt) {
-      await handleStartCounterHunt(topCounterHunt.groupId);
-    }
-    if (!activeGroup) {
-      await handleStartNewDive();
-    }
+    // Smart Auto-Matchmaker decides seamlessly between continuing rival banter vs matching fresh divers!
+    await handleStartNewDive(false);
   }
 }
 
@@ -5157,8 +5018,8 @@ async function initGame(): Promise<void> {
     await yieldPaint();
     setLoadingProgress(
       100,
-      hasPastHidesOrNudges()
-        ? 'Reef ready — Hunt Past Hides or Dive New Crew!'
+      activeGroup?.challengeHostUsername && !safetySettings.quietMode
+        ? `Reef ready — banter matched with u/${activeGroup.challengeHostUsername}!`
         : 'Reef ready — tap Dive Into the Reef to swim!'
     );
   } catch (err) {
@@ -5236,15 +5097,7 @@ function enterExpandedView(): void {
     void handleStartNewDive(true);
   } else {
     bubbleCurtain.clear(0.7);
-    const topBanterNudge = getActionableBanterNudges()[0];
-    const topCounterHunt = getActionableCounterHunts()[0];
-    if (topBanterNudge) {
-      void handleStartBanterHunt(topBanterNudge.banterId);
-    } else if (topCounterHunt) {
-      void handleStartCounterHunt(topCounterHunt.groupId);
-    } else {
-      void handleStartNewDive();
-    }
+    void handleStartNewDive(false);
   }
 }
 

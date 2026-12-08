@@ -50,6 +50,7 @@ import {
   type MedalRank,
 } from '../../shared/scoring';
 import {
+  decideSmartMatchmakingNudge,
   evaluateHuntInviteState,
   findPendingCounterHuntSeats,
   formatUnbeatenDuration,
@@ -57,6 +58,8 @@ import {
   isUnrepliedNudgeExpired,
   selectClosestRankedRivals,
   type RankedPeerInput,
+  type RecentDiveMatchRecord,
+  type SmartNudgeCandidate,
 } from '../../shared/huntMatching';
 import { MAX_DAILY_BANTER_PINGS, sanitizeAndScreenUserText } from '../../shared/textSafety';
 import type {
@@ -1101,6 +1104,41 @@ async function listBanterThreadsForUser(params: {
  * 3) Persistent Living Relic Vault hides (unfound hides from ANY window or earlier day prioritized!)
  * 4) Sneaky tucked-away default spots (inside wrecks, under hulls/wings, wall pockets) ONLY if no human hide exists yet.
  */
+async function loadRecentMatchHistory(userKey: string): Promise<RecentDiveMatchRecord[]> {
+  try {
+    const raw = await redis.get(`tv:urecent_rivals:${userKey}`);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is RecentDiveMatchRecord =>
+          isRecord(item) &&
+          Array.isArray(item.rivals) &&
+          typeof item.hadNudge === 'boolean' &&
+          typeof item.atMs === 'number'
+      )
+      .slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
+async function recordRecentMatchHistory(
+  userKey: string,
+  entry: RecentDiveMatchRecord
+): Promise<void> {
+  try {
+    const prev = await loadRecentMatchHistory(userKey);
+    const next = [entry, ...prev].slice(0, 4);
+    await redis.set(`tv:urecent_rivals:${userKey}`, JSON.stringify(next), {
+      expiration: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
+  } catch {
+    // Non-fatal match history skip
+  }
+}
+
 async function buildSeekFourTargetsForPlayer(params: {
   dive: DailyDiveSpec;
   cohortGroup: GroupRecord;
@@ -1109,6 +1147,7 @@ async function buildSeekFourTargetsForPlayer(params: {
   username: string;
   priorityByKind?: Partial<Record<ArtifactKind, PersistentRelicRecord>>;
   blockedUsernames?: Set<string>;
+  recentRivalUsernames?: Set<string>;
   quietMode?: boolean;
   diveMode?: DiveMode;
 }): Promise<{
@@ -1123,8 +1162,8 @@ async function buildSeekFourTargetsForPlayer(params: {
     username,
     priorityByKind,
     blockedUsernames,
+    recentRivalUsernames,
     quietMode,
-    diveMode = 'past',
   } = params;
   const meLower = username.toLowerCase();
   const isBlocked = (name: string | null | undefined): boolean =>
@@ -1228,9 +1267,10 @@ async function buildSeekFourTargetsForPlayer(params: {
       }
     }
 
-    // 3. Persistent Living Relic Vault (unfound hides from ANY window or earlier day!)
-    // Skipped in 'new' mode so players diving with a fresh crew get live current-trench teammates & fresh hides!
-    if (!pickedPlacement && !quietMode && diveMode !== 'new') {
+    // 3. Persistent Living Relic Vault — Smart auto-matching with anti-repetition!
+    // De-prioritizes recently matched hiders and adds light randomization so players naturally
+    // meet fresh divers instead of repeating matches with the same known players.
+    if (!pickedPlacement && !quietMode) {
       const pool = (vaultLists[seatIdx] ?? []).filter(
         (r) =>
           r.hiderUserKey !== userKey &&
@@ -1238,20 +1278,33 @@ async function buildSeekFourTargetsForPlayer(params: {
           !isBlocked(r.hiderUsername) &&
           foundDoneMap[r.relicId] !== '1'
       );
+      const jitterSalt = Math.floor(Math.random() * 1_000_000);
+      const jitterOf = (id: string): number => {
+        let h = jitterSalt ^ 2166136261;
+        for (let i = 0; i < id.length; i++) {
+          h ^= id.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0) % 1000;
+      };
       pool.sort((a, b) => {
-        // Unfound relics (findsCount === 0) ALWAYS come before already-found ones!
+        // Distinct hiders across the 2 relics in this dive
+        const aUsedNow = usedHiders.has(a.hiderUsername.toLowerCase()) ? 1 : 0;
+        const bUsedNow = usedHiders.has(b.hiderUsername.toLowerCase()) ? 1 : 0;
+        if (aUsedNow !== bUsedNow) return aUsedNow - bUsedNow;
+        // Prefer fresh players the diver hasn't matched with in their recent dives
+        const aRecent = recentRivalUsernames?.has(a.hiderUsername.toLowerCase()) ? 1 : 0;
+        const bRecent = recentRivalUsernames?.has(b.hiderUsername.toLowerCase()) ? 1 : 0;
+        if (aRecent !== bRecent) return aRecent - bRecent;
+        // Unfound relics (findsCount === 0) come before already-found ones
         const aUnfound = a.findsCount === 0 ? 0 : 1;
         const bUnfound = b.findsCount === 0 ? 0 : 1;
         if (aUnfound !== bUnfound) return aUnfound - bUnfound;
-        // Prefer distinct hiders across the 4 relics for maximum variety
-        const aNewUser = usedHiders.has(a.hiderUsername.toLowerCase()) ? 1 : 0;
-        const bNewUser = usedHiders.has(b.hiderUsername.toLowerCase()) ? 1 : 0;
-        if (aNewUser !== bNewUser) return aNewUser - bNewUser;
-        // Prefer exact same trench terrain first, then oldest unfound cross-day hides so nobody waits forever
+        // Prefer today's reef terrain first, then randomized freshness
         const aSameTrench = a.trenchId === dive.trenchId ? 0 : 1;
         const bSameTrench = b.trenchId === dive.trenchId ? 0 : 1;
         if (aSameTrench !== bSameTrench) return aSameTrench - bSameTrench;
-        return aUnfound === 0 ? a.placedAtMs - b.placedAtMs : b.placedAtMs - a.placedAtMs;
+        return jitterOf(a.relicId) - jitterOf(b.relicId);
       });
       for (const rec of pool) {
         const cand: ArtifactPlacement = { ...rec.placement, seatIndex: seatIdx, kind };
@@ -1324,6 +1377,13 @@ async function startFreshSeekFirstDive(params: {
   const safety = params.safety ?? (await getUserSafetySettings(userKey));
   const effectiveQuiet = Boolean(forceQuiet || safety.quietMode);
   const blockedSet = new Set(safety.blockedUsers.map((u) => u.toLowerCase()));
+  const recentHistory = effectiveQuiet ? [] : await loadRecentMatchHistory(userKey);
+  const recentRivalSet = new Set<string>();
+  for (const h of recentHistory) {
+    for (const r of h.rivals) {
+      if (r) recentRivalSet.add(r.trim().toLowerCase());
+    }
+  }
 
   let group: GroupRecord | null = null;
   let claimedSeat = -1;
@@ -1388,12 +1448,27 @@ async function startFreshSeekFirstDive(params: {
     username,
     ...(priorityByKind && !effectiveQuiet ? { priorityByKind } : {}),
     blockedUsernames: blockedSet,
+    recentRivalUsernames: recentRivalSet,
     quietMode: effectiveQuiet,
     diveMode,
   });
 
   const now = Date.now();
   void recordUserDiveTimestamp(userKey, now);
+  if (!effectiveQuiet) {
+    const matchedRivals = Array.from(
+      new Set(
+        Object.values(seekTargetMeta)
+          .map((m) => m.hiderUsername)
+          .filter((u): u is string => Boolean(u && u.toLowerCase() !== username.toLowerCase()))
+      )
+    );
+    void recordRecentMatchHistory(userKey, {
+      rivals: matchedRivals,
+      hadNudge: Boolean(nudgeBanterId || challengeHostUsername),
+      atMs: now,
+    });
+  }
   const seat = group.seats[claimedSeat]!;
   seat.humanUserKey = userKey;
   seat.humanUsername = username;
@@ -3578,15 +3653,16 @@ api.post('/dive/new', async (c) => {
       ? { ...safety, quietMode: true }
       : safety;
 
-    // In 'past' mode (Hunt Past Hides), automatically prioritize any unfound rival re-hide nudge if available!
+    // Smart Auto-Matchmaker: decides automatically whether to weave in an unfound rival re-hide/banter
+    // OR match with fresh new players so divers never feel burdened repeating games with the same rival!
     let autoPriorityByKind: Partial<Record<ArtifactKind, PersistentRelicRecord>> | undefined;
     let autoChallengeHost: string | null = null;
     let autoChallengeNote: string | null = null;
     let autoNudgeBanterId: string | null = null;
     let autoNudgeRelicKind: ArtifactKind | null = null;
 
-    if (diveMode === 'past' && !effectiveSafety.quietMode) {
-      const [activeThreads, foundDoneMap] = await Promise.all([
+    if (!effectiveSafety.quietMode) {
+      const [activeThreads, foundDoneMap, recentDives] = await Promise.all([
         listBanterThreadsForUser({
           postId,
           userKey,
@@ -3595,37 +3671,76 @@ api.post('/dive/new', async (c) => {
           syncRedditReplies: false,
         }),
         redis.hGetAll(`tv:urelicsdone:${userKey}`),
+        loadRecentMatchHistory(userKey),
       ]);
+
+      const eligibleByBanterId = new Map<
+        string,
+        { fullRec: StoredBanterRecord; relicId: string; hasActiveBanter: boolean }
+      >();
+      const smartCandidates: SmartNudgeCandidate[] = [];
+
       for (const th of activeThreads) {
         if (!th.canHuntNewSpot) continue;
         const fullRec = await loadBanterRecord(th.banterId);
         if (!fullRec || !fullRec.newHidePlacement) continue;
         const relicId = fullRec.newHideRelicId ?? `banter-rehide-${fullRec.banterId}`;
         if (foundDoneMap[relicId] === '1') continue;
-        const art = ARTIFACT_CATALOG[fullRec.relicKind];
-        autoPriorityByKind = {
-          [fullRec.relicKind]: {
-            relicId,
-            kind: fullRec.relicKind,
-            seatIndex: fullRec.seatIndex,
-            hiderUserKey: fullRec.finderUserKey,
-            hiderUsername: fullRec.finderUsername,
-            teaseNote: fullRec.finderTaunt || `Find where I moved your ${art.shortName}!`,
-            placement: fullRec.newHidePlacement,
-            trenchId: fullRec.trenchId,
-            sourceGroupId: fullRec.groupId,
-            placedAtMs: fullRec.updatedAtMs,
-            findsCount: 0,
-            volleyCount: fullRec.volleyCount ?? 1,
-            ...(fullRec.commentId ? { rootCommentId: fullRec.commentId } : {}),
-          },
-        };
-        autoChallengeHost = fullRec.finderUsername;
-        autoChallengeNote =
-          fullRec.finderTaunt || `Moved your ${art.emoji} — find where I stashed it!`;
-        autoNudgeBanterId = fullRec.banterId;
-        autoNudgeRelicKind = fullRec.relicKind;
-        break;
+        const hasActiveBanter = Boolean(
+          (fullRec.finderTaunt && fullRec.finderTaunt.trim().length > 0) ||
+            (fullRec.replies && fullRec.replies.length > 0)
+        );
+        eligibleByBanterId.set(fullRec.banterId, { fullRec, relicId, hasActiveBanter });
+        smartCandidates.push({
+          banterId: fullRec.banterId,
+          rivalUsername: fullRec.finderUsername,
+          volleyCount: fullRec.volleyCount ?? 1,
+          hasActiveBanter,
+          updatedAtMs: fullRec.updatedAtMs,
+        });
+      }
+
+      const decision = decideSmartMatchmakingNudge({
+        candidates: smartCandidates,
+        recentDives,
+        roll01: Math.random(),
+      });
+
+      if (decision.selectedBanterId) {
+        const picked = eligibleByBanterId.get(decision.selectedBanterId);
+        if (picked && picked.fullRec.newHidePlacement) {
+          const { fullRec, relicId } = picked;
+          const art = ARTIFACT_CATALOG[fullRec.relicKind];
+          const latestReplyText =
+            fullRec.replies && fullRec.replies.length > 0
+              ? fullRec.replies[fullRec.replies.length - 1]!.text
+              : '';
+          const notePreview =
+            fullRec.finderTaunt ||
+            latestReplyText ||
+            `Moved your ${art.emoji} — check the bottle note & find their new hide!`;
+          autoPriorityByKind = {
+            [fullRec.relicKind]: {
+              relicId,
+              kind: fullRec.relicKind,
+              seatIndex: fullRec.seatIndex,
+              hiderUserKey: fullRec.finderUserKey,
+              hiderUsername: fullRec.finderUsername,
+              teaseNote: notePreview,
+              placement: fullRec.newHidePlacement,
+              trenchId: fullRec.trenchId,
+              sourceGroupId: fullRec.groupId,
+              placedAtMs: fullRec.updatedAtMs,
+              findsCount: 0,
+              volleyCount: fullRec.volleyCount ?? 1,
+              ...(fullRec.commentId ? { rootCommentId: fullRec.commentId } : {}),
+            },
+          };
+          autoChallengeHost = fullRec.finderUsername;
+          autoChallengeNote = notePreview;
+          autoNudgeBanterId = fullRec.banterId;
+          autoNudgeRelicKind = fullRec.relicKind;
+        }
       }
     }
 

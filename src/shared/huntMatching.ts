@@ -298,3 +298,86 @@ export function formatUnbeatenDuration(
   const remHrs = hrs % 24;
   return remHrs > 0 ? ` after ${days}d ${remHrs}h unbeaten` : ` after ${days}d unbeaten`;
 }
+
+export type SmartNudgeCandidate = {
+  banterId: string;
+  rivalUsername: string;
+  volleyCount: number;
+  hasActiveBanter: boolean;
+  updatedAtMs: number;
+};
+
+export type RecentDiveMatchRecord = {
+  rivals: string[];
+  hadNudge: boolean;
+  atMs: number;
+};
+
+/**
+ * Smart Auto-Matchmaker decision: balances continuing fun rival banter / re-hides
+ * against matching players with fresh, new divers so nobody feels burdened repeating
+ * matches with the same known player.
+ *
+ * - Skips any rival already matched in the last 2 dives.
+ * - Strongly cools down when the immediately preceding dive was already a nudge rematch.
+ * - Gradually cools down long back-and-forth volleys (>= 4) while still giving lively
+ *   banter a healthy randomized chance (~68%) to continue naturally.
+ */
+export function decideSmartMatchmakingNudge(params: {
+  candidates: ReadonlyArray<SmartNudgeCandidate>;
+  recentDives: ReadonlyArray<RecentDiveMatchRecord>;
+  roll01: number;
+}): {
+  selectedBanterId: string | null;
+  probability: number;
+  reason: 'banter_match' | 'fresh_variety' | 'cooldown_recent' | 'no_candidates';
+} {
+  const { candidates, recentDives, roll01 } = params;
+  if (candidates.length === 0) {
+    return { selectedBanterId: null, probability: 0, reason: 'no_candidates' };
+  }
+
+  const lastTwoRivals = new Set<string>();
+  for (const dive of recentDives.slice(0, 2)) {
+    for (const r of dive.rivals) {
+      if (r) lastTwoRivals.add(r.trim().toLowerCase());
+    }
+  }
+  const lastDiveWasNudge = Boolean(recentDives[0]?.hadNudge);
+
+  const eligible = candidates
+    .filter((c) => !lastTwoRivals.has(c.rivalUsername.trim().toLowerCase()))
+    .sort((a, b) => {
+      const aBanter = a.hasActiveBanter ? 0 : 1;
+      const bBanter = b.hasActiveBanter ? 0 : 1;
+      if (aBanter !== bBanter) return aBanter - bBanter;
+      if (a.volleyCount !== b.volleyCount) return a.volleyCount - b.volleyCount;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+
+  const best = eligible[0];
+  if (!best) {
+    return { selectedBanterId: null, probability: 0, reason: 'cooldown_recent' };
+  }
+
+  let probability: number;
+  if (lastDiveWasNudge) {
+    // Previous dive already had a rival rematch -> strongly prefer fresh divers next
+    probability = best.hasActiveBanter && best.volleyCount <= 2 ? 0.2 : 0;
+  } else if (best.volleyCount >= 4) {
+    // Long rivalry -> cool down so player rotates to new opponents naturally
+    probability = best.hasActiveBanter ? 0.25 : 0.15;
+  } else if (best.hasActiveBanter) {
+    // Active messages / banter present -> fun randomized chance to continue the volley
+    probability = 0.68;
+  } else {
+    // Silent re-hide with no banter yet -> balanced mix of callback vs brand-new player
+    probability = 0.42;
+  }
+
+  const clampedRoll = Math.max(0, Math.min(0.999999, Number.isFinite(roll01) ? roll01 : 0.5));
+  if (clampedRoll < probability) {
+    return { selectedBanterId: best.banterId, probability, reason: 'banter_match' };
+  }
+  return { selectedBanterId: null, probability, reason: 'fresh_variety' };
+}

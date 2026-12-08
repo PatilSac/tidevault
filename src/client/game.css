@@ -908,6 +908,11 @@ body {
   border: 1.5px solid rgba(251, 146, 60, 0.64);
 }
 
+.ragebait-drawer .primary-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+
 .ragebait-drawer.hidden {
   display: none;
 }
